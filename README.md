@@ -67,12 +67,16 @@ Then enable it, one of two ways — **not both**:
   not served.
 
 The package carries its own insertion of the same row. Doing both registers the route twice,
-which the patch file itself warns is how one route's state leaks into another. After a
-restart, the row should appear exactly once:
+which the patch file itself warns is how one route's state leaks into another. If the bundle
+already shows as enabled once the symlink is in place, the bundle path was taken — do not add
+the row. After a restart, the row should appear exactly once:
 
 ```bash
 grep -c llm-codex-cli ~/.dsh/profiles/<profile>/cordis.patch.yml   # 1 by hand, 0 via the bundle
 ```
+
+(`grep -c` exits 1 when nothing matches, which is the successful bundle case — read the
+number, do not script the exit code.)
 
 Open the plugin's settings: it should say **Codex CLI is connected**. If it says **not
 answering**, the CLI is the thing to look at, not the plugin.
