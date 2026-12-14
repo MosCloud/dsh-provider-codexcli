@@ -1,53 +1,77 @@
 # OpenAI models in DeepSeek Harness, through the codex CLI
 
-A model route for DeepSeek Harness that serves OpenAI models over the locally
-signed-in `codex` CLI. It reuses the login and the allowance the CLI already has, so no
-second credential, no OAuth screen, no API key.
+A model route for DeepSeek Harness that serves OpenAI models over the locally signed-in
+`codex` CLI. It reuses the login the CLI already holds: no second credential, no OAuth
+screen, no API key.
 
 ## Three things to know before installing
 
-**This is a model, not an agent.** The route answers; it does not call Codex's own tools or
-skills on your behalf, and it cannot read or edit files unless you ask it to run a command —
-which it does under Codex's sandbox, not the harness's. If you want a model that works with
-DSH's tools, use a provider route instead; this one is for asking and drafting.
+**This is a model, not an agent.** It has no harness tools. It does have Codex's own
+command tool, which runs under Codex's sandbox at whatever file policy the conversation is
+set to — so at "view only" it can read but not write, and at "full access" it can do
+anything this process can. If you want a model that drives DSH's tools, use a provider
+route; this one answers, and runs commands when the task needs it.
 
-**Its work happens outside the harness.** Whatever the model runs is executed by Codex's own
-system sandbox. It does not pass through harness approvals and does not appear in the session
-log: the conversation shows you the answer, not the commands.
+**Its work happens outside the harness.** Whatever it runs is executed by Codex's own system
+sandbox. It does not pass through harness approvals, and DSH's log records the answer rather
+than what ran. What the model reads travels to the model provider with the conversation.
 
-**It does not add quota.** It connects the Codex subscription you already pay for. It is a
-second way to spend it, not a second allowance.
+**It does not add quota.** It connects the Codex subscription you already pay for: a second
+way to spend it, not a second allowance.
 
-The three file policies in the conversation reach the CLI unchanged — view only, modify in
-the workspace, full access. Full access is literal: Codex can read and write any file this
-process can, `~/.codex/auth.json` included, and what it reads travels to the model provider
-with the conversation.
+The three file policies in the conversation reach the CLI as-is, and Codex enforces them
+with its own sandbox. Full access is literal: Codex can read and write any file this process
+can, `~/.codex/auth.json` included.
 
 ## Install
 
-`lib/` is committed. A fresh checkout still has to be built:
+`lib/` is committed, because a profile links this directory and DSH runs it as shipped
+rather than building it. A fresh checkout still has to be built, and the gate keeps the
+committed output equal to the sources:
 
 ```bash
 git clone <this repository> dsh-provider-codexcli
 cd dsh-provider-codexcli
 npm ci
-npm run build          # required: the bundle's entry point lives in lib/
+npm run build
 ```
 
-Then add the directory to your profile. In `~/.dsh/profiles/<profile>/cordis.patch.yml`:
+The loader resolves a bundle's name from the profile, so the checkout has to be reachable
+from there:
 
-```yaml
-- insert:
-    - id: llm-codex-cli
-      name: dsh-provider-codexcli
-      config:
-        routes:
-          codex-cli-chat:
-            displayName: OpenAI (Codex CLI) · Chat
+```bash
+ln -s "$PWD" ~/.dsh/profiles/<profile>/node_modules/dsh-provider-codexcli
 ```
 
-Restart DSH, then open the plugin's settings: it should say **Codex CLI is connected**. If it
-says **not answering**, the CLI is the thing to look at, not the plugin.
+Then enable it, one of two ways — **not both**:
+
+- **Bundle path.** Enable the bundle in DSH's plugin manager. It applies the patch the
+  package already carries, so nothing has to be written by hand.
+- **Manual path.** Add the row to `~/.dsh/profiles/<profile>/cordis.patch.yml`:
+
+  ```yaml
+  - insert:
+      - id: llm-codex-cli
+        name: dsh-provider-codexcli
+        config:
+          routes:
+            codex-cli-chat:
+              displayName: OpenAI (Codex CLI) · Chat
+  ```
+
+  `routes` has to be spelled out: its default is empty, and a route that is not declared is
+  not served.
+
+The package carries its own insertion of the same row. Doing both registers the route twice,
+which the patch file itself warns is how one route's state leaks into another. After a
+restart, the row should appear exactly once:
+
+```bash
+grep -c llm-codex-cli ~/.dsh/profiles/<profile>/cordis.patch.yml   # 1 by hand, 0 via the bundle
+```
+
+Open the plugin's settings: it should say **Codex CLI is connected**. If it says **not
+answering**, the CLI is the thing to look at, not the plugin.
 
 ## First run
 
@@ -57,24 +81,22 @@ says **not answering**, the CLI is the thing to look at, not the plugin.
 2. **The CLI must be signed in.** `codex login status` should report an account. This route
    never signs in on its own.
 3. **The session's directory is where the model works.** It follows the conversation,
-   including into and out of a worktree. There is a `cwd` key in the configuration file, but
-   it only applies to calls that carry no session.
+   including into and out of a worktree.
 
 ## Settings the panel shows
 
-`codexBin` and the model ticks. Everything else — the working directory, the catalogue cache,
-the idle re-attach window, the thread pool ceiling — lives in the configuration file, because
-a reader would not want to change any of them.
+`codexBin` and the model ticks. The working directory, the catalogue cache, the idle
+re-attach window and the thread pool ceiling live in the configuration file, because a
+reader would not want to change any of them.
 
-One behaviour worth knowing: **ticking nothing means every model is available**, not none.
-That is the same convention the harness uses elsewhere, and it is why the panel reports the
-count as `n / m` rather than treating an empty list as "none".
+**Ticking nothing means every model is available**, not none — the same convention the
+harness uses elsewhere.
 
 ## Behaviour, limits, and internals
 
-The full account of what this route does — prompt cost, thread reuse across restarts, how a
-policy change reaches an existing thread, what happens when the CLI dies — is in
-[`docs/DETAIL.md`](docs/DETAIL.md), which is also the page DSH shows in the plugin details.
+The full account — prompt cost, thread reuse across restarts, how a policy change reaches an
+existing thread, what happens when the CLI dies — is in [`docs/DETAIL.md`](docs/DETAIL.md),
+which is also the page DSH shows in the plugin details.
 
 ## Development
 
@@ -83,17 +105,17 @@ npm run verify     # 17 steps: typecheck, build, gates, package shape, fixture d
 npm run smoke      # starts a real codex child and takes one turn
 ```
 
-`npm run verify` is the contract. It runs the probes under `probe/scripts/` against a fake
-child and, for two of them, against the real CLI. [`probe/README.md`](probe/README.md)
-explains which probes are gates and which are snapshots of an investigation. What the gate
-cannot see — real rendering, real DPR, a packed install — is a short manual walk in
+`npm run verify` is the contract. It runs the probes under `probe/scripts/`; what it cannot
+see — real rendering, real DPR, a packed install — is a short manual walk in
 [`docs/P2-7-MANUAL-WALK.md`](docs/P2-7-MANUAL-WALK.md), run before a release.
+[`probe/README.md`](probe/README.md) explains which probes are gates and which are snapshots
+of an investigation.
 
 Two rules this repository keeps:
 
-- **`lib/` is tracked and must match the sources.** DSH links a bundle directory and never
-  builds it, so a clone without `lib/` produces a plugin that silently does not load. The
-  gate fails if the committed output drifts from what `npm run build` produces.
+- **`lib/` is tracked and must match the sources.** DSH runs a bundle as shipped, so a clone
+  without `lib/` produces a plugin that silently does not load. The gate fails if the
+  committed output drifts from what `npm run build` produces.
 - **A behaviour change carries its assertion.** Every fix in `docs/FIX-LOG.md` records the
   assertion that would fail without it, and the probes were shown to fail before the fix.
 
