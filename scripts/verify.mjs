@@ -46,6 +46,18 @@ const steps = [
     args: [tsc, '-p', 'tsconfig.build.json'],
   },
   {
+    // A blank field in the panel must mean "the default", not "the empty string": the
+    // schema accepts '', and the runtime would then spawn that path on every request.
+    name: 'locale check',
+    command: process.execPath,
+    args: ['scripts/check-locale.mjs'],
+  },
+  {
+    name: 'empty config check',
+    command: process.execPath,
+    args: ['probe/scripts/i0-empty-config-check.mjs'],
+  },
+  {
     // The bundle patch states its own defaults; they drifted from the schema once already,
     // shipping a ten-minute window and an eight-thread pool while the docs said 60/32.
     name: 'factory defaults match the schema',

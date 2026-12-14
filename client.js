@@ -29,7 +29,6 @@ window.__ModuleLoader__.load({
       routesPending: '正在检测 Codex CLI…',
       routesBroken: 'Codex CLI 能力未生效',
       routesUnknown: '暂时无法确认 Codex CLI 状态',
-      hiddenNote: 'Working directory, cache and thread pool live in the configuration file.',
       hiddenNote: '工作目录、缓存与线程池见配置文件。',
       cli: 'CLI',
       codexBin: 'codex 可执行文件',
@@ -75,7 +74,6 @@ window.__ModuleLoader__.load({
       routesBroken: 'The Codex CLI is not answering',
       routesUnknown: 'The Codex CLI state cannot be confirmed right now',
       hiddenNote: 'Working directory, cache and thread pool live in the configuration file.',
-      hiddenNote: '工作目录、缓存与线程池见配置文件。',
       cli: 'CLI',
       codexBin: 'codex executable',
       codexBinHint: 'Blank uses codex from PATH',
@@ -970,9 +968,15 @@ window.__ModuleLoader__.load({
       const save = async () => {
         if (!dirty || !writable) return
         setSaving(true)
-        const ops = Object.entries(draft).map(([key, next]) => (next === undefined
-          ? { op: 'unset', path: [key] }
-          : { op: 'set', path: [key], value: next }))
+        const ops = Object.entries(draft).map(([key, next]) => {
+          // An emptied text field means "back to the default", not "use the empty string":
+          // the schema accepts '' and the runtime would then try to spawn that path, which
+          // fails on every request while the panel says it is merely blank.
+          const cleared = typeof next === 'string' && next.trim() === ''
+          return next === undefined || cleared
+            ? { op: 'unset', path: [key] }
+            : { op: 'set', path: [key], value: next }
+        })
         let ok = false
         try {
           const response = await mutate(ops)

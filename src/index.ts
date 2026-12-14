@@ -179,7 +179,10 @@ export function apply(ctx: Context, config: Config): void {
   let starting: Promise<void> | undefined
   const catalog = new ModelCatalog(() => server, () => config.modelCacheTtlMinutes.get() * 60_000)
   /** The configured binary, read live: saving it must not need a reload. */
-  const configuredBin = (): string => config.codexBin.get() ?? 'codex'
+  // A blank value means "whatever is on PATH". `??` alone let the empty string through, so
+  // clearing the field in the panel produced `spawn("")` — an ENOENT on every request, with
+  // the panel's own hint saying the opposite.
+  const configuredBin = (): string => config.codexBin.get()?.trim() || 'codex'
   /**
    * Give up the current child, remembering why.
    *
