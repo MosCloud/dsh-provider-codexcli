@@ -48,7 +48,9 @@ checkout moves.
 Then enable it, one of two ways — **not both**:
 
 - **Bundle path.** Enable the bundle in DSH's plugin manager. It applies the patch the
-  package already carries, so nothing has to be written by hand.
+  package already carries, so nothing has to be written by hand — and it links the checkout
+  itself, which makes the symlink above redundant (harmless, but only the manual path needs
+  it).
 - **Manual path.** Add the row to `~/.dsh/profiles/<profile>/cordis.patch.yml`. **Keep the
   `id` exactly as written**: the settings panel finds its namespace by that id, and a
   renamed row leaves the plugin loaded but its settings claiming nothing was found.
