@@ -17,7 +17,7 @@ import { CodexAppServer } from './appserver.ts'
 import { CodexChatAdapter } from './adapter.ts'
 import type { RouteProfile } from './adapter.ts'
 import { ModelCatalog } from './catalog.ts'
-import { loadBindings, saveBindings, type PersistedBindings } from './bindings.ts'
+import { loadBindings, mergeBindings, saveBindings, type PersistedBinding, type PersistedBindings } from './bindings.ts'
 
 /** The file policy the harness keeps per session, as far as this route needs it. */
 interface SandboxPolicyService {
@@ -85,9 +85,9 @@ export const Config = z.object({
     serviceTier: z.string().default('default'),
   })).default({}).volatile(),
   codexBin: z.string().description('codex executable; leave empty to use PATH').volatile(),
-  // Only reaches turns that carry no session: a session's own directory takes precedence,
-  // because that is the root the harness's file policy names and enforces.
-  cwd: z.string().description('Directory for calls that carry no session; a session uses its own').volatile(),
+  // Also chooses where the app-server child starts; each session turn overrides its cwd
+  // and runtime root with the harness workspace.
+  cwd: z.string().description('Directory for starting the app-server and for calls without a session; sessions use their own').volatile(),
   modelCacheTtlMinutes: z.number().min(1).default(60).volatile(),
   // An hour, not ten minutes: a recycled binding costs a `thread/resume` at worst, but
   // the window it leaves is what turns one conversation into several in the Codex app.
@@ -114,6 +114,17 @@ async function readCodexVersion(bin: string): Promise<string> {
     // Falls through to the unknown marker below.
   }
   return '0.0.0'
+}
+
+/**
+ * The executable to spawn for a configured `codexBin` value.
+ *
+ * A missing, empty, or whitespace-only setting means the binary on PATH; surrounding
+ * whitespace around a real path is ignored. Kept exportable so the probe can exercise
+ * this exact rule instead of grepping for it in source text.
+ */
+export function resolveCodexBin(value: string | undefined): string {
+  return value?.trim() || 'codex'
 }
 
 /**
@@ -182,7 +193,7 @@ export function apply(ctx: Context, config: Config): void {
   // A blank value means "whatever is on PATH". `??` alone let the empty string through, so
   // clearing the field in the panel produced `spawn("")` — an ENOENT on every request, with
   // the panel's own hint saying the opposite.
-  const configuredBin = (): string => config.codexBin.get()?.trim() || 'codex'
+  const configuredBin = (): string => resolveCodexBin(config.codexBin.get())
   /**
    * Give up the current child, remembering why.
    *
@@ -268,9 +279,8 @@ export function apply(ctx: Context, config: Config): void {
       if (sessionId === undefined) return undefined
       const session = scope.sessions.get(sessionId as never)
       if (session === undefined) return undefined
-      // The policy package ships a `types` entry it does not actually contain, so its
-      // module augmentation never reaches us; read the service through the untyped
-      // accessor and narrow the answer here instead.
+      // Keep this hot path on the small local service interface rather than importing
+      // the package's full declaration graph; the returned fields are narrowed here.
       const service = scope.get('sandboxPolicy') as SandboxPolicyService | undefined
       const resolved = service?.resolve({ session })
       if (resolved === undefined) return undefined
@@ -284,6 +294,44 @@ export function apply(ctx: Context, config: Config): void {
       return { mode, cwd }
     }
   })
+  // Commit callbacks update this cumulative in-memory record synchronously; only the
+  // disk write is debounced and serialized. Records for recycled/dormant sessions stay
+  // until replaced by a newer commit for the same session id.
+  const stored: PersistedBindings = {}
+  let bindingsLoaded = false
+  let writeChain: Promise<void> = Promise.resolve()
+  const saveState = { timer: undefined as ReturnType<typeof setTimeout> | undefined, pending: false }
+  const snapshotStored = (): PersistedBindings => {
+    const copy: PersistedBindings = {}
+    for (const [sessionId, binding] of Object.entries(stored)) copy[sessionId] = { ...binding }
+    return copy
+  }
+  const flush = (): void => {
+    // Never let a dispose/commit before the async load finish replace the file with {}.
+    if (!bindingsLoaded) return
+    const snapshot = snapshotStored()
+    // Serialize writes; an older snapshot may finish first but can never land after a
+    // newer one, and a failed write does not block later commits from being saved.
+    writeChain = writeChain.then(
+      () => saveBindings(snapshot),
+      () => saveBindings(snapshot),
+    )
+  }
+  const schedulePersist = (): void => {
+    if (saveState.pending) return
+    saveState.pending = true
+    saveState.timer = setTimeout(() => {
+      saveState.pending = false
+      saveState.timer = undefined
+      flush()
+    }, 1_000)
+    saveState.timer.unref?.()
+  }
+  const recordCommit = (sessionId: string, binding: PersistedBinding): void => {
+    mergeBindings(stored, { [sessionId]: binding })
+    schedulePersist()
+  }
+
   const adapters: CodexChatAdapter[] = []
   for (const profile of profiles) {
     if (routeConfig[profile.provider]?.tools === true) {
@@ -303,7 +351,7 @@ export function apply(ctx: Context, config: Config): void {
         maxThreads: () => config.maxThreads.get(),
         enabledModels: () => config.models.get(),
         threadSection: () => config.threadSection.get(),
-        onBindingChanged: () => { schedulePersist() },
+        onBindingChanged: recordCommit,
         bindingsReady: () => ready,
         sessionSurface: (sessionId) => sessionSurface?.(sessionId),
         ensureServer,
@@ -330,43 +378,21 @@ export function apply(ctx: Context, config: Config): void {
   }))), 'codex-cli: provider directory')
 
   // Bindings outlive this process: without them a restart starts a second conversation
-  // in the Codex app for every session that was mid-flight. Restored entries are marked
-  // and their counters are checked against the CLI on first use.
-  const saveState = { timer: undefined as ReturnType<typeof setTimeout> | undefined, pending: false }
-  const persist = (): void => {
-    // Restored entries first, live ones over them: a binding this process has touched is
-    // newer than the record it came from.
-    const bindings: PersistedBindings = { ...restored }
-    for (const adapter of adapters) Object.assign(bindings, adapter.exportBindings())
-    void saveBindings(bindings)
-  }
-  const schedulePersist = (): void => {
-    // One write per burst of activity, not one per turn: the file only has to be recent
-    // enough that a restart resumes the conversation instead of starting a new one.
-    if (saveState.pending) return
-    saveState.pending = true
-    saveState.timer = setTimeout(() => {
-      saveState.pending = false
-      saveState.timer = undefined
-      persist()
-    }, 1_000)
-    saveState.timer.unref?.()
-  }
-  // The restored record is kept: the map in memory is capped by `maxThreads`, so writing
-  // only the map would shrink the file to that cap on the first turn after a restart and
-  // lose the rest of the bindings — the very loss this file exists to prevent.
-  const restored: PersistedBindings = {}
+  // in the Codex app for every session that was mid-flight.
   const ready = loadBindings().then(record => {
-    Object.assign(restored, record)
+    mergeBindings(stored, record)
+    bindingsLoaded = true
     for (const adapter of adapters) adapter.importBindings(record)
     if (Object.keys(record).length > 0) ctx.logger.debug(`codex-cli: restored ${Object.keys(record).length} thread binding(s)`)
-  }).catch(() => { /* no record is the same as an empty one */ })
+  }).catch(() => { bindingsLoaded = true /* no record is the same as an empty one */ })
   ctx.effect(() => () => {
     if (saveState.timer !== undefined) clearTimeout(saveState.timer)
     // Best effort, not a guarantee: `saveBindings` is asynchronous, so a process that
     // exits immediately after unload may not finish the rename. The cost of losing it is
     // one extra conversation in the Codex app, never a lost conversation.
-    persist()
+    saveState.timer = undefined
+    saveState.pending = false
+    flush()
   }, 'codex-cli: persist thread bindings')
 
   // Warm the child and the catalog once, so the first user turn does not pay

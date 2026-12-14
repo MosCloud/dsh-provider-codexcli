@@ -1,18 +1,25 @@
 #!/usr/bin/env node
-// Do the bindings survive a restart, and is a restored one still trusted correctly?
+// v2 binding persistence and canonical frontier checks.
 //
-// Two things are checked that the in-process suite cannot see: that a binding written by
-// one process is adopted by the next (so one session stays one codex thread across a
-// restart), and that a restored counter is corrected against the thread instead of being
-// trusted — a wrong count silently duplicates or drops history.
+// Covers the contract in docs/DECISIONS-round2.md D2: canonical history digest,
+// fallback pre-assistant frontier + lastAnswerDigest, success-only commit,
+// latest-turn restore verification, v1 rejection, cumulative persistence across
+// recycle, and the field-complete export→save→load→import round trip.
 //
 // Run: node probe/scripts/9d-binding-persistence-check.mjs
+import { readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { isDeepStrictEqual } from 'node:util'
 import { CodexChatAdapter } from '../../lib/adapter.js'
-import { bindingsPath, loadBindings, saveBindings } from '../../lib/bindings.js'
-import { rmSync, writeFileSync } from 'node:fs'
+import {
+  FORMAT_VERSION, assistantDigest, historyDigest, isPersistedBinding,
+  loadBindings, mergeBindings, messageDigest, saveBindings,
+} from '../../lib/bindings.js'
+import { validateNotification, validateRequest, validateResponse } from '../../scripts/lib/codex-schema.mjs'
+import { threadResumeResponse, threadStartResponse } from '../../scripts/lib/codex-fixtures.mjs'
 
 const FILE = '/tmp/codexcli-bindings-check.json'
 process.env.DSH_CODEXCLI_BINDINGS = FILE
+rmSync(FILE, { force: true })
 
 let failures = 0
 const check = (ok, label, detail = '') => {
@@ -20,54 +27,135 @@ const check = (ok, label, detail = '') => {
   if (!ok) failures += 1
 }
 
-/** A stub child that can answer `thread/turns/list` with a fixed history size. */
-function makeServer({ resumeFails = false, threadUserMessages = 1, pageSize = 0 } = {}) {
+function makeServer({
+  resumeFails = false, latestTurn = null, turnsListFails = false,
+  turnStart = 0, reply = 'ok',
+} = {}) {
   let seq = 0
+  let turnSeq = turnStart
   const calls = []
   const listeners = []
   const emit = (method, params) => { for (const listener of listeners) listener(method, params) }
-  return {
+  const checkedResponse = (method, result) => {
+    const invalid = validateResponse(method, result)
+    if (invalid.length > 0) {
+      failures += 1
+      console.log(`FAIL  schema-invalid ${method} response: ${invalid.join('; ')}`)
+    }
+    return result
+  }
+  const server = {
     running: true,
     userAgent: 'stub/0.0.0',
     calls,
+    failTurns: 0,
+    rejectTurns: 0,
+    holdTurnForAbort: false,
+    reply,
+    latestByThread: new Map(),
+    holdSectionMove: false,
+    releaseSectionMove: null,
+    latest: latestTurn,
+    turnsListFails,
+    resumeFails,
     onNotification(handler) {
-      listeners.push(handler)
-      return () => { const at = listeners.indexOf(handler); if (at >= 0) listeners.splice(at, 1) }
+      const checked = (method, params) => {
+        const invalid = validateNotification(method, params)
+        if (invalid.length > 0) {
+          failures += 1
+          console.log(`FAIL  schema-invalid notification ${method}: ${invalid.join('; ')}`)
+        }
+        handler(method, params)
+      }
+      listeners.push(checked)
+      return () => { const at = listeners.indexOf(checked); if (at >= 0) listeners.splice(at, 1) }
     },
     async request(method, params) {
       calls.push({ method, params })
-      if (method === 'thread/start') { seq += 1; return { thread: { id: `thread-${seq}` } } }
+      const invalid = validateRequest(method, params)
+      if (invalid.length > 0) {
+        failures += 1
+        console.log(`FAIL  schema-invalid request ${method}: ${invalid.join('; ')}`)
+      }
+      if (method === 'thread/start') {
+        seq += 1
+        return checkedResponse(method, threadStartResponse(`thread-${seq}`))
+      }
       if (method === 'thread/resume') {
-        if (resumeFails) throw new Error(`thread not found: ${params.threadId}`)
-        return { thread: { id: params.threadId } }
+        if (server.resumeFails) throw new Error(`thread not found: ${params.threadId}`)
+        return checkedResponse(method, threadResumeResponse(params.threadId))
       }
       if (method === 'thread/turns/list') {
-        // `pageSize > 0` models a paged listing: the history is split across turns and a
-        // cursor walks them. A reader that stops at the first page undercounts, and the
-        // next turn then resends messages the thread already holds.
-        const size = pageSize > 0 ? pageSize : threadUserMessages
-        // The real cursor is an opaque string; the fixture must not hand back a number,
-        // or it would pass a check the wire never satisfies.
-        const cursor = params.cursor === undefined ? 0 : Number(params.cursor)
-        const slice = Array.from({ length: Math.max(0, Math.min(size, threadUserMessages - cursor)) },
-          () => ({ type: 'userMessage' }))
-        const next = cursor + size < threadUserMessages ? String(cursor + size) : null
-        return { data: [{ items: slice }], nextCursor: next }
+        if (server.turnsListFails) throw new Error('turns list unavailable')
+        const latest = server.latestByThread.get(params.threadId) ?? server.latest
+        const data = latest === null || latest === undefined ? [] : [{
+          id: latest.id, status: latest.status, items: [],
+        }]
+        return checkedResponse(method, { data })
+      }
+      if (method === 'thread/delete') return checkedResponse(method, {})
+      if (method === 'threadSection/list') return checkedResponse(method, { data: [] })
+      if (method === 'threadSection/create') {
+        return checkedResponse(method, { section: { id: 'section-1', name: 'DSH' } })
+      }
+      if (method === 'thread/section/move') {
+        if (server.holdSectionMove) {
+          server.holdSectionMove = false
+          await new Promise(resolve => { server.releaseSectionMove = resolve })
+        }
+        return checkedResponse(method, {})
+      }
+      if (method === 'turn/interrupt') {
+        if (server.holdTurnForAbort) {
+          server.holdTurnForAbort = false
+          const id = params.turnId
+          server.latest = { id, status: 'interrupted' }
+          setTimeout(() => {
+            emit('turn/completed', { threadId: params.threadId, turn: { id, status: 'interrupted', items: [] } })
+          }, 0)
+        }
+        return checkedResponse(method, {})
       }
       if (method === 'turn/start') {
-        const turnId = `turn-${calls.length}`
-        setTimeout(() => {
-          emit('item/agentMessage/delta', { threadId: params.threadId, turnId, delta: 'ok' })
-          emit('turn/completed', { threadId: params.threadId, turnId, turn: { id: turnId, status: 'completed', items: [] } })
-        }, 0)
-        return { turn: { id: turnId } }
+        if (server.rejectTurns > 0) {
+          server.rejectTurns -= 1
+          throw new Error('turn rejected by the child')
+        }
+        turnSeq += 1
+        const turnId = `turn-${turnSeq}`
+        const result = { turn: { id: turnId, status: 'inProgress', items: [] } }
+        const failing = server.failTurns > 0
+        if (failing) server.failTurns -= 1
+        if (!server.holdTurnForAbort) {
+          setTimeout(() => {
+            emit('item/agentMessage/delta', {
+              threadId: params.threadId, turnId, itemId: 'item-1', delta: failing ? 'partial' : server.reply,
+            })
+            server.latest = { id: turnId, status: failing ? 'failed' : 'completed' }
+            server.latestByThread.set(params.threadId, { id: turnId, status: failing ? 'failed' : 'completed' })
+            emit('turn/completed', {
+              threadId: params.threadId,
+              turn: failing
+                ? { id: turnId, status: 'failed', error: { message: 'upstream' }, items: [] }
+                : { id: turnId, status: 'completed', items: [] },
+            })
+          }, 0)
+        } else {
+          setTimeout(() => {
+            emit('item/agentMessage/delta', {
+              threadId: params.threadId, turnId, itemId: 'item-1', delta: 'partial',
+            })
+          }, 0)
+        }
+        return checkedResponse(method, result)
       }
       return {}
     },
   }
+  return server
 }
 
-function makeAdapter(server, { idleRecycleMs = 50 } = {}) {
+function makeAdapter(server, { idleRecycleMs = 600_000, maxThreads = 64, threadSection = '' } = {}) {
   return new CodexChatAdapter(
     { provider: 'codex-cli-chat', displayName: 'probe', serviceTier: 'default' },
     () => server,
@@ -75,9 +163,10 @@ function makeAdapter(server, { idleRecycleMs = 50 } = {}) {
     {
       cwd: () => '/tmp',
       idleRecycleMs: () => idleRecycleMs,
-      maxThreads: () => 32,
+      maxThreads: () => maxThreads,
       enabledModels: () => [],
-      threadSection: () => '',
+      sessionSurface: () => ({ mode: 'read-only', cwd: '/tmp' }),
+      threadSection: () => threadSection,
       ensureServer: async () => server,
       serverStopNotice: () => undefined,
     },
@@ -87,87 +176,505 @@ function makeAdapter(server, { idleRecycleMs = 50 } = {}) {
 }
 
 const user = text => ({ role: 'user', content: [{ type: 'text', text }] })
-const assistant = text => ({ role: 'assistant', content: [{ type: 'text', text }] })
-const turn = async (adapter, messages, sessionId) => {
-  for await (const _chunk of adapter.stream({ model: 'gpt-6.3-astra', messages, sessionId })) { /* drain */ }
+const assistant = (text = 'ok') => ({ role: 'assistant', content: [{ type: 'text', text }] })
+const system = text => ({ role: 'system', content: [{ type: 'text', text }] })
+const turn = async (adapter, messages, sessionId, options = {}) => {
+  let reason
+  for await (const chunk of adapter.stream({
+    model: 'gpt-6.3-astra', messages, sessionId, ...options,
+  })) {
+    if (chunk.type === 'finish') reason = chunk.reason
+  }
+  return reason?.kind
 }
 const methodCalls = (server, method) => server.calls.filter(call => call.method === method)
 const inputOf = call => call.params?.input?.[0]?.text ?? ''
+const isSha = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)
 
-// --- 1. a binding written by one process is adopted by the next -------------------
+// --- 0. canonical history encoder properties -------------------------------------
 {
-  rmSync(FILE, { force: true })
-  const first = makeServer()
-  const a = makeAdapter(first)
-  await turn(a, [user('q1')], 'session-persist')
-  await saveBindings(a.exportBindings())
-  const stored = await loadBindings()
-  check(Object.keys(stored).length === 1, 'the binding reached the file', `${Object.keys(stored).length} record(s)`)
-  check(stored['session-persist']?.threadId === 'thread-1', 'it names the thread that was used',
-    stored['session-persist']?.threadId ?? 'none')
+  const base = { system: 'base', messages: [system('lead'), user('hello'), assistant('ok')] }
+  const h = historyDigest(base)
+  check(isSha(h), 'history digest is lowercase SHA-256 hex', h)
+  check(historyDigest({ ...base, system: 'other' }) !== h && historyDigest({ ...base, messages: [system('other'), user('hello'), assistant('ok')] }) !== h,
+    'folded system/base instructions are part of the digest')
+  check(historyDigest({ ...base, messages: [system('lead'), assistant('ok'), user('hello')] }) !== h,
+    'message role/order changes the digest')
+  check(historyDigest({ ...base, messages: [system('lead'), user('hello '), assistant('ok')] }) !== h,
+    'user content changes the digest')
+  check(historyDigest({ ...base, messages: [system('lead'), user('hello'), assistant('changed')] }) !== h,
+    'assistant content changes the digest')
+  check(historyDigest({ ...base, messages: [system('lead'), user('hello'), { role: 'assistant', content: [{ type: 'text', text: 'ok' }] }] }) === h,
+    'equivalent content blocks without ids/sources/replay metadata hash identically')
+  const withMetadata = {
+    system: 'base',
+    messages: [
+      { ...system('lead'), id: 'id-1', source: { kind: 'system-prompt' }, timestamp: 1 },
+      { ...user('hello'), id: 'id-2', source: { kind: 'user' } },
+      { ...assistant('ok'), id: 'id-3', source: { kind: 'model', provider: 'x', model: 'y' }, replayState: { z: 1 } },
+    ],
+  }
+  check(historyDigest(withMetadata) === h, 'message ids, sources, timestamps and replay metadata are excluded')
+  check(assistantDigest('ok') === messageDigest({ role: 'assistant', content: [{ type: 'text', text: 'ok' }] }),
+    'lastAnswerDigest is the digest of role + complete assistant content')
+  check(assistantDigest('ok') !== assistantDigest('no'), 'different assistant text changes lastAnswerDigest')
+  const nestedA = {
+    messages: [user('with file'), {
+      role: 'user',
+      content: [{ type: 'image', attachment: { id: 'img', meta: { width: 10, height: 20 } } }],
+    }, assistant('ok')],
+  }
+  const nestedB = {
+    messages: [user('with file'), {
+      role: 'user',
+      content: [{ type: 'image', attachment: { id: 'img', meta: { height: 20, width: 10 } } }],
+    }, assistant('ok')],
+  }
+  check(historyDigest(nestedA) === historyDigest(nestedB),
+    'recursive object key insertion order does not change the digest')
+  check(historyDigest({ ...nestedA, messages: [ ...nestedA.messages.slice(0, 2), assistant('ok ')] }) !== historyDigest(nestedA),
+    'nested content differences still change the digest')
+}
 
-  // A second process: fresh adapter, same file.
-  const second = makeServer()
+// --- 1. v1 and malformed records are ignored; first use starts fresh ---------------
+{
+  writeFileSync(FILE, JSON.stringify({ v: 1, bindings: {
+    'session-v1': { threadId: 'old-thread', sentUserMessages: 1, awaitingFirstTurn: false, lastUsed: Date.now() },
+  } }))
+  const loaded = await loadBindings()
+  check(Object.keys(loaded).length === 0, 'v1 records are intentionally ignored')
+  writeFileSync(FILE, JSON.stringify({ v: 1, bindings: {
+    'session-v1-valid-shape': {
+      threadId: 'old-valid-thread', frontierMessageCount: 1,
+      frontierDigest: 'a'.repeat(64), lastAnswerDigest: 'b'.repeat(64),
+      lastTurnId: 'turn-old-valid', lastUsed: Date.now(),
+    },
+  } }))
+  check(Object.keys(await loadBindings()).length === 0,
+    'even a v1 record carrying every v2-shaped field is ignored solely by its version')
+  const server = makeServer()
+  const adapter = makeAdapter(server)
+  adapter.importBindings(loaded)
+  await turn(adapter, [user('q1')], 'session-v1')
+  check(methodCalls(server, 'thread/resume').length === 0 && methodCalls(server, 'thread/start').length === 1,
+    'v1 first use starts a fresh thread instead of resuming the old one')
+  check(inputOf(methodCalls(server, 'turn/start')[0]) === 'User: q1',
+    'v1 replacement receives the whole transcript')
+  check(methodCalls(server, 'thread/delete').length === 0, 'v1 old thread is left alone')
+  writeFileSync(FILE, '{ not json')
+  check(Object.keys(await loadBindings()).length === 0, 'corrupt file is ignored, not thrown')
+  writeFileSync(FILE, JSON.stringify({ v: FORMAT_VERSION, bindings: {
+    bad: { threadId: 'x', frontierMessageCount: 1, frontierDigest: 'not-a-digest', lastAnswerDigest: '', lastTurnId: '', lastUsed: Date.now() },
+  } }))
+  check(Object.keys(await loadBindings()).length === 0, 'malformed v2 fields are rejected on load')
+  writeFileSync(FILE, JSON.stringify({ v: FORMAT_VERSION, bindings: {
+    old: {
+      threadId: 'old', frontierMessageCount: 1, frontierDigest: 'a'.repeat(64),
+      lastAnswerDigest: 'b'.repeat(64), lastTurnId: 'turn-old', lastUsed: Date.now() - 30 * 24 * 60 * 60 * 1000,
+    },
+  } }))
+  check(Object.keys(await loadBindings()).length === 0, 'expired v2 record is dropped')
+}
+
+// --- 2. multi-user turns, complete round trip, restart and append ------------------
+let restartBinding
+{
+  const server = makeServer()
+  const adapter = makeAdapter(server)
+  await turn(adapter, [system('be brief'), user('q1'), user('q2')], 'session-persist')
+  const exported = adapter.exportBindings()
+  const key = exported['session-persist']
+  check(isDeepStrictEqual(Object.keys(key ?? {}).sort(), [
+    'frontierDigest', 'frontierMessageCount', 'lastAnswerDigest', 'lastTurnId', 'lastUsed', 'threadId',
+  ]), 'v2 export has exactly the field-complete shape', JSON.stringify(Object.keys(key ?? {}).sort()))
+  check(key?.threadId === 'thread-1' && key?.frontierMessageCount === 3
+    && isSha(key?.frontierDigest) && isSha(key?.lastAnswerDigest)
+    && key?.lastTurnId === 'turn-1' && typeof key?.lastUsed === 'number',
+  'v2 frontier covers the pre-assistant request and answer/turn digests', JSON.stringify(key))
+  check(isPersistedBinding(key), 'export type passes the v2 runtime shape check')
+  await saveBindings(exported)
+  const loaded = await loadBindings()
+  check(isDeepStrictEqual(loaded, exported), 'export→save→load is a field-complete round trip')
+  const raw = readFileSync(FILE, 'utf8')
+  check(!raw.includes('q1') && !raw.includes('be brief'), 'binding file stores derived fingerprints, not transcript plaintext')
+  restartBinding = loaded['session-persist']
+
+  // A second process: fresh adapter, same stored record and a matching latest CLI turn.
+  const second = makeServer({
+    latestTurn: { id: key.lastTurnId, status: 'completed' }, turnStart: 1, reply: 'second',
+  })
   const b = makeAdapter(second)
-  b.importBindings(await loadBindings())
-  await turn(b, [user('q1'), assistant('a1'), user('q2')], 'session-persist')
-  check(methodCalls(second, 'thread/start').length === 0, 'a restart does not start a second thread',
-    `${methodCalls(second, 'thread/start').length} thread/start`)
-  check(methodCalls(second, 'thread/resume').length === 1, 'it resumes the stored thread',
-    `${methodCalls(second, 'thread/resume').length}`)
-  check(inputOf(methodCalls(second, 'turn/start')[0]) === 'q2', 'and sends only the new question',
-    JSON.stringify(inputOf(methodCalls(second, 'turn/start')[0])))
+  b.importBindings(loaded)
+  check(isDeepStrictEqual(b.exportBindings(), loaded), 'export→save→load→import preserves every field')
+  await turn(b, [
+    system('be brief'), user('q1'), user('q2'),
+    assistant('ok'), user('q3'), user('q4'),
+  ], 'session-persist')
+  check(methodCalls(second, 'thread/start').length === 0, 'restart does not start another thread')
+  check(methodCalls(second, 'thread/resume').length === 1, 'restart resumes the committed thread once')
+  check(methodCalls(second, 'thread/turns/list').length === 1
+    && isDeepStrictEqual(methodCalls(second, 'thread/turns/list')[0].params, {
+      threadId: 'thread-1', limit: 1, sortDirection: 'desc',
+    }),
+  'restore checks the latest CLI turn with one descending page')
+  check(inputOf(methodCalls(second, 'turn/start')[0]) === 'q3\n\nq4',
+    'restart appends only the new user messages after the matching assistant')
+  const continued = b.exportBindings()['session-persist']
+  check(continued?.frontierMessageCount === 6 && continued?.lastTurnId === 'turn-2'
+    && continued?.lastAnswerDigest === assistantDigest('second')
+    && continued?.lastAnswerDigest !== key.lastAnswerDigest,
+  'second turn commits a different turn id and the digest of its own different answer', JSON.stringify(continued))
 }
 
-// --- 2. a restored counter is corrected against the thread -------------------------
+// --- 3. compaction, edited user/assistant, repeated identical text ----------------
 {
-  rmSync(FILE, { force: true })
-  // The file claims one message was sent; the thread actually holds three.
-  writeFileSync(FILE, JSON.stringify({ v: 1, bindings: {
-    'session-stale': { threadId: 'thread-x', sentUserMessages: 1, awaitingFirstTurn: false, lastUsed: Date.now() - 5_000 },
-  } }))
-  const server = makeServer({ threadUserMessages: 3, pageSize: 2 })
+  const server = makeServer()
   const adapter = makeAdapter(server)
-  adapter.importBindings(await loadBindings())
-  // Four user messages in the session, three already in the thread: the fourth is what
-  // the corrected count has to produce.
-  await turn(adapter, [
-    user('q1'), assistant('a1'), user('q2'), assistant('a2'), user('q3'), assistant('a3'), user('q4'),
-  ], 'session-stale')
+  await turn(adapter, [user('original')], 'session-edit')
+  await turn(adapter, [user('edited'), assistant('ok'), user('next')], 'session-edit')
+  check(methodCalls(server, 'thread/start').length === 2
+    && inputOf(methodCalls(server, 'turn/start')[1]) === 'User: edited\n\nAssistant: ok\n\nUser: next',
+  'an edited earlier user message rebuilds from the full transcript')
 
-  const listings = methodCalls(server, 'thread/turns/list')
-  check(listings.length === 2, 'every page of the history was read', `${listings.length} page(s)`)
-  check(listings.every(call => call.params?.itemsView === 'full'), 'each page asked for the full view')
-  const sent = inputOf(methodCalls(server, 'turn/start')[0])
-  check(sent === 'q4', 'the turn carried what the thread had not seen', JSON.stringify(sent))
-  check(methodCalls(server, 'thread/start').length === 0, 'the thread was kept, not replaced')
+  const editedAssistant = makeServer()
+  const a = makeAdapter(editedAssistant)
+  await turn(a, [user('q')], 'session-edited-assistant')
+  await turn(a, [user('q'), assistant('tampered'), user('next')], 'session-edited-assistant')
+  check(methodCalls(editedAssistant, 'thread/start').length === 2
+    && inputOf(methodCalls(editedAssistant, 'turn/start')[1]).includes('Assistant: tampered'),
+  'an edited assistant answer fails lastAnswerDigest and rebuilds')
+
+  const changedSystem = makeServer()
+  const sys = makeAdapter(changedSystem)
+  await turn(sys, [system('one'), user('q')], 'session-system-change')
+  await turn(sys, [system('two'), user('q'), assistant('ok'), user('next')], 'session-system-change')
+  check(methodCalls(changedSystem, 'thread/start').length === 2
+    && methodCalls(changedSystem, 'thread/start')[1].params.baseInstructions === 'two'
+    && inputOf(methodCalls(changedSystem, 'turn/start')[1]) === 'User: q\n\nAssistant: ok\n\nUser: next',
+  'changed system/base instructions fail the frontier digest and rebuild with the new base')
+
+  const optionSystem = makeServer()
+  const opts = makeAdapter(optionSystem)
+  await turn(opts, [user('q')], 'session-options-system', { system: 'sys-one' })
+  const firstSystemBinding = opts.exportBindings()['session-options-system']
+  check(firstSystemBinding?.frontierDigest === historyDigest({ system: 'sys-one', messages: [user('q')] }),
+    'committed frontier digest includes options.system on the first request')
+  await turn(opts, [user('q'), assistant('ok'), user('next')], 'session-options-system', { system: 'sys-two' })
+  const secondSystemBinding = opts.exportBindings()['session-options-system']
+  check(methodCalls(optionSystem, 'thread/start').length === 2
+    && methodCalls(optionSystem, 'thread/start')[1].params.baseInstructions === 'sys-two'
+    && inputOf(methodCalls(optionSystem, 'turn/start')[1]) === 'User: q\n\nAssistant: ok\n\nUser: next',
+  'changing options.system alone fails the frontier and rebuilds with the new base instructions')
+  check(secondSystemBinding?.frontierDigest === historyDigest({
+    system: 'sys-two', messages: [user('q'), assistant('ok'), user('next')],
+  }), 'committed frontier digest includes the changed options.system on the rebuilt thread')
+
+  const repeated = makeServer()
+  const r = makeAdapter(repeated)
+  await turn(r, [user('same')], 'session-repeat')
+  await turn(r, [user('same'), assistant('ok'), user('same')], 'session-repeat')
+  await turn(r, [user('same'), assistant('ok'), user('same'), assistant('ok'), user('same')], 'session-repeat')
+  check(methodCalls(repeated, 'thread/start').length === 1
+    && methodCalls(repeated, 'turn/start').length === 3
+    && inputOf(methodCalls(repeated, 'turn/start')[2]) === 'same',
+  'repeated identical user text with a matching assistant/frontier appends on the same thread')
+  await turn(r, [user('same'), assistant('ok'), user('same'), assistant('ok'), user('same'), assistant('ok')], 'session-repeat')
+  check(methodCalls(repeated, 'thread/start').length === 2
+    && inputOf(methodCalls(repeated, 'turn/start').at(-1)) === 'User: same\n\nAssistant: ok\n\nUser: same\n\nAssistant: ok\n\nUser: same\n\nAssistant: ok',
+  'no new user after the same repeated history rebuilds instead of appending')
 }
 
-// --- 3. a stale record is dropped, a broken one is ignored ------------------------
+// --- 4. rebuild + several appends + restart ----------------------------------------
 {
-  rmSync(FILE, { force: true })
-  writeFileSync(FILE, JSON.stringify({ v: 1, bindings: {
-    'session-old': { threadId: 'thread-old', sentUserMessages: 1, awaitingFirstTurn: false, lastUsed: Date.now() - 30 * 24 * 60 * 60 * 1000 },
-  } }))
-  check(Object.keys(await loadBindings()).length === 0, 'a month-old binding is dropped')
-
-  writeFileSync(FILE, '{ this is not json')
-  check(Object.keys(await loadBindings()).length === 0, 'a corrupt file is ignored, not thrown')
-}
-
-// --- 4. a restored binding whose thread is gone still falls back -------------------
-{
-  rmSync(FILE, { force: true })
-  writeFileSync(FILE, JSON.stringify({ v: 1, bindings: {
-    'session-dead': { threadId: 'thread-gone', sentUserMessages: 1, awaitingFirstTurn: false, lastUsed: Date.now() - 5_000 },
-  } }))
-  const server = makeServer({ resumeFails: true })
+  const server = makeServer()
   const adapter = makeAdapter(server)
-  adapter.importBindings(await loadBindings())
-  await turn(adapter, [user('q1'), assistant('a1'), user('q2')], 'session-dead')
-  check(methodCalls(server, 'thread/start').length === 1, 'a dead thread is replaced', `${methodCalls(server, 'thread/start').length}`)
-  check(inputOf(methodCalls(server, 'turn/start')[0]).includes('a1'), 'and the replacement gets the whole transcript')
-  check(methodCalls(server, 'thread/delete').length === 0, 'the old thread is left alone')
+  await turn(adapter, [user('first')], 'session-rebuild')
+  await turn(adapter, [user('compacted')], 'session-rebuild')
+  await turn(adapter, [user('compacted'), assistant('ok'), user('a')], 'session-rebuild')
+  await turn(adapter, [user('compacted'), assistant('ok'), user('a'), assistant('ok'), user('b')], 'session-rebuild')
+  const exported = adapter.exportBindings()['session-rebuild']
+  check(methodCalls(server, 'thread/start').length === 2 && exported?.frontierMessageCount === 5,
+    'compaction rebuilds once, then two appends keep the replacement frontier current', JSON.stringify(exported))
+  await saveBindings(adapter.exportBindings())
+  const loaded = await loadBindings()
+  const second = makeServer({ latestTurn: { id: exported.lastTurnId, status: 'completed' } })
+  const b = makeAdapter(second)
+  b.importBindings(loaded)
+  await turn(b, [
+    user('compacted'), assistant('ok'), user('a'), assistant('ok'), user('b'), assistant('ok'), user('c'),
+  ], 'session-rebuild')
+  check(methodCalls(second, 'thread/start').length === 0 && methodCalls(second, 'thread/resume').length === 1,
+    'rebuild + appends survive restart on the replacement thread')
+  check(inputOf(methodCalls(second, 'turn/start')[0]) === 'c', 'restart after rebuild appends only the new question')
+}
+
+// --- 5. failure and abort retry leave the committed frontier intact ----------------
+{
+  const server = makeServer()
+  const adapter = makeAdapter(server)
+  await turn(adapter, [user('base')], 'session-fail')
+  const before = adapter.exportBindings()['session-fail']
+  server.failTurns = 1
+  const failed = await turn(adapter, [user('base'), assistant('ok'), user('add')], 'session-fail')
+  check(failed === 'error' && isDeepStrictEqual(adapter.exportBindings()['session-fail'], before),
+    'a failed accepted turn does not replace the committed frontier')
+  await turn(adapter, [user('base'), assistant('ok'), user('add')], 'session-fail')
+  check(methodCalls(server, 'thread/start').length === 2
+    && inputOf(methodCalls(server, 'turn/start').at(-1)) === 'User: base\n\nAssistant: ok\n\nUser: add',
+  'retry after failure rebuilds from the full transcript')
+
+  const abortServer = makeServer()
+  const abortAdapter = makeAdapter(abortServer)
+  await turn(abortAdapter, [user('base')], 'session-abort')
+  const committed = abortAdapter.exportBindings()['session-abort']
+  abortServer.holdTurnForAbort = true
+  const controller = new AbortController()
+  let abortError
+  try {
+    for await (const chunk of abortAdapter.stream({
+      model: 'gpt-6.3-astra', messages: [user('base'), assistant('ok'), user('abort')],
+      sessionId: 'session-abort', signal: controller.signal,
+    })) {
+      if (chunk.type === 'text-delta') controller.abort()
+    }
+  } catch (error) {
+    abortError = error
+  }
+  await new Promise(resolve => setTimeout(resolve, 40))
+  check(abortError?.code === 'ABORTED' && isDeepStrictEqual(abortAdapter.exportBindings()['session-abort'], committed),
+    'an aborted accepted turn leaves the committed frontier intact',
+    JSON.stringify({ code: abortError?.code, binding: abortAdapter.exportBindings()['session-abort'] }))
+  await turn(abortAdapter, [user('base'), assistant('ok'), user('abort')], 'session-abort')
+  check(methodCalls(abortServer, 'thread/start').length === 2
+    && inputOf(methodCalls(abortServer, 'turn/start').at(-1)).includes('User: abort'),
+  'retry after abort rebuilds from the full transcript')
+}
+
+// --- 6. restored verification: mismatch/status/unreadable/deleted ------------------
+// --- 5b. rejected replacement cannot inherit old frontier; external deletes guarded --
+{
+  const server = makeServer()
+  const adapter = makeAdapter(server)
+  await turn(adapter, [user('q1')], 'session-reject-candidate')
+  const oldThread = adapter.exportBindings()['session-reject-candidate']?.threadId
+  server.rejectTurns = 1
+  let rejected
+  try {
+    await turn(adapter, [user('q1-edited')], 'session-reject-candidate')
+  } catch (error) { rejected = error }
+  const rejectedCall = methodCalls(server, 'turn/start').at(-1)
+  check(rejected !== undefined && adapter.exportBindings()['session-reject-candidate']?.threadId === oldThread,
+    'a rejected replacement leaves the old committed snapshot exported')
+  await turn(adapter, [user('q1'), assistant('ok'), user('q2')], 'session-reject-candidate')
+  const recovered = methodCalls(server, 'turn/start').at(-1)
+  check(methodCalls(server, 'thread/start').length === 3
+    && rejectedCall?.params?.threadId !== oldThread
+    && recovered?.params?.threadId !== rejectedCall?.params?.threadId
+    && recovered?.params?.threadId !== oldThread
+    && inputOf(recovered) === 'User: q1\n\nAssistant: ok\n\nUser: q2',
+  'recovering original history after a rejected replacement uses three distinct threads and full transcript',
+  JSON.stringify({ starts: methodCalls(server, 'thread/start').length, oldThread, rejected: rejectedCall?.params?.threadId, recovered: recovered?.params?.threadId, input: inputOf(recovered) }))
+}
+{
+  const server = makeServer()
+  server.holdSectionMove = true
+  const adapter = makeAdapter(server, { threadSection: 'DSH' })
+  const controller = new AbortController()
+  const firstRun = (async () => {
+    try {
+      for await (const _chunk of adapter.stream({
+        model: 'gpt-6.3-astra', messages: [system('old-system'), user('q')],
+        sessionId: 'session-cancel-after-thread', signal: controller.signal,
+      })) { /* no chunk should arrive */ }
+      return undefined
+    } catch (error) {
+      return error
+    }
+  })()
+  for (let i = 0; i < 100 && server.releaseSectionMove === null; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  const reachedMove = server.releaseSectionMove !== null
+  controller.abort()
+  server.releaseSectionMove?.()
+  server.releaseSectionMove = null
+  const cancelError = await firstRun
+  check(reachedMove && cancelError !== undefined
+    && methodCalls(server, 'thread/start').length === 1
+    && methodCalls(server, 'turn/start').length === 0
+    && adapter.exportBindings()['session-cancel-after-thread'] === undefined,
+  'cancellation after thread/start and before turn/start leaves an uncommitted, unexported thread',
+  JSON.stringify({ reachedMove, error: String(cancelError?.message ?? cancelError), starts: methodCalls(server, 'thread/start').length }))
+  await turn(adapter, [system('new-system'), user('q')], 'session-cancel-after-thread')
+  const starts = methodCalls(server, 'thread/start')
+  const asks = methodCalls(server, 'turn/start')
+  const committed = adapter.exportBindings()['session-cancel-after-thread']
+  check(starts.length === 2 && starts[1].params.baseInstructions === 'new-system'
+    && asks.length === 1 && asks[0].params.threadId === 'thread-2'
+    && inputOf(asks[0]) === 'User: q'
+    && committed?.threadId === 'thread-2'
+    && committed?.frontierDigest === historyDigest({ system: 'new-system', messages: [user('q')] }),
+  'retry with changed system after that cancellation rebuilds a new thread with the new base/digest',
+  JSON.stringify({ starts: starts.map(call => call.params.baseInstructions), asks: asks.map(call => call.params.threadId), committed }))
+}
+{
+  const server = makeServer()
+  const adapter = makeAdapter(server)
+  await turn(adapter, [user('base')], 'session-external-delete')
+  server.latestByThread.set('thread-1', { id: 'external-turn', status: 'completed' })
+  await turn(adapter, [user('edited'), assistant('ok'), user('next')], 'session-external-delete')
+  check(methodCalls(server, 'thread/start').length === 2
+    && methodCalls(server, 'thread/delete').length === 0,
+  'deletion is skipped when the old thread advanced externally before replacement commit',
+  JSON.stringify({ starts: methodCalls(server, 'thread/start').length, deletes: methodCalls(server, 'thread/delete').map(c => c.params), turnsList: methodCalls(server, 'thread/turns/list').map(c => c.params) }))
+}
+{
+  const server = makeServer()
+  const adapter = makeAdapter(server, { idleRecycleMs: 1 })
+  await turn(adapter, [user('base')], 'session-external-idle')
+  server.latestByThread.set('thread-1', { id: 'external-turn', status: 'completed' })
+  await new Promise(resolve => setTimeout(resolve, 5))
+  await turn(adapter, [user('base'), assistant('ok'), user('next')], 'session-external-idle')
+  check(methodCalls(server, 'thread/resume').length === 1
+    && methodCalls(server, 'thread/start').length === 2
+    && methodCalls(server, 'thread/delete').length === 0,
+  'idle resume verifies the latest CLI turn and starts fresh instead of appending/deleting')
+  check(inputOf(methodCalls(server, 'turn/start').at(-1)) === 'User: base\n\nAssistant: ok\n\nUser: next',
+    'fresh thread after an externally changed idle thread gets the whole transcript')
+}
+{
+  const server = makeServer()
+  const adapter = makeAdapter(server)
+  const messages = [user('original')]
+  for await (const chunk of adapter.stream({
+    model: 'gpt-6.3-astra', messages, sessionId: 'session-snapshot-mutation',
+  })) {
+    if (chunk.type === 'finish') {
+      messages[0].content[0].text = 'mutated-after-finish'
+      messages.push(user('late-extra'))
+    }
+  }
+  const committed = adapter.exportBindings()['session-snapshot-mutation']
+  check(committed?.frontierMessageCount === 1
+    && committed?.frontierDigest === historyDigest({ messages: [user('original')] })
+    && committed?.frontierDigest !== historyDigest({ messages: [user('mutated-after-finish')] }),
+  'post-finish caller mutation cannot change the committed frontier snapshot')
+  const earlyServer = makeServer()
+  const earlyAdapter = makeAdapter(earlyServer)
+  const earlyMessages = [user('before-await')]
+  const iterator = earlyAdapter.stream({
+    model: 'gpt-6.3-astra', messages: earlyMessages, sessionId: 'session-mutate-early',
+  })
+  const firstNext = iterator.next()
+  earlyMessages[0].content[0].text = 'mutated-before-await'
+  await firstNext
+  for await (const _chunk of iterator) { /* drain */ }
+  check(inputOf(methodCalls(earlyServer, 'turn/start')[0]) === 'User: before-await'
+    && earlyAdapter.exportBindings()['session-mutate-early']?.frontierDigest
+      === historyDigest({ messages: [user('before-await')] }),
+  'caller mutation during an async await cannot change what is sent or committed')
+  const before = server.calls.length
+  let encodeError
+  try {
+    await turn(adapter, [user('ok'), {
+      role: 'user', content: [{ type: 'text', text: 'ok', extra: Number.NaN }],
+    }], 'session-unencodable')
+  } catch (error) { encodeError = error }
+  check(encodeError?.code === 'INVALID_REQUEST' && server.calls.length === before,
+    'a non-finite history value fails before any RPC instead of after finish',
+    JSON.stringify({ code: encodeError?.code, message: encodeError?.message }))
+}
+
+// --- 6. restored verification: mismatch/status/unreadable/deleted ------------------
+function restoredFixture() {
+  return {
+    'session-restore': {
+      threadId: 'thread-old', frontierMessageCount: 1,
+      frontierDigest: historyDigest({ messages: [user('q1')] }),
+      lastAnswerDigest: assistantDigest('ok'), lastTurnId: 'turn-expected',
+      lastUsed: Date.now(),
+    },
+  }
+}
+{
+  const server = makeServer({ latestTurn: { id: 'turn-expected', status: 'completed' } })
+  const adapter = makeAdapter(server)
+  adapter.importBindings(restoredFixture())
+  await turn(adapter, [user('q1'), assistant('ok'), user('q2')], 'session-restore')
+  check(methodCalls(server, 'thread/resume').length === 1 && methodCalls(server, 'thread/start').length === 0
+    && inputOf(methodCalls(server, 'turn/start')[0]) === 'q2',
+  'restore: matching latest completed turn and frontier keeps the thread and appends q2')
+}
+for (const [label, options, expectRebuild] of [
+  ['latest id mismatch', { latestTurn: { id: 'turn-other', status: 'completed' } }, true],
+  ['latest turn not completed', { latestTurn: { id: 'turn-expected', status: 'failed' } }, true],
+  ['turns list unreadable', { turnsListFails: true }, true],
+  ['resume fails', { resumeFails: true }, true],
+]) {
+  const server = makeServer(options)
+  const adapter = makeAdapter(server)
+  adapter.importBindings(restoredFixture())
+  await turn(adapter, [user('q1'), assistant('ok'), user('q2')], 'session-restore')
+  const started = methodCalls(server, 'thread/start').length
+  const full = inputOf(methodCalls(server, 'turn/start')[0])
+  check(expectRebuild ? started === 1 && full.startsWith('User: q1\n\nAssistant: ok\n\nUser: q2') : started === 0,
+    `restore: ${label} ${expectRebuild ? 'rebuilds from the full transcript' : 'keeps the thread'}`,
+    JSON.stringify({ started, full }))
+  check(methodCalls(server, 'thread/delete').length === 0, `restore: ${label} leaves the old thread alone`)
+}
+{
+  const server = makeServer({ latestTurn: { id: 'turn-expected', status: 'completed' } })
+  const adapter = makeAdapter(server)
+  adapter.importBindings(restoredFixture())
+  await turn(adapter, [user('edited'), assistant('ok'), user('q2')], 'session-restore')
+  check(methodCalls(server, 'thread/resume').length === 1 && methodCalls(server, 'thread/start').length === 1,
+    'restore: latest turn match but edited history still rebuilds')
+}
+
+// --- 7. recycle keeps dormant stored records across restart ------------------------
+{
+  rmSync(FILE, { force: true })
+  const server = makeServer()
+  const adapter = makeAdapter(server, { maxThreads: 1 })
+  const stored = {}
+  await turn(adapter, [user('a1')], 'session-a')
+  mergeBindings(stored, adapter.exportBindings())
+  await turn(adapter, [user('b1')], 'session-b')
+  await turn(adapter, [user('b1'), assistant('ok'), user('b2')], 'session-b')
+  check(adapter.exportBindings()['session-a'] === undefined && adapter.exportBindings()['session-b'] !== undefined,
+    'maxThreads sweep drops session-a from adapter memory')
+  mergeBindings(stored, adapter.exportBindings())
+  await saveBindings(stored)
+  const loaded = await loadBindings()
+  check(Object.keys(loaded).sort().join(',') === 'session-a,session-b'
+    && loaded['session-a']?.threadId === 'thread-1'
+    && loaded['session-b']?.threadId === 'thread-2',
+  'cumulative persistence retains the recycled session and the live one across restart')
+}
+
+// --- 8. mid-history system and empty user messages are rejected visibly ------------
+{
+  const server = makeServer()
+  const adapter = makeAdapter(server)
+  let systemError
+  try {
+    await turn(adapter, [user('hello'), system('late'), user('bye')], 'session-late-system')
+  } catch (error) { systemError = error }
+  check(systemError?.code === 'INVALID_REQUEST' && /system messages after the leading system block/.test(String(systemError?.message)),
+    'a mid-history system message is rejected, not silently dropped', JSON.stringify({ code: systemError?.code, message: systemError?.message }))
+  let emptyError
+  try {
+    await turn(adapter, [user('hello'), { role: 'user', content: [{ type: 'text', text: '' }] }], 'session-empty-user')
+  } catch (error) { emptyError = error }
+  check(emptyError?.code === 'INVALID_REQUEST' && /user message with no text/.test(String(emptyError?.message)),
+    'an empty-text user message is rejected, not silently hidden', JSON.stringify({ code: emptyError?.code, message: emptyError?.message }))
+  let doubleEmptyError
+  try {
+    await turn(adapter, [user('hello'), { role: 'user', content: [{ type: 'text', text: '' }, { type: 'text', text: '' }] }], 'session-double-empty')
+  } catch (error) { doubleEmptyError = error }
+  check(doubleEmptyError?.code === 'INVALID_REQUEST' && /user message with no text/.test(String(doubleEmptyError?.message)),
+    'two empty text blocks are rejected before their join can become a newline', JSON.stringify({ code: doubleEmptyError?.code, message: doubleEmptyError?.message }))
+  check(server.calls.length === 0, 'history-shape rejection sends no RPC', `${server.calls.length}`)
 }
 
 rmSync(FILE, { force: true })

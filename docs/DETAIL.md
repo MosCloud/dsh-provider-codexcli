@@ -23,29 +23,29 @@ no OAuth window, no second credential store, no separate refresh cycle.
 
 ## Known limits
 
-- **The file policy and working directory are the session's.** The three settings in the
-  conversation — view only, modify in the workspace, full access — reach the CLI unchanged,
-  and the CLI works in the session's own directory, including after the session moves into
-  or out of a worktree. Nothing is narrowed on top of that.
+- **The file policy and working directory are the session's.** Each turn sends DSH's
+  resolved directory and a complete Codex sandbox policy: read-only (network off),
+  workspace-write (cwd plus `/tmp` and the app-server-inherited `$TMPDIR`, no extra roots,
+  network off), or full access. Codex's own workspace-write config fields are ignored.
+  That narrows away configured extra roots and network, while forcing the two temporary
+  exclusions to false can expand a config that excluded those areas. DSH-granted
+  additional writable roots are not passed in this release.
 - **Codex's own tools run and are recorded outside the harness.** The model's file and
   command work is executed by Codex's system sandbox, not by the harness's tools: it does
   not pass through harness approvals and does not appear in the session log — what you see
   in the conversation is the model's answer, not the commands it ran. With `full access`,
   Codex can read and write any file this process can, `~/.codex/auth.json` included, and
   what it reads travels to the model provider with the conversation.
-- **`modify in the workspace` includes the system temporary areas.** `/tmp` and `$TMPDIR`
-  are part of that mode's writable roots, alongside the session directory — a working
-  surface that can write a scratch file but nowhere else is of little use, and the
-  harness's own text mentions the same allowance.
-- **A policy change reaches the thread at its next reattach.** Codex fixes the sandbox and
-  the working directory when a thread starts, and only a reattach can refresh them; this
-  route reattaches on every idle return. So the answer already in flight still runs under
-  the previous setting. To apply a change immediately — after narrowing a policy, say —
-  interrupt the running answer and send it again.
-- **A session whose policy cannot be read is view-only.** If the harness's policy service is
-  absent, the route falls back to the narrowest surface rather than guessing.
-- **A call with no session works in the deployment directory**, because there is no session
-  directory to use. This matches what the harness does for its own agentless calls.
+- **A policy change reaches the next answer.** Every turn carries the current directory,
+  explicit runtime root (`[cwd]`), policy object and no-approval choice; a directory or
+  policy change applies without waiting for reattach. The answer already in flight still
+  runs under the previous setting — to stop it, interrupt and send again.
+- **An unreadable or invalid session surface fails that request.** If a session is named
+  but the harness policy service or workspace directory is missing, unknown or invalid,
+  no thread or turn request is sent and the previous turn's permission is not retained.
+- **A call with no session works read-only in the deployment directory**, because there is
+  no session directory or policy to read. A configured `cwd` for those calls must be a
+  valid absolute directory.
 - **No tools in this version.** The tool-bearing route is not included; it needs
   the codex code-mode sandbox and the dynamic-tool callback loop, and whether those
   are worth shipping is still open.
@@ -68,8 +68,11 @@ no OAuth window, no second credential store, no separate refresh cycle.
   the CLI thread — a retry, a regenerate, an edited message, or a compaction — the
   route starts a fresh CLI thread and sends the whole conversation into it, because
   the alternative is answering inside turns the session no longer has. The old
-  thread is deleted. Expect a slower first token and one extra fixed prompt pass on
-  those turns; ordinary follow-up messages are unaffected.
+  thread is only deleted when it was committed and eligible in this process, the
+  replacement succeeded, its latest CLI turn still matches the recorded completed
+  turn at deletion time, and the delete request succeeds; otherwise it is left
+  alone as the reader's conversation. Expect a slower first token and one extra
+  fixed prompt pass on rebuild turns; ordinary follow-up messages are unaffected.
 
 ## What the CLI does with the conversation
 
@@ -151,18 +154,22 @@ The Models block of the settings section mirrors the system provider editor:
   the conversation goes quiet: the next turn resumes that same codex thread instead of
   starting a second one, so the Codex app shows one conversation and the prompt prefix
   stays warm. `idleRecycleMinutes` (default 60) is how long a binding is trusted without
-  a check; past it the route re-attaches once and falls back to a new thread only if the
-  old one is really gone — deleted in the app, or from another install. Idle time never
-  discards a binding: it costs one re-attach, not a new conversation. `maxThreads`
+  a check; past it the route re-attaches once, checks the latest CLI turn, and starts a
+  fresh thread if the old one is gone, was advanced externally, or the latest turn is
+  unverifiable; the old thread is left alone. Idle time alone never discards the
+  committed binding. `maxThreads`
   (default 32) bounds how many bindings are remembered at all; the least recently used
   goes first, and a session whose turn is still running is never dropped.
 - **The bindings outlive the process.** They are kept in `~/.dsh/codex-cli-bindings.json`
-  — thread ids and two counters, never any conversation content — so restarting DSH or
-  the plugin resumes the same thread instead of starting a second conversation. A binding
-  restored this way is not trusted about how much history its thread holds: on its first
-  turn the route asks the CLI and corrects the count, because a wrong count would either
-  repeat or drop part of the conversation. Records untouched for a week are discarded,
-  and an unreadable file is treated as no records at all.
+  — the thread id, the pre-assistant frontier count, SHA-256-derived history and answer
+  fingerprints, the last completed turn id and last-used time. No transcript plaintext is
+  stored. Fingerprints can still confirm a short guessed prompt if the file leaks; a
+  separate-secret HMAC is future work. A restored v2 binding is checked against the CLI's
+  latest turn id/status before appending; a mismatch, unreadable thread or unverifiable
+  answer starts a fresh thread from the full transcript and leaves the old one alone. v1
+  records are ignored rather than migrated. Records untouched for a week are discarded,
+  and an unreadable file is treated as no records at all. The `maxThreads` memory cap
+  never erases a committed stored record for a dormant/recycled session.
 - **A conversation already using a switched-off model fails its next turn**, with an
   error naming the model and pointing at the settings section. The row disappearing is
   not the whole story: sessions hold their model from before the change.
@@ -170,10 +177,11 @@ The Models block of the settings section mirrors the system provider editor:
 - **Switching the model mid-conversation** applies to the next answer: the CLI accepts
   a model override per turn, and this route sends it with every turn, so going back to
   the earlier model also takes effect immediately.
-- **The working directory is the session's**, not a setting: it follows the session,
-  including into and out of a worktree, and reaches the CLI with every turn. The
-  configuration file still has a `cwd` key, and it applies only to calls that carry no
-  session — there is nothing else to fall back to.
+- **The working directory is the session's on every turn**, including into and out of a
+  worktree: the resolved cwd and `[cwd]` runtime root travel with each turn. The
+  configuration file's `cwd` key still selects the directory where the app-server child
+  starts and the directory for calls that carry no session; a session's own workspace
+  overrides both for its turns, and an invalid configured cwd is refused.
 - **Thinking level** applies per model and is sent to the CLI as chosen. A level the
   model does not list is refused with `UNSUPPORTED_REASONING_EFFORT` rather than
   quietly replaced by the default, so an unsupported choice shows up as an error.
@@ -237,7 +245,7 @@ Configuration lives in its own Settings → Codex CLI section instead.
         tools: false
         serviceTier: default
     codexBin: null          # null uses PATH
-    cwd: null               # null uses the session workspace
+    cwd: null               # null uses process cwd; sessions override each turn
     modelCacheTtlMinutes: 60
     idleRecycleMinutes: 60
     maxThreads: 32

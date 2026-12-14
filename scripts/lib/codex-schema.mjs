@@ -1,0 +1,136 @@
+/**
+ * Validation against the committed, self-contained Codex 0.177.4 v2 schema.
+ *
+ * Ajv handles structural validation. The generated schemas intentionally allow
+ * unknown properties in many places, so a top-level allowed-key check catches a
+ * misspelled adapter field that the schema alone would accept.
+ */
+import { createRequire } from 'node:module'
+import { readFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const require = createRequire(import.meta.url)
+const Ajv = require('ajv')
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
+const schema = JSON.parse(readFileSync(
+  join(root, 'probe/codex-schema/codex_app_server_protocol.v2.schemas.json'), 'utf8',
+))
+const ajv = new Ajv({ strict: false, allErrors: true, validateFormats: false })
+ajv.addSchema(schema, 'codex-v2')
+
+export const REQUEST_SCHEMAS = Object.freeze({
+  initialize: 'InitializeParams',
+  'model/list': 'ModelListParams',
+  'thread/start': 'ThreadStartParams',
+  'thread/resume': 'ThreadResumeParams',
+  'thread/delete': 'ThreadDeleteParams',
+  'thread/turns/list': 'ThreadTurnsListParams',
+  'thread/section/move': 'ThreadSectionMoveParams',
+  'threadSection/list': 'ThreadSectionListParams',
+  'threadSection/create': 'ThreadSectionCreateParams',
+  'turn/start': 'TurnStartParams',
+  'turn/interrupt': 'TurnInterruptParams',
+})
+
+export const NOTIFICATION_SCHEMAS = Object.freeze({
+  'item/agentMessage/delta': 'AgentMessageDeltaNotification',
+  'turn/completed': 'TurnCompletedNotification',
+  'thread/tokenUsage/updated': 'ThreadTokenUsageUpdatedNotification',
+  error: 'ErrorNotification',
+})
+
+export const RESPONSE_SCHEMAS = Object.freeze({
+  'model/list': 'ModelListResponse',
+  'thread/start': 'ThreadStartResponse',
+  'thread/resume': 'ThreadResumeResponse',
+  'thread/turns/list': 'ThreadTurnsListResponse',
+  'thread/delete': 'ThreadDeleteResponse',
+  'turn/start': 'TurnStartResponse',
+  'turn/interrupt': 'TurnInterruptResponse',
+  'threadSection/list': 'ThreadSectionListResponse',
+  'threadSection/create': 'ThreadSectionCreateResponse',
+  'thread/section/move': 'ThreadSectionMoveResponse',
+})
+
+// Known notifications the adapter deliberately ignores, plus our synthetic close
+// event. Unknown methods are not silently accepted; they are listed here explicitly.
+const EXEMPT_NOTIFICATIONS = new Set([
+  'transport/closed',
+  'account/rateLimits/updated',
+  'fs/changed',
+  'configWarning',
+  'skills/changed',
+])
+const SANDBOX_KEYS = Object.freeze({
+  dangerFullAccess: ['type'],
+  readOnly: ['type', 'networkAccess'],
+  externalSandbox: ['type', 'networkAccess'],
+  workspaceWrite: ['type', 'writableRoots', 'networkAccess', 'excludeTmpdirEnvVar', 'excludeSlashTmp'],
+})
+
+function validateDefinition(name, value) {
+  if (!Object.hasOwn(schema.definitions, name)) return [`schema definition ${name} is missing`]
+  const def = schema.definitions[name]
+  const validator = ajv.getSchema(`codex-v2#/definitions/${name}`)
+  if (validator === undefined) return [`schema definition ${name} did not compile`]
+  const errors = []
+  if (!validator(value)) {
+    for (const error of validator.errors ?? []) {
+      errors.push(`${name}${error.instancePath || '/'} ${error.message ?? 'is invalid'}`)
+    }
+  }
+  if (value !== null && typeof value === 'object' && !Array.isArray(value)
+    && def.properties !== undefined && def.additionalProperties !== true) {
+    for (const key of Object.keys(value)) {
+      if (!Object.hasOwn(def.properties, key)) errors.push(`${name}: unknown field "${key}"`)
+    }
+  }
+  if (name === 'SandboxPolicy' && value !== null && typeof value === 'object' && !Array.isArray(value)) {
+    const allowed = SANDBOX_KEYS[value.type]
+    if (allowed === undefined) errors.push(`SandboxPolicy: unknown policy type "${String(value.type)}"`)
+    else {
+      for (const key of Object.keys(value)) {
+        if (!allowed.includes(key)) errors.push(`SandboxPolicy(${value.type}): unknown field "${key}"`)
+      }
+    }
+  }
+  return errors
+}
+
+export function validateRequest(method, params) {
+  const name = REQUEST_SCHEMAS[method]
+  if (name === undefined) return [`unknown request method "${method}"`]
+  const errors = validateDefinition(name, params)
+  if (params !== null && typeof params === 'object' && params.permissions !== null && params.permissions !== undefined
+    && ((params.sandbox !== null && params.sandbox !== undefined)
+      || (params.sandboxPolicy !== null && params.sandboxPolicy !== undefined))) {
+    errors.push(`${name}: permissions cannot be combined with sandbox/sandboxPolicy`)
+  }
+  if (params !== null && typeof params === 'object' && params.sandboxPolicy !== null && params.sandboxPolicy !== undefined) {
+    for (const error of validateNamed('SandboxPolicy', params.sandboxPolicy)) {
+      errors.push(`request.sandboxPolicy: ${error}`)
+    }
+  }
+  return errors
+}
+
+export function validateNotification(method, params) {
+  const name = NOTIFICATION_SCHEMAS[method]
+  if (name !== undefined) return validateDefinition(name, params)
+  if (EXEMPT_NOTIFICATIONS.has(method)) return []
+  return [`unknown notification method "${method}"`]
+}
+
+export function validateResponse(method, result) {
+  const name = RESPONSE_SCHEMAS[method]
+  return name === undefined ? [`unknown response method "${method}"`] : validateDefinition(name, result)
+}
+
+export function validateNamed(name, value) {
+  return validateDefinition(name, value)
+}
+
+export function hasSchemaDefinition(name) {
+  return Object.hasOwn(schema.definitions, name)
+}

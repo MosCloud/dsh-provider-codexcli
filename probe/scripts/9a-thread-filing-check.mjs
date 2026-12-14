@@ -12,6 +12,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, rmSync, symlinkSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
+import { codexBin } from '../../scripts/lib/codex-bin.mjs'
 
 const DEFAULT_HOME = path.join(homedir(), '.codex')
 const HOME = '/tmp/codexhome-filing'
@@ -64,7 +65,7 @@ async function adapterFor({ section }) {
   // isolated home has to be set here rather than passed in.
   process.env.CODEX_HOME = HOME
   const server = new CodexAppServer({
-    bin: 'codex',
+    bin: codexBin(),
     cwd: CWD,
     clientVersion: '0.0.0-probe',
     args: [
@@ -79,6 +80,7 @@ async function adapterFor({ section }) {
     idleRecycleMs: () => 600_000,
     maxThreads: () => 8,
     enabledModels: () => [],
+    sessionSurface: () => ({ mode: 'read-only', cwd: '/tmp' }),
     threadSection: () => section,
     ensureServer: async () => server,
     serverStopNotice: () => undefined,

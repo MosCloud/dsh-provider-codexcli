@@ -12,6 +12,8 @@
 //   2. a completion with an error, no delta                → that error, not a timeout
 //   3. a late completion carrying another turn's id        → must not end this turn
 import { CodexChatAdapter } from '../../lib/adapter.js'
+import { validateNotification, validateRequest, validateResponse } from '../../scripts/lib/codex-schema.mjs'
+import { threadResumeResponse, threadStartResponse } from '../../scripts/lib/codex-fixtures.mjs'
 
 let failures = 0
 const check = (ok, label, detail = '') => {
@@ -20,23 +22,60 @@ const check = (ok, label, detail = '') => {
 }
 
 /** Drive one turn against a stub that emits inside `turn/start`. */
-async function run(turnStart, idleTimeoutMs = 2_000) {
+async function run(turnStart, idleTimeoutMs = 2_000, options = {}) {
   const listeners = []
   let seq = 0
   const calls = []
+  const interrupts = []
+  let turnStartSignal
+  const checkedResponse = (method, result) => {
+    const invalid = validateResponse(method, result)
+    if (invalid.length > 0) {
+      failures += 1
+      console.log(`FAIL  schema-invalid ${method} response: ${invalid.join('; ')}`)
+    }
+    return result
+  }
   const server = {
     running: true,
     userAgent: 'stub',
     onNotification(handler) {
-      listeners.push(handler)
-      return () => { const at = listeners.indexOf(handler); if (at >= 0) listeners.splice(at, 1) }
+      const checked = (method, params) => {
+        const invalid = validateNotification(method, params)
+        const allowed = options.allowInvalidNotification?.(method, params) === true
+        if (invalid.length > 0 && !allowed) {
+          failures += 1
+          console.log(`FAIL  schema-invalid notification ${method}: ${invalid.join('; ')}`)
+        }
+        handler(method, params)
+      }
+      listeners.push(checked)
+      return () => { const at = listeners.indexOf(checked); if (at >= 0) listeners.splice(at, 1) }
     },
-    async request(method, params) {
+    async request(method, params, signal) {
       calls.push(method)
-      if (method === 'thread/start') { seq += 1; return { thread: { id: `thread-${seq}` } } }
-      if (method === 'thread/resume') return { thread: { id: params.threadId } }
-      if (method === 'thread/turns/list') return { data: [] }
-      if (method === 'turn/start') return turnStart(params, listeners, calls.length)
+      const invalid = validateRequest(method, params)
+      if (invalid.length > 0) {
+        failures += 1
+        console.log(`FAIL  schema-invalid request ${method}: ${invalid.join('; ')}`)
+      }
+      if (method === 'thread/start') { seq += 1; return checkedResponse(method, threadStartResponse(`thread-${seq}`)) }
+      if (method === 'thread/resume') return checkedResponse(method, threadResumeResponse(params.threadId))
+      if (method === 'thread/turns/list') return checkedResponse(method, { data: [] })
+      if (method === 'turn/start') {
+        turnStartSignal = signal
+        const result = await turnStart(params, listeners, calls.length, signal)
+        if (result !== null && typeof result === 'object' && result.turn !== null && typeof result.turn === 'object') {
+          result.turn = { status: 'inProgress', items: [], ...result.turn }
+        }
+        return checkedResponse(method, result)
+      }
+      if (method === 'turn/interrupt') {
+        interrupts.push({ threadId: params.threadId, turnId: params.turnId })
+        options.onInterrupt?.(params, listeners)
+        return checkedResponse(method, {})
+      }
+      if (method === 'thread/delete') return checkedResponse(method, {})
       return {}
     },
   }
@@ -58,20 +97,26 @@ async function run(turnStart, idleTimeoutMs = 2_000) {
   let text = ''
   let finished
   let error
+  let errorCode
   const startedAt = Date.now()
   try {
     for await (const event of adapter.stream({
       model: 'm',
       sessionId: `s-${Math.random()}`,
       messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+      ...options.signal === undefined ? {} : { signal: options.signal },
     })) {
       if (event.type === 'text-delta') text += event.text
       if (event.type === 'finish') finished = event.reason
     }
   } catch (failure) {
     error = failure.message
+    errorCode = failure.code
   }
-  return { text, finished, error, calls, elapsed: Date.now() - startedAt, listeners: listeners.length }
+  return {
+    text, finished, error, errorCode, calls, interrupts, turnStartSignal,
+    elapsed: Date.now() - startedAt, listeners: listeners.length,
+  }
 }
 
 // 1. delta and completion, emitted before `turn/start` returns.
@@ -79,7 +124,7 @@ async function run(turnStart, idleTimeoutMs = 2_000) {
   const result = await run((params, listeners, n) => {
     const turnId = `turn-${n}`
     for (const listener of listeners) {
-      listener('item/agentMessage/delta', { threadId: params.threadId, turnId, delta: 'hello' })
+      listener('item/agentMessage/delta', { threadId: params.threadId, turnId, itemId: 'item-1', delta: 'hello' })
       listener('turn/completed', { threadId: params.threadId, turn: { id: turnId, status: 'completed', items: [] } })
     }
     return { turn: { id: turnId } }
@@ -113,7 +158,7 @@ async function run(turnStart, idleTimeoutMs = 2_000) {
         threadId: params.threadId,
         turn: { id: 'turn-from-an-earlier-attempt', status: 'completed', items: [] },
       })
-      listener('item/agentMessage/delta', { threadId: params.threadId, turnId, delta: 'kept' })
+      listener('item/agentMessage/delta', { threadId: params.threadId, turnId, itemId: 'item-1', delta: 'kept' })
       listener('turn/completed', { threadId: params.threadId, turn: { id: turnId, status: 'completed', items: [] } })
     }
     return { turn: { id: turnId } }
@@ -128,7 +173,7 @@ async function run(turnStart, idleTimeoutMs = 2_000) {
     for (const listener of listeners) {
       listener('turn/completed', { threadId: params.threadId, turn: { id: turnId, status: 'completed', items: [] } })
       // The turn is over; a frame that still names it must not be appended.
-      listener('item/agentMessage/delta', { threadId: params.threadId, turnId, delta: 'late' })
+      listener('item/agentMessage/delta', { threadId: params.threadId, turnId, itemId: 'item-1', delta: 'late' })
     }
     return { turn: { id: turnId } }
   })
@@ -156,7 +201,7 @@ async function run(turnStart, idleTimeoutMs = 2_000) {
     const turnId = `turn-${n}`
     for (const listener of listeners) {
       // Text first, so an empty answer cannot mask what this case is about.
-      listener('item/agentMessage/delta', { threadId: params.threadId, turnId, delta: 'ok' })
+      listener('item/agentMessage/delta', { threadId: params.threadId, turnId, itemId: 'item-1', delta: 'ok' })
       listener('turn/completed', { threadId: params.threadId, turn: { id: turnId, status: 'completed', items: [] } })
       listener('turn/completed', {
         threadId: params.threadId,
@@ -177,7 +222,7 @@ async function run(turnStart, idleTimeoutMs = 2_000) {
     // This turn receives nothing at all; another thread talks the whole time.
     const noise = setInterval(() => {
       for (const listener of listeners) {
-        listener('item/agentMessage/delta', { threadId: 'a-different-thread', turnId: 'their-turn', delta: 'noise' })
+        listener('item/agentMessage/delta', { threadId: 'a-different-thread', turnId: 'their-turn', itemId: 'item-1', delta: 'noise' })
       }
     }, 150)
     noise.unref?.()
@@ -233,11 +278,103 @@ async function run(turnStart, idleTimeoutMs = 2_000) {
     const turnId = `turn-${n}`
     for (const listener of listeners) {
       listener('turn/completed', { threadId: params.threadId, turn: { status: 'completed', items: [] } })
-      listener('item/agentMessage/delta', { threadId: params.threadId, turnId, delta: 'body' })
+      listener('item/agentMessage/delta', { threadId: params.threadId, turnId, itemId: 'item-1', delta: 'body' })
     }
     return { turn: { id: turnId } }
+  }, 2_000, {
+    // Deliberately invalid on the wire: this scenario checks the adapter's own
+    // rejection of a completion without turn.id. Every other fixture is validated.
+    allowInvalidNotification: (method, params) => method === 'turn/completed'
+      && params?.turn?.id === undefined,
   })
   check(result.text === 'body', 'a completion with no id does not end the turn', JSON.stringify(result.text))
+}
+
+// 11. An abort after the response resolves, before the listener can be registered.
+//     Waiting for a listener to fire on an already-aborted signal never happens.
+{
+  const controller = new AbortController()
+  let responseTurnId
+  const result = await run((params, listeners, n) => {
+    const turnId = `turn-${n}`
+    responseTurnId = turnId
+    return Promise.resolve({ turn: { id: turnId } }).then(value => {
+      controller.abort()
+      return value
+    })
+  }, 5_000, {
+    signal: controller.signal,
+    onInterrupt(params, listeners) {
+      setTimeout(() => {
+        for (const listener of listeners) {
+          listener('turn/completed', {
+            threadId: params.threadId,
+            turn: { id: params.turnId, status: 'interrupted', items: [] },
+          })
+        }
+      }, 0)
+    },
+  })
+  check(result.errorCode === 'ABORTED' && result.interrupts.length === 1 && result.elapsed < 700,
+    'an abort just after the response interrupts immediately',
+    `-> ${result.errorCode ?? result.error ?? 'no error'}, ${result.interrupts.length} interrupt(s), ${result.elapsed} ms`)
+  check(result.listeners === 0 && result.interrupts[0]?.turnId === responseTurnId,
+    'and leaves no listener behind', `${result.listeners} listener(s)`)
+}
+
+// 12. An abort while turn/start is in flight, before its response gives us a turn id.
+//     The transport must not cancel the correlation: otherwise a late accepted turn
+//     has no id we can interrupt, and it runs as an orphan.
+{
+  const controller = new AbortController()
+  let sawSignal
+  const result = await run((params, listeners, n, signal) => {
+    const turnId = `turn-${n}`
+    sawSignal = signal !== undefined
+    setTimeout(() => { controller.abort() }, 20)
+    if (signal !== undefined) {
+      return new Promise((resolve, reject) => {
+        signal.addEventListener('abort', () => {
+          reject(Object.assign(new Error('transport aborted'), { code: 'ABORTED' }))
+        }, { once: true })
+        setTimeout(() => { resolve({ turn: { id: turnId } }) }, 80)
+      })
+    }
+    return new Promise(resolve => { setTimeout(() => { resolve({ turn: { id: turnId } }) }, 80) })
+  }, 5_000, {
+    signal: controller.signal,
+    onInterrupt(params, listeners) {
+      setTimeout(() => {
+        for (const listener of listeners) {
+          listener('turn/completed', {
+            threadId: params.threadId,
+            turn: { id: params.turnId, status: 'interrupted', items: [] },
+          })
+        }
+      }, 0)
+    },
+  })
+  check(result.errorCode === 'ABORTED' && result.interrupts.length === 1 && result.elapsed < 700,
+    'an abort while turn/start is in flight still interrupts the accepted turn',
+    `-> ${result.errorCode ?? result.error ?? 'no error'}, ${result.interrupts.length} interrupt(s), ${result.elapsed} ms`)
+  check(sawSignal === false && result.listeners === 0,
+    'turn/start keeps its correlation and cleans up',
+    `-> signal passed: ${sawSignal}, ${result.listeners} listener(s)`)
+}
+
+// 13. The interrupt is sent but the CLI never answers with a terminal frame.
+//     The reader must not wait out the full idle budget (or report a timeout).
+{
+  const controller = new AbortController()
+  const result = await run((params, listeners, n) => {
+    const turnId = `turn-${n}`
+    setTimeout(() => { controller.abort() }, 0)
+    return { turn: { id: turnId } }
+  }, 5_000, { signal: controller.signal })
+  check(result.errorCode === 'ABORTED' && result.interrupts.length === 1 && result.elapsed < 3_000,
+    'an unacknowledged interrupt ends within the abort grace',
+    `-> ${result.errorCode ?? result.error ?? 'no error'}, ${result.interrupts.length} interrupt(s), ${result.elapsed} ms`)
+  check(result.listeners === 0, 'the abort grace path leaves no listener behind', `${result.listeners} listener(s)`)
 }
 
 console.log(failures === 0 ? '\nALL PASS' : `\n${failures} FAILED`)

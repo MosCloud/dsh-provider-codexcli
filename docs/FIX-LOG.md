@@ -1445,3 +1445,108 @@ GLM-Flash 发现一个**漏报**：`listModels` 里有一条 fallback——CLI �
 改动：主显示改成 `model.name`，与选择器一致；`id` 只在它说出了 name 没说出的东西时才作为次要信息跟在后面（代码字体、弱色）。`aria-label` 仍用 id，无障碍名称不变。
 
 连带：`d0` 里"每个模型的 id 都出现"改判"name 或 id 任一出现"——原意是"每个模型有且只有一行"，绑定具体字段会让正确渲染失败。
+
+## 第二轮 Step 1：P0-1 三个取消窗口、成功后才提交、延迟删除
+
+- **取消窗口一**：`turn/start` 响应已回来、abort 已发生、监听尚未安装。`signal.aborted` 不会补发事件，原实现会等空闲超时；现在拿到 id 并安装监听后立即复查并触发中断。
+- **取消窗口二**：`turn/start` 已写出但响应未回，turnId 未知。用户 signal 不再交给传输层取消请求关联；保留 10s deadline。取消后如果 deadline 到达仍无响应，只删除本会话绑定，**不停止共享 child**；迟到的响应带着 id 到达时再发 `turn/interrupt`。普通未取消的超时仍按原路径停止 child。
+- **取消窗口三**：中断已发但 CLI 不回终帧。abort 后最多再等 `min(idleTimeoutMs, 1000ms)`，停止继续交付积压 delta，最终报 `ABORTED`，不再退化成 `TIMEOUT`。`turn/interrupt` 至多一次，listener 归零；迟到清理受 app-server 60 秒 RPC 上限约束，无响应时只能保证本地有界退出和其他会话存活，不能宣称远端执行已停止。
+- **成功才提交**：`turn/start` 被接受只把当前绑定标 `dirty`，不更新 `sentUserMessages/awaitingFirstTurn/lastTurnId/lastUsed`，不通知持久化、不删旧线程；只有 `turn/completed=completed` 且非空文本的 `block-end/usage/finish` 全部交付后才提交。取消后即使 CLI 报 completed、以及 `finish` yield 之后才 abort，都不提交、不删除；失败/提前离开保持 dirty，下一轮优先全量重建。
+- **候选与已提交分离**：`ThreadState.committed` 保存最后一次成功快照；`exportBindings()` 只导出 committed，从未成功提交或 dirty 候选不会在别的会话保存/卸载时被持久化。`eligibleForDeletion` 只对成功提交的线程为真；失败、畸形响应、恢复/不可核验线程不进入自动删除，之前已验证的 superseded 可跨失败保留到替代成功时再删并去重。
+- **畸形响应**：`turn/start` 返回 null 或缺少 `turn.id` 都标 dirty + `MALFORMED_RESPONSE`，下一轮重建并保留不可核验旧线程；`ensureAlive` 失败同样标 dirty。
+- **断言**：p0 扩到 13 场景 / 20 条；f0 扩到 67 条，含两条取消提交负例、共享 child 并发 B、迟到 id 中断、malformed null、连续失败不导出、finish yield 后取消、consumer 提前离开。旧 HEAD 对照确认新断言红。新增真实 CLI snapshot `probe/scripts/i1-abort-cleanup-check.mjs`（隔离 CODEX_HOME，ephemeral）：无 turnId/错 id 都是协议拒绝，迟到 id 能中断，共享 child 第二线程 completed，child 仍 running。
+- **复审**：GPT-6.3-Astra Max 子 agent 经过三轮审核，最终 PASS；全量 verify 仅保留未提交 lib 与已知版本守卫红项。
+
+## 第二轮已完成提交索引（Step 2A 补记）
+
+下面这些在第一轮评审之后已经完成，交接文档有逐项说明；这里补上验收索引，避免 FIX-LOG 只记录旧轮次和本轮 Step 1：
+
+| commit | 修复 | 钉住行为的检查 |
+|---|---|---|
+| `86a411d` | 出厂 `idleRecycleMinutes/maxThreads` 由 10/8 改为 60/32 | `factory defaults match the schema`；本轮 Step 2A 改为读取编译后的 `Config` 元数据并 fail-closed。 |
+| `dbd0140` | 空白 `codexBin` 发 `unset`、宿主空白回退 PATH；字典去重与英文字典无 CJK | `empty config check`（Step 2A 改为行为测试）；`locale check`；`d0` 新空白保存断言。 |
+| `6db843b` | 通知订阅移到 `turn/start` 前；早期帧缓存并按 turn id 回放 | `p0` 的早期 delta/快失败/错回合；Step 1 又补了取消清理与提交时机。 |
+| `0dcc9d1` | completion 后的迟到 delta 不再拼进答案 | `p0` 迟到 delta 断言。 |
+| `abbab85` | 看门狗只计本线程活动；completion 结果一旦确定不再改写；空文本中断报 ABORTED | `p0` 邻居/广播、二次 completion、中断断言。 |
+| `4fd6a76` | 只加注释：多 agentMessage item 时 `item/completed` 是未来自愈路径 | 无行为变更；本轮不把它计作修复。 |
+| `3212fff` | P0-1 收口：订阅 finally、严格线程/ turn 过滤、严格 turn.id、`done` 合并、夹具补字段、ASAR 读取 | `p0`（Step 1 前 14 条，现 20 条）及五个夹具；Step 1 的三轮复核进一步补全。 |
+
+Step 2A 还更新了 `README.md` 的 `verify` 步数（17→21）、`probe/README.md` 的 gate 说明（12 个探针脚本在 verify 中），并将 `check-defaults`/`i0` 换成行为检查：`check-defaults` 使用显式 devDependency `yaml` 解析 patch，按 id/name 定位唯一目标行，读取编译后 `Config.dict` 的 `meta.default`；负向验证覆盖改值、删键、带引号、重复键、`1e3` 额外键、前置其他插件配置和缺空格坏 YAML，均退出 1。`d0` 对空白 `codexBin` 实测只提交一次且完整操作严格等于 `{op:'unset',path:['codexBin']}`（多 path 项也会红），并把默认 `client.js` 定位改为相对脚本自身路径；`g0` 用空白 `codexBin` 实跑真实 apply，且把 binding 状态隔离到临时文件。破坏宿主解析器后 `i0` 与 `g0` 激活均变红。
+
+## 第二轮 Step 2B：协议 schema 锚定、Ajv 校验、9e 去假绿
+
+- **外部 anchor**：新增 `probe/codex-schema.anchor.json`（不改生成目录），记录 codex `0.177.4`、两个生成目录的文件数与按相对路径排序后的稳定摘要：`codex-schema` 495 个、`app-server-ts` 817 个（共 1312）。`scripts/lib/codex-anchor.mjs` 实现目录计算/核验；`check-versions` 精确比较 `codex --version` 与 anchor 版本，并核验两个目录，新增/缺失/改内容都失败。负向实测：临时增加文件、改内容、删文件、假 codex 0.177.3 分别产生对应错误。
+- **统一 CLI 来源**：`scripts/lib/codex-bin.mjs` 统一 `CODEX_BIN`（兼容旧 `PROBE_CODEX_BIN`）；版本守卫、e0、g0、9a、b0、i1 改为该来源；e0/b0/i1 的 clientVersion 对齐 0.177.4。
+- **Ajv 门禁**：显式 devDependency `ajv@^8.20.0`（已键级加入 package.json 与 lock 根）；`scripts/lib/codex-schema.mjs` 读取自包含的 `codex_app_server_protocol.v2.schemas.json`，`strict:false`、`validateFormats:false`，并做顶层允许键校验、SandboxPolicy 按分支允许键检查（同时接入请求里的 `params.sandboxPolicy`，不只是直接调用）、permissions 与 sandbox/sandboxPolicy 互斥检查；未知请求/未豁免通知默认报错，`transport/closed` 与已知忽略广播显式列在豁免集合；响应映射含 thread/start、thread/resume、thread/turns/list、turn/start 等，未知响应方法默认报错。新增 `scripts/check-codex-schema.mjs` 进入 verify（21→22 步，README 已更新）：正向覆盖 adapter 实际请求、响应、消费通知和三种 SandboxPolicy；负向覆盖缺 turn.id、缺 itemId、顶层 stray turnId、拼错 turn/start 字段、非数组 input、未知请求方法、permissions 同传、嵌套 sandboxPolicy 拼错、未知 SandboxPolicy 字段、缺 willRetry、最小 thread/start 响应、畸形 thread/resume 响应、未知响应方法，全部被拒。
+- **探针读 schema**：p0/f0/9c/9d/9e/h0 的假 server 对实际 adapter 发出的请求、关键响应（thread/start、thread/resume、turn/start、thread/turns/list 等）和夹具通知调用同一校验器；共享 `scripts/lib/codex-fixtures.mjs` 提供 schema 合法的 ThreadStart/Resume 响应。校验失败独立累计到各探针退出码，不因业务异常被吞。夹具同步修正：delta 补必填 `itemId`，error 改成 `{threadId,turnId,willRetry,error:{message}}`，去掉 completion 顶层多余的 `turnId`，turn/start 响应补 `status/items`，9d 的 turns/list 补合法 Turn/ThreadItem。p0 场景 10 是唯一显式绕过的负例：故意发送缺 turn.id 的 completion 以测试 adapter 自身拒绝，其余通知全部校验。负向实测删 p0 `itemId` exit 1、9c 给 resume 注入 `cwdx` 后业务容错仍 exit 1、9e 注入嵌套 sandboxPolicy 拼错 exit 1、9e resume 响应注入坏 approvalPolicy/turns exit 1。
+- **9e 去假绿**：文件头与场景 2/6/6b/6c 的标签改成明确的 wire-shape（“does not create another thread / carries … on the wire”），注明真实 0.177.4 在**热线程**上忽略 resume 的 cwd/sandbox（冷进程留 Step 2C 实验），stub 成功不等于边界生效；真正的每轮边界留到 P0-3（Step 3）用真实探针验证。
+- 证据：schema gate ALL PASS；p0/f0/9c/9d/9e/h0 ALL PASS；anchor 负向与 fake codex 版本负向均红。全量 verify 除未提交 lib 与 version guard 已知红项外全绿。
+
+## 第二轮 Step 2C：P0-3 策略矩阵、resume 与 settings/update 实验
+
+- 新增真实 CLI snapshot `probe/scripts/i2-policy-matrix-check.mjs`：隔离 `CODEX_HOME`（只软链 `auth.json`），用 `command/exec`（schema 说明其 `sandboxPolicy` 与 thread/turn 执行同形）跑真实 shell、外部 marker 文件与本地 HTTP server。18 个 arm 全部 PASS，结果在 `probe/evidence/policy-matrix-0.177.4.json`。
+  - 宿主 config（network on、exclude temp true、extra root）在省略对象时生效；裸 `{type:'workspaceWrite'}` 与显式 chosen object 都关闭 config 的 extra root/network，但把 `/tmp` 与 app-server 继承的 `$TMPDIR` 开放；显式 exclude 两项分别确实关闭对应临时区；显式 `writableRoots` 会加入指定 extra root；readOnly 对象全部拒绝。
+  - arm 4 已取到：config `network_access=false` 时对象 `networkAccess:true` 仍能访问本地 HTTP；config false 的 omitted policy 不能。
+  - named profile：`[permissions.probe-readonly] extends=":read-only"` + `default_permissions` 被 `permissionProfile/list` 列出；省略 policy 时按只读 profile 执行；显式 `sandboxPolicy` 覆盖它；`permissionProfile` 与 `sandboxPolicy` 同传被 CLI 拒绝；`thread/start` 显式 sandbox 也压过默认 profile（activePermissionProfile=null）。
+  - 自定义 `$TMPDIR` 只有作为 app-server 继承环境时才被临时区规则接受；per-command env 覆写不会把它变成 allowlisted temp root，报告中已注明。
+- 新增真实 CLI snapshot `probe/scripts/i3-resume-settings-check.mjs`：用真实模型回合 + 外部 marker 文件验证执行边界，结果在 `probe/evidence/resume-settings-0.177.4.json`，12 条记录（含两个 seed 回合）全 PASS。
+  - **热线程未 unsubscribe 时** `thread/resume {cwd:B,sandbox:readOnly}` 返回并保留 A/danger，下一回合仍从 A 写 A、B。
+  - `thread/unsubscribe` 返回 `unsubscribed`，`thread/loaded/list` 仍含 threadId，但之后 `thread/resume` 实际变为 B/readOnly 且下一回合写被拒；cold-process resume 同样生效。因此“resume 一律忽略”与“loaded list 有记录所以没卸载”都不成立；准确结论是：仍 attached 未退订的热 resume 被忽略，退订后/冷进程 resume 会应用。当前 adapter 不调用 unsubscribe，所以其 idle resume 属于被忽略路径；每轮 `cwd + sandboxPolicy` 仍应实施，但 9e/文档只能准确描述热线程 case。
+  - `thread/settings/update {cwd:B,sandboxPolicy:dangerFullAccess}` 返回 `{}`，发出 `thread/settings/updated`（threadSettings.cwd=B、sandboxPolicy=danger），`thread/read` cwd=B，下一回合实际写 A、B；说明该只出现在 JSON schema 的方法真实可用可作为可选读回/更新路径，但 v0.1.0 仍按 per-turn 方案不依赖它。
+- 新增真实 turn/start 快照 `probe/scripts/i4-turn-policy-check.mjs`（16 个 arm 全 PASS，`probe/evidence/turn-policy-0.177.4.json`），每个结果都按 threadId/turnId/脚本路径匹配真实 `commandExecution` item，并核对 status=completed、exitCode=0、实际 cwd、aggregatedOutput 和外部 marker，不依赖模型自述：
+  - 同线程五轮：danger → readOnly → 省略 → danger → 省略，写权限分别 OK/DENY/DENY/OK/OK，复现原粘性实验并入库。
+  - 真实 turn 的 chosen object 在 config 有 extra `writable_roots` 且未带 runtime roots 时，inside OK 但 **extra 仍可写**；加上 `runtimeWorkspaceRoots:[work]` 后 inside OK、extra DENY、network DENY、`/tmp`/`$TMPDIR` OK；networkAccess:true 时 network OK。`writableRoots:[]` 清不掉线程的 runtime roots；`runtimeWorkspaceRoots:null/[]` 也不恢复 cwd root。**Step 3 必须每轮同时发送 `runtimeWorkspaceRoots:[cwd]`**，否则额外根残留会绕过只靠 cwd+sandboxPolicy 的边界。
+  - thread start 带 runtimeWorkspaceRoots[extra] 与 environments(local,roots[extra])：未替换时 inside DENY/extra OK；显式 `runtimeWorkspaceRoots:[work]` 后 inside OK/extra DENY；同时重置 environment roots 为 work 也保持窄边界；`runtimeWorkspaceRoots:null` 保留 extra（inside DENY/extra OK），`[]` 使 cwd 与 extra 都不可写（inside DENY/extra DENY）。
+  - 真实 turn 在 default_permissions=probe-readonly 时，thread/start 省略 sandbox 后 activePermissionProfile.id=probe-readonly、sandbox=readOnly，基线真实 turn 全 DENY；随后显式 workspaceWrite policy+`runtimeWorkspaceRoots:[work]` 变为 inside OK、extra/outside/network DENY，证明显式 per-turn 策略压过仍 active 的 named default profile。
+- 报告：`probe/REPORT-policy-matrix-round2.md`；三份脱敏证据均实际读取 CLI 版本并与 anchor（0.177.4）比较，错版本时在启动任何真实 server/模型回合前退出（假 0.177.3 wrapper 实测三脚本均 exit1、results=[]）；失败错误/模型文本按临时根路径 `<root>` 脱敏；grep 无 /Users 路径/auth/Bearer。i2 18 条、i3 12 条、i4 16 条唯一记录，全 failed=0。
+
+## 第二轮 Step 3：P0-3 每轮策略、runtime roots 与 fail-visible
+
+- `src/adapter.ts`：
+  - 新增 `resolveSurface(options)`：无 session 时只读使用配置 cwd；有 session 时必须从 DSH 取得 mode+cwd，缺失/null/服务抛错、未知 mode、空/空白/相对/含 NUL 的 cwd 都在任何 RPC 前抛 `INVALID_REQUEST`，不再回退部署目录或沿用上一轮权限；sessionless 配置 cwd 无效同样拒绝。`stream` 在 `ensureServer` 之前完成非空请求与 surface 校验，冷启动前坏输入不会拉起 child。
+  - `thread/start` 与每个 `turn/start` 都发送 `runtimeWorkspaceRoots:[cwd]`；`thread/start` 初始 sandbox 仍用 mode 字符串；每个 `turn/start` 额外发送 `approvalPolicy:'never'` 与完整 `sandboxPolicy`：readOnly `{type:'readOnly',networkAccess:false}`；workspaceWrite `{type:'workspaceWrite',writableRoots:[],networkAccess:false,excludeSlashTmp:false,excludeTmpdirEnvVar:false}`；dangerFullAccess `{type:'dangerFullAccess'}`，从不与 permissions 同传。
+  - `bindThread` 删除 moved/cwd/mode 比较和 resume 的 cwd/sandbox 刷新；resume 只发 `{threadId,excludeTurns:true}`。每轮策略与目录来自本轮 `resolveSurface`，原地移动/收紧/放宽无需另开线程或等 idle。
+  - thread/start 与 thread/resume 响应检查 `activePermissionProfile`：缺省/null 与内置 id（`:read-only`/`:workspace`/`:danger-full-access`）接受；用户自定义/未知 id 抛 `UnsupportedProfileError`（code INVALID_CONFIG，属于不可重试错误，不在 route 的 `['SERVER','TIMEOUT','TRANSPORT']` 重试集），resume 路径显式重抛，不落入“resume 失败→新建线程”的宽容分支。
+  - v1 持久化字段 `cwd`/`mode` 暂只保留给 Step 4 迁移前兼容，每轮执行不再读取；`countUserMessages` 与恢复校验留给 Step 4 的 v2 替代。
+- `probe/scripts/9e-session-surface-check.mjs` 重写为 Step 3 wire 门禁，58 条 PASS：三模式完整策略/roots/approval/model/无 permissions；同 session 连续移动 readOnly→workspaceWrite→dangerFullAccess 只开 1 thread、0 resume 且每轮 payload 更新；同目录完整历史 danger→read-only→read-only 共 3 轮、同 threadId、后两轮完整相同 read-only payload（含 cwd/roots/approval）；sessionless 只读部署目录；missing/null/服务抛 SANDBOX_INVALID_ROOT/unknown mode/空/空白/相对/NUL cwd/invalid sessionless cwd 全部在 ensureServer 与任何 RPC 前拒绝；full-access 后 surface 消失不会保留旧权限；内置 profile 接受、thread/start 与 resume 的未知 profile fail-visible 为 INVALID_CONFIG 且不在重试集；idle resume 参数 deep-equal `{threadId,excludeTurns:true}`，下一轮 payload 仍带新策略。
+- 其他探针适配新 D3：9a/9c/9d/h0 与 f0 的 runtime 夹具显式提供 read-only sessionSurface（f0 的 cwd 场景改读 live `workingDirectory`），g0 的 fake inject scope 补 sessions + sandboxPolicy.resolve stub，不再依赖旧的部署目录 fallback；e0/9b 等无 session 或只读目录路径未改。
+- 新增真实 CLI 端到端回归 `probe/scripts/i5-adapter-switch-check.mjs`：真实 `CodexChatAdapter` 驱动真实 app-server，隔离 CODEX_HOME；首轮 prompt/assistant 原文进入第二轮完整历史，两轮 finish 均为 stop、返回同一非空 threadId 与不同 turnId，按 threadId+turnId+scriptPath 匹配真实 commandExecution；首轮 A/workspace-write 写 A 成功且 B 拒绝，第二轮 surface 移到 B 后写 B 成功且旧 A 根拒绝，外部 marker 同步；`server.stop()` 在 finally 中执行。证据 `probe/evidence/adapter-switch-0.177.4.json`（2/2，CLI/anchor 0.177.4，failed=0）。
+- 负向验证（临时注入 lib/adapter.js，跑 9e 后恢复）：turn 的 `runtimeWorkspaceRoots` 改成 `[]` → 13 条 FAIL；workspaceWrite networkAccess 改 true → 2 条 FAIL；删除 turn/start 的 `sandboxPolicy` 字段 → 11 条 FAIL；resume `excludeTurns` 改 false → 1 条 FAIL；去掉 thread/start profile 检查 → 2 条 FAIL；均 exit1。
+- 文档：README/DETAIL 更新为 DSH 唯一权威、每轮完整策略与 `[cwd]` runtime roots、workspace-write 的 /tmp+$TMPDIR/无网络/无额外根、可扩权与收窄说明、未知/缺失 surface fail-visible、下一回合生效而非 reattach。
+- 验证：全量 `verify` 22 步中 20 绿，仅余已知 `built output is current`（未提交）与 `version guard`（rc.1 类型包 vs rc.2 桌面运行时，留 Step 5）。
+- GPT-6.3-Astra Max 复审 **PASS**（独立复跑 9e 58/58、p0/f0/h0/9c/schema 合计 174/174，`git diff --check` 通过）。非阻断清理项（旧 surface/线程根注释、9e 历史补 assistant、DETAIL cwd:null 注释）留 Step 4 顺手处理。
+
+## 第二轮 Step 4：P0-2 + P1-7 绑定格式 v2 与 canonical frontier
+
+- `src/bindings.ts` 重写为唯一 v2 持久化形状 `PersistedBinding`：`threadId`、`frontierMessageCount`、`frontierDigest`、`lastAnswerDigest`、`lastTurnId`、`lastUsed`；`FORMAT_VERSION=2`，导出同型 `PersistedBindings` 供 adapter/index/load/save 共用。v1（即使带齐 v2 字段）整份忽略；v2 逐项类型/整数/64 位小写 SHA-256/过期校验。文件只含 id 与 SHA-256 派生指纹，不含 transcript 明文；`saveBindings` 继续 0600 + sibling rename 原子替换。
+- 采用 D2 允许的 **fallback frontier 模型**：未取得可冻结的 DSH 持久 assistant 精确形状实测，因此 `frontierMessageCount = request.messages.length`（assistant 之前），`frontierDigest` 覆盖 folded system/base instructions + 其余消息角色与完整 content blocks；`lastAnswerDigest` 覆盖本路由产出的单 text block assistant 消息，另存必须的 `lastTurnId`。canonical JSON 递归排序键、过滤 undefined、拒绝非有限数；排除 message id/source/timestamp/replay metadata；格式前缀域分隔。若 DSH 未来给 assistant 增加额外 block，摘要不匹配会保守重建。
+- `src/adapter.ts`：删除 `sentUserMessages`/`awaitingFirstTurn`/state `cwd`/`mode`/`bindingSnapshot`/`countUserMessages` 及旧 v1 import 语义。新建/未提交/dirty 线程发送整份 transcript；已提交线程仅在 committed.threadId===当前线程、canonical 前缀=`frontierDigest`、紧随 assistant 的 `messageDigest`=`lastAnswerDigest`、其后所有消息均为 user 且有新非空文本时才追加新 user 正文，否则整份重建。`turn/start` 发出前先把候选标 dirty/禁止删除，拒绝或超时均保留旧 committed snapshot；新重建线程携带旧 committed 时初始 dirty=true（新空线程 false），避免被拒绝的候选把旧 frontier 当当前线程追加。commit 只在 terminal stop、非 abort、完整 finish 已交付后：先用发送前冻结的 snapshot 与 answer 整体构造 binding，再一次性赋值状态；失败/取消/消费者提前离开保持旧 committed frontier + dirty。
+- 请求快照：`stream` 在任何 await/RPC/冷启动前用 `structuredClone(options.messages)` 冻结消息并计算 `{frontierMessageCount,digest}`，不可编码值（非有限数等）先报 `INVALID_REQUEST`；发送文本、turn 参数与最终 commit 都来自同一快照，caller 在 await 或 finish 后改 messages 不能改变已发送内容/摘要。
+- restore + 外部修改：`importBindings` 只接受 `isPersistedBinding`；restore 或 idle（stale）都先 resume，再用 `thread/turns/list {threadId,limit:1,sortDirection:'desc'}` 核对 `Array.isArray(data)` 且最新 turn `id===lastTurnId && status==='completed'`；不匹配/未完成/列表不可读/resume 失败均新建线程发完整 transcript，旧线程不删；匹配后 frontier 不符仍重建。resume catch 只包围 resume RPC，之后的 verify/openThread 失败只传播一次，不会二次新建。superseded 从 string[] 改为 `{threadId,lastTurnId}` 快照，提交替换成功后删除前再次 verifyLatestTurn；外部新增 turn 或不匹配时跳过删除。
+- `validateHistory`（在任何 RPC/冷启动前调用）：前导 system 之外的中段 system 明确 `INVALID_REQUEST`（不静默丢弃）；user 消息按“至少一个非空 text block”判空（两个空 block 不能靠 join 变成换行；单空/多空都 `INVALID_REQUEST`，不静默隐藏）；`flatten`/`turnText` 不再靠 user 计数切片。
+- `src/index.ts` + `mergeBindings`：提交回调同步 `mergeBindings(stored, {sessionId: binding})`，仅磁盘写入 debounce；不再遍历所有 adapter 回灌旧快照。`writeChain` 串行化保存（旧快照先落盘、新快照后落盘，写入失败不阻塞后续），`bindingsLoaded` 在异步加载完成前禁止 dispose/commit 写盘，避免空 `{}` 覆盖；`loaded` 后才 import。maxThreads 回收/休眠记录保留在 cumulative stored map，同 session 新 commit 覆盖旧。
+- `probe/scripts/9d-binding-persistence-check.mjs` 重写为 71 条 PASS：digest 属性（SHA-256、system/base、role/order、block 内容、递归对象键序、metadata 排除、answer digest、options.system 独立变化）；v1（含“带齐 v2 字段但版本为 1”的仅版本负控）/坏字段/过期/坏 JSON；字段完整 export→save→load→import round-trip 与无明文检查；system+多 user 回合、重启 resume/append（不同 turnId/不同回答摘要）、rebuild+多次 append+重启；compaction、编辑 user/assistant、system/options.system 变化、重复相同文本 append、无新 user 重建；fail 与 abort retry 保留旧 committed；restore matching latest/completed 正常追加与 id mismatch/status failed/turns list 抛错/resume fails/历史被改五类重建且旧线程保留；被拒绝重建候选不继承旧 frontier（历史首条改为 q1-edited，断言 T1/T2/T3 三个不同线程、恰好 3 次 start，恢复原历史后第三线程收完整 transcript）；cancel-after-thread/start-before-turn/start 留下未提交未导出线程，改 system 重试必须新线程/新 base/新 digest；外部修改后替换提交不删除旧线程；idle resume 外部修改后新建全量且不删旧；post-finish 与 await 中 caller mutation 不影响发送/commit；非有限数在任何 RPC 前拒绝；maxThreads recycle 后 merge 保留 dormant + live；中段 system/空 user/两个空 text block 无 RPC 拒绝。
+- 新增真实 apply 生命周期快照 `probe/scripts/i6-apply-persistence-check.mjs`（真实 `apply()` + 真实 Codex CLI 回合 + 临时 bindings 文件）：① 拦截并暂存 persist 的 1s debounce 定时器（仅 `saveState` 回调），maxThreads=1 完成 A1→B1→B2 后断言捕获 1 个 timer、磁盘文件不存在（零写入）、adapter 内存 session-a 已回收而 session-b 仍在；随后手动触发首次 flush，文件立即同时含 session-a/session-b；② 两个 route adapter 同时 import 旧记录，adapter0 更新 session-a 后不被 adapter1 旧快照覆盖，dormant session-b 保留；③ 用 FIFO 阻塞异步 load，完成前 dispose 不写 `{}`，路径仍是 FIFO。证据 `probe/evidence/apply-persistence-0.177.4.json`（3 arms，CLI/anchor 0.177.4，failed=0）。
+- 旧探针适配 v2：f0/9c/9e 的“上一轮 assistant”历史改用 stub 实际产生的 `ok`（不再用旧计数任意 assistant 文本），f0 旧 `sentUserMessages` 导出断言改 v2 字段；9e 58 条继续全绿。
+- 负向验证（临时注入 lib 后跑对应探针再恢复，均 exit1）：跳过 frontierDigest 比较 → 9d 4 FAIL；跳过 lastAnswerDigest → 1；restore verify 恒 true → 5；FORMAT_VERSION 改 1 → 1；去掉 validateHistory → 4；mergeBindings 不写 → 1；删除前 verify 恒 true → 1；idle resume 不做 verify → 2；去掉 structuredClone 快照 → 1；recordCommit 不即时 merge → i6 2 FAIL；把 signal.throwIfAborted 移到标 dirty 之前（恢复取消旧 system 缺陷）→ cancel 回归 1 FAIL；snapshotRequest 的 digest 漏掉 options.system → options.system 断言 2 FAIL。
+- 文档：DETAIL 更新 v2 文件内容、SHA-256 指纹隐私披露与短 prompt 可被确认猜测的残余风险、latest turn restore 校验、v1 忽略、dormant 记录不因 maxThreads 丢失；`cwd:null` 示例注释同步为 process cwd/child start/session 每轮覆盖。
+- 验证：全量 `verify` 22 步中 20 绿，仅余已知 `built output is current`（未提交）与 `version guard`（留 Step 5）。
+- GPT-6.3-Astra Max 复审 **PASS**（9d 71/71；p0/f0/h0/9c/9e/schema 232/232；独立复现取消窗口、T1→T2→T3、i6 受控首次 flush/双路由/加载竞态等；`git diff --check` 通过）。复审后补齐非阻断断言：9d 显式断言 rejectedCall.threadId≠oldThread；i6 首次 flush 同时核对 a/b 的 lastTurnId；9d 71 PASS、i6 证据已更新。
+
+## 第二轮 Step 5：DSH 三层兼容证据、最终文档与打包验收
+
+- 新增 `verified-compat.json`（schemaVersion 1，verifiedAt 2026-12-15，installedDshVersion 0.3.0-rc.2）固定 12 个包：`cordis` 4.2.0、`cordis-plugin-loader` 1.2.0、`cosmokit` 1.10.0、`dsh-brand`/`dsh-llm`/`dsh-sdk-protocol`/`dsh-session`/`dsh-settings`/`dsh-sandbox`/`dsh-sandbox-policy`/`dsh-working-directory`（本地 rc.1 → 安装 rc.2）、`schemastery` 3.20.0。补齐 TypeScript checker 实际使用的 `dsh-session` 与 `cosmokit` 宿主声明来源。每包记录：
+  - 本地 `lib/types/**/*.d.ts` 每文件 SHA-256（含 dsh-llm 13、cordis 9、dsh-session 11 等全部 declarations）；
+  - reviewed npm tarball 的 spec/tarball 路径/integrity（sha512）与全部 declaration SHA-256，且与本地 reviewed declarations 逐项一致；实际 tarball 已 vendor 到 `compat/tarballs/`（12 个，约 600KB），不随 npm 包发布；
+  - 安装 ASAR 的固定 harness 根（`dsh/`）内实际读取的 runtime/source 文件 SHA-256（各包 `lib/index.js` + `src/index.ts`；schemastery `lib/index.mjs` + `lib/index.cjs` + `src/index.ts`）。
+- 依赖：增加 devDependency `@deepseek-ai/dsh-sandbox-policy@0.3.0-rc.1`、`@deepseek-ai/dsh-session@0.3.0-rc.1`、`@deepseek-ai/cosmokit@1.10.0`（均 exact）提供本地 declarations；npm install 同时把 package-lock 根 metadata 与 package.json 对齐（移除旧根残留 typert-generator/protocol，补 ajv/yaml，engines 改到 ^0.3.0-rc.2）；`npm ls --depth=0` 与 `npm ci --include=peer --ignore-scripts --dry-run` 均 exit0。
+- 重写 `scripts/check-versions.mjs`：
+  - 固定 COMPAT_PACKAGES 12 包 + `REQUIRED_RUNTIME_FILES` 路径集合；manifest 多/少/缺条目、runtime 集合少 `lib/index.js` 都红；校验 schemaVersion/真实日历 verifiedAt/installedDshVersion；
+  - 直接依赖集合 DIRECT_PACKAGES 必须声明且用含 prerelease 排序与 gating 的 semver 判断（`^0.3.0-rc.99`、`^0.3.0` 都不接受本地 rc.1）；`dsh-sandbox`/`dsh-working-directory` 明确归为允许的 transitive/peer 包；缺声明或超出范围均红；`engines.dsh` 必须为单一 caret range 且下界等于已安装 DSH（`^0.3.0-rc.2 || *` 拒绝）；
+  - 第二层不再只信 manifest：guard 直接读取 `compat/tarballs/` 实际字节计算 SHA-512，并与 manifest integrity 精确匹配；用 zlib gunzip + ustar 解析从 tarball 提取 `package/lib/types/**/*.d.ts` 计算 SHA-256，与 manifest 声明表及本地声明逐项比对；spec 必须精确等于 `@deepseek-ai/pkg@installedVersion`；tarball 缺失/字节变化/声明漂移都红；
+  - ASAR 读取锁定单一 harness 根：packed 固定 `dsh/` 前缀、unpacked 固定安装根，不再逐文件跨 launcher/harness 根回退；显式 `DSH_INSTALL_DIR` 无效时直接失败，不悄然验证默认桌面安装；`checkEngines` 通过 `readInstalled('node_modules/@deepseek-ai/dsh/package.json')` 真正读取 packed/unpacked；
+  - 保留 Codex 版本执行检查 + schema anchor；全部通过才打印 `type-surface verified: DSH 0.3.0-rc.2 with 12 packages at 2026-12-15` 与 `version guard ok`，失败时不打印该行。
+- 版本门禁负向验证（每项临时改动后恢复；均 exit1）：改本地 dsh-llm declaration→local declaration files differ；runtime hash 改→installed runtime file changed；installedDshVersion 改→installed DSH mismatch；删一个包→fixed set differs；tarball spec 改 rc.99→spec mismatch；integrity 改 sha512-A→malformed；integrity 改格式合法全 A→实际 tarball SHA-512 mismatch；改 vendored tarball 字节→SHA-512 mismatch；runtime 摘要缺 `lib/index.js`→locked required set differs；删 dsh-llm devDependency→direct dependency missing；range ^0.3.0-rc.99 / ^0.3.0→does not admit local rc.1；engines `^0.3.0-rc.2 || *`→must be one caret range；删 dsh-session/cosmokit 包记录→fixed set differs；verifiedAt 2026-22-99→invalid calendar date；DSH_INSTALL_DIR=/nonexistent→cannot locate（不回退默认安装）。正常状态 guard 输出 type-surface verified + version guard ok，verify 该步已转绿。另用 fake unpacked install 根验证：完整复制通过；仅改该根下 cordis `lib/index.js` 立即 installed runtime file changed，证明单一根读取。
+- 文档：README 安装命令同步为 `npm ci --include=peer --no-audit --no-fund`；CHANGELOG 改为每轮策略/runtime roots、v2 指纹绑定/latest turn 校验、兼容证据说明；DETAIL 已同步 v2 隐私披露、restore/idle 最新 turn 校验、旧线程删除限定条件、cwd 配置用于 child start/sessionless 与 `[cwd]` 每轮覆盖。
+- 打包验收：`npm pack --dry-run --json` exit0，16 个 shipping 文件、未知/缺失文件 0；`npm ci --dry-run` exit0；`git diff --check` 通过。全量 `npm run verify` 22 步中 21 绿，唯一红项是 `built output is current`：仓库规则禁止未获明确要求创建 git commit，而该门禁要求 lib 与已提交 HEAD 一致；lib 已由 `npm run build` 与 source 同步，待提交后自然转绿，不放宽/绕过门禁。
+- GPT-6.3-Astra Max 复审 **PASS**（独立核验 12 个 tarball SHA-512、69 个声明文件、25 个 ASAR runtime 摘要；18 项版本守卫负控全部 exit1；锁文件与依赖声明一致；TypeScript 零诊断且内存编译产物与现有 JS 逐字节一致；发布白名单排除 compat/tarball）。非阻断建议：后续可在 guard 中再增加 tarball 内嵌 package.json name/version 的显式断言（本轮已独立验证）。Step 3–5 实现验收通过；正式发布复跑需在取得明确提交要求并提交三份构建产物/新增证据后进行。

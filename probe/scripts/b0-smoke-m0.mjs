@@ -3,6 +3,7 @@
 // No turn/start, so no quota is consumed.
 import { CodexAppServer } from '../../lib/appserver.js'
 import { ModelCatalog } from '../../lib/catalog.js'
+import { codexBin } from '../../scripts/lib/codex-bin.mjs'
 
 const logger = {
   debug: (m) => console.log('[debug]', m),
@@ -10,10 +11,10 @@ const logger = {
 }
 
 const server = new CodexAppServer({
-  bin: 'codex',
+  bin: codexBin(),
   cwd: '/tmp',
   logger,
-  clientVersion: '0.177.3',
+  clientVersion: '0.177.4',
 })
 
 const t0 = Date.now()

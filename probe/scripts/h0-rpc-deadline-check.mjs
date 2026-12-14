@@ -11,6 +11,8 @@ import { fileURLToPath } from 'node:url'
 import { PassThrough } from 'node:stream'
 import { CodexChatAdapter } from '../../lib/adapter.js'
 import { CodexAppServer } from '../../lib/appserver.js'
+import { validateNotification, validateRequest, validateResponse } from '../../scripts/lib/codex-schema.mjs'
+import { threadStartResponse } from '../../scripts/lib/codex-fixtures.mjs'
 import { JsonRpcLineTransport } from '@deepseek-ai/dsh-sdk-protocol'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
@@ -38,8 +40,16 @@ class SilentServer {
   }
 
   onNotification(handler) {
-    this.handlers.add(handler)
-    return () => { this.handlers.delete(handler) }
+    const checked = (method, params) => {
+      const invalid = validateNotification(method, params)
+      if (invalid.length > 0) {
+        failed += 1
+        console.log(`FAIL  schema-invalid notification ${method}: ${invalid.join('; ')}`)
+      }
+      handler(method, params)
+    }
+    this.handlers.add(checked)
+    return () => { this.handlers.delete(checked) }
   }
 
   async stop() {
@@ -53,6 +63,11 @@ class SilentServer {
 
   async request(method, params, signal) {
     this.calls.push(method)
+    const invalid = validateRequest(method, params)
+    if (invalid.length > 0) {
+      failed += 1
+      console.log(`FAIL  schema-invalid request ${method}: ${invalid.join('; ')}`)
+    }
     if (method === 'thread/interrupt') return {}
     if (method === 'turn/interrupt') {
       this.interrupts.push({ threadId: params.threadId, turnId: params.turnId })
@@ -60,7 +75,13 @@ class SilentServer {
     }
     if (method === 'thread/start') {
       this.threadCount = (this.threadCount ?? 0) + 1
-      return { thread: { id: `thread-${this.threadCount}` } }
+      const result = threadStartResponse(`thread-${this.threadCount}`)
+      const invalidResponse = validateResponse('thread/start', result)
+      if (invalidResponse.length > 0) {
+        failed += 1
+        console.log(`FAIL  schema-invalid thread/start response: ${invalidResponse.join('; ')}`)
+      }
+      return result
     }
     if (method === 'turn/start') {
       if (this.hangNextTurn) {
@@ -74,10 +95,16 @@ class SilentServer {
       }
       this.turns.push({ text: (params.input ?? []).map(part => part?.text ?? '').join('') })
       setTimeout(() => {
-        this.emit('item/agentMessage/delta', { threadId: params.threadId, turnId: 'turn-ok', delta: 'ok' })
-        this.emit('turn/completed', { threadId: params.threadId, turnId: 'turn-ok', turn: { id: 'turn-ok', status: 'completed', items: [] } })
+        this.emit('item/agentMessage/delta', { threadId: params.threadId, turnId: 'turn-ok', itemId: 'item-1', delta: 'ok' })
+        this.emit('turn/completed', { threadId: params.threadId, turn: { id: 'turn-ok', status: 'completed', items: [] } })
       }, 0)
-      return { turn: { id: 'turn-ok' } }
+      const result = { turn: { id: 'turn-ok', status: 'inProgress', items: [] } }
+      const invalidResponse = validateResponse('turn/start', result)
+      if (invalidResponse.length > 0) {
+        failed += 1
+        console.log(`FAIL  schema-invalid turn/start response: ${invalidResponse.join('; ')}`)
+      }
+      return result
     }
     return {}
   }
@@ -89,6 +116,7 @@ const runtime = {
   idleRecycleMs: () => 600_000,
   maxThreads: () => 8,
   enabledModels: () => [],
+  sessionSurface: () => ({ mode: 'read-only', cwd: '/tmp' }),
   // The plugin restarts a stopped child; the fake models that by reviving itself.
   ensureServer: async () => { server.running = true; return server },
 }

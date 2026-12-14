@@ -1,0 +1,39 @@
+{
+  "codexVersion": "0.177.4",
+  "anchorCodexVersion": "0.177.4",
+  "results": [
+    {
+      "arm": "apply-recycle-before-flush",
+      "finish": [
+        "stop",
+        "stop",
+        "stop"
+      ],
+      "firstFlushSessions": [
+        "session-a",
+        "session-b"
+      ],
+      "firstFlushA": "01a2757e-0a33-7c82-b678-1f15ebd6f0b3",
+      "firstFlushB": "01a2757e-3ba4-7f50-8072-f59c5b8062bf",
+      "sessionsAfterDispose": [
+        "session-a",
+        "session-b"
+      ]
+    },
+    {
+      "arm": "apply-two-adapters-stale-snapshot",
+      "finish": "stop",
+      "updatedTurnId": "01a2757e-46dd-7e02-9731-f65242b78487",
+      "persistedTurnId": "01a2757e-46dd-7e02-9731-f65242b78487",
+      "sessions": [
+        "session-a",
+        "session-b"
+      ]
+    },
+    {
+      "arm": "apply-dispose-before-load",
+      "stillFifo": true
+    }
+  ],
+  "failed": 0
+}

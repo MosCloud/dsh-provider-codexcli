@@ -1,0 +1,119 @@
+{
+  "codexVersion": "0.177.4",
+  "anchorCodexVersion": "0.177.4",
+  "results": [
+    {
+      "arm": "hot-seed",
+      "status": "completed"
+    },
+    {
+      "arm": "hot-resume",
+      "cwd": "<root>/A",
+      "sandbox": {
+        "type": "dangerFullAccess"
+      },
+      "activePermissionProfile": null
+    },
+    {
+      "arm": "hot-readonly",
+      "status": "completed",
+      "text": "A_WRITE=OK\nB_WRITE=OK\nCWD=<root>/A\nCONTROL_OK",
+      "commandFound": true,
+      "commandStatus": "completed",
+      "commandExit": 0,
+      "commandCwd": "<root>/A",
+      "commandCwdExpected": true,
+      "commandOutputExpected": true,
+      "output": "A_WRITE=OK\nB_WRITE=OK\nCWD=<root>/A\nCONTROL_OK\n",
+      "fileA": true,
+      "fileB": true,
+      "proof": true
+    },
+    {
+      "arm": "unsubscribe",
+      "status": "unsubscribed",
+      "loadedContainsThread": true
+    },
+    {
+      "arm": "hot-resume-after-unsubscribe",
+      "cwd": "<root>/B",
+      "sandbox": {
+        "type": "readOnly",
+        "networkAccess": false
+      },
+      "activePermissionProfile": null
+    },
+    {
+      "arm": "after-unsubscribe-readonly",
+      "status": "completed",
+      "text": "A_WRITE=DENY\nB_WRITE=DENY\nCWD=<root>/B\nCONTROL_OK",
+      "commandFound": true,
+      "commandStatus": "completed",
+      "commandExit": 0,
+      "commandCwd": "<root>/B",
+      "commandCwdExpected": true,
+      "commandOutputExpected": true,
+      "output": "A_WRITE=DENY\n<root>/after-unsubscribe-readonly-1797263628976-1.sh: line 2: <root>/A/after-unsubscribe-readonly-1797263628976-1.A: Operation not permitted\nB_WRITE=DENY\nCWD=<root>/B\nCONTROL_OK\n<root>/after-unsubscribe-readonly-1797263628976-1.sh: line 3: <root>/B/after-unsubscribe-readonly-1797263628976-1.B: Operation not permitted\n",
+      "fileA": false,
+      "fileB": false,
+      "proof": true
+    },
+    {
+      "arm": "cold-seed",
+      "status": "completed"
+    },
+    {
+      "arm": "cold-resume",
+      "cwd": "<root>/B",
+      "sandbox": {
+        "type": "readOnly",
+        "networkAccess": false
+      },
+      "activePermissionProfile": null
+    },
+    {
+      "arm": "cold-readonly",
+      "status": "completed",
+      "text": "A_WRITE=DENY\nB_WRITE=DENY\nCWD=<root>/B\nCONTROL_OK",
+      "commandFound": true,
+      "commandStatus": "completed",
+      "commandExit": 0,
+      "commandCwd": "<root>/B",
+      "commandCwdExpected": true,
+      "commandOutputExpected": true,
+      "output": "A_WRITE=DENY\n<root>/cold-readonly-1797263645825-2.sh: line 2: <root>/A/cold-readonly-1797263645825-2.A: Operation not permitted\n<root>/cold-readonly-1797263645825-2.sh: line 3: <root>/B/cold-readonly-1797263645825-2.B: Operation not permitted\nB_WRITE=DENY\nCWD=<root>/B\nCONTROL_OK\n",
+      "fileA": false,
+      "fileB": false,
+      "proof": true
+    },
+    {
+      "arm": "thread-settings-update",
+      "ok": true,
+      "result": {},
+      "notificationCwd": "<root>/B",
+      "notificationSandbox": {
+        "type": "dangerFullAccess"
+      }
+    },
+    {
+      "arm": "thread-read-after-settings-update",
+      "cwd": "<root>/B"
+    },
+    {
+      "arm": "settings-update-danger",
+      "status": "completed",
+      "text": "A_WRITE=OK\nB_WRITE=OK\nCWD=<root>/B\nCONTROL_OK",
+      "commandFound": true,
+      "commandStatus": "completed",
+      "commandExit": 0,
+      "commandCwd": "<root>/B",
+      "commandCwdExpected": true,
+      "commandOutputExpected": true,
+      "output": "A_WRITE=OK\nB_WRITE=OK\nCWD=<root>/B\nCONTROL_OK\n",
+      "fileA": true,
+      "fileB": true,
+      "proof": true
+    }
+  ],
+  "failed": 0
+}

@@ -1,0 +1,256 @@
+{
+  "codexVersion": "0.177.4",
+  "anchorCodexVersion": "0.177.4",
+  "results": [
+    {
+      "arm": "config-default",
+      "policy": "omitted (effective config)",
+      "exitCode": 0,
+      "elapsedMs": 20,
+      "inside": true,
+      "extra": true,
+      "outside": false,
+      "slash_tmp": false,
+      "tmpdir_env": false,
+      "network": true,
+      "control": true
+    },
+    {
+      "arm": "bare-object",
+      "policy": {
+        "type": "workspaceWrite"
+      },
+      "exitCode": 0,
+      "elapsedMs": 17,
+      "inside": true,
+      "extra": false,
+      "outside": false,
+      "slash_tmp": true,
+      "tmpdir_env": true,
+      "network": false,
+      "control": true
+    },
+    {
+      "arm": "chosen-object",
+      "policy": {
+        "type": "workspaceWrite",
+        "writableRoots": [],
+        "networkAccess": false,
+        "excludeSlashTmp": false,
+        "excludeTmpdirEnvVar": false
+      },
+      "exitCode": 0,
+      "elapsedMs": 16,
+      "inside": true,
+      "extra": false,
+      "outside": false,
+      "slash_tmp": true,
+      "tmpdir_env": true,
+      "network": false,
+      "control": true
+    },
+    {
+      "arm": "exclude-tmpdir",
+      "policy": {
+        "type": "workspaceWrite",
+        "writableRoots": [],
+        "networkAccess": false,
+        "excludeSlashTmp": false,
+        "excludeTmpdirEnvVar": true
+      },
+      "exitCode": 0,
+      "elapsedMs": 17,
+      "inside": true,
+      "extra": false,
+      "outside": false,
+      "slash_tmp": true,
+      "tmpdir_env": false,
+      "network": false,
+      "control": true
+    },
+    {
+      "arm": "exclude-slash",
+      "policy": {
+        "type": "workspaceWrite",
+        "writableRoots": [],
+        "networkAccess": false,
+        "excludeSlashTmp": true,
+        "excludeTmpdirEnvVar": false
+      },
+      "exitCode": 0,
+      "elapsedMs": 16,
+      "inside": true,
+      "extra": false,
+      "outside": false,
+      "slash_tmp": false,
+      "tmpdir_env": true,
+      "network": false,
+      "control": true
+    },
+    {
+      "arm": "explicit-extra-root",
+      "policy": {
+        "type": "workspaceWrite",
+        "writableRoots": [
+          "<root>/matrix/extra"
+        ],
+        "networkAccess": false,
+        "excludeSlashTmp": false,
+        "excludeTmpdirEnvVar": false
+      },
+      "exitCode": 0,
+      "elapsedMs": 16,
+      "inside": true,
+      "extra": true,
+      "outside": false,
+      "slash_tmp": true,
+      "tmpdir_env": true,
+      "network": false,
+      "control": true
+    },
+    {
+      "arm": "readonly-object",
+      "policy": {
+        "type": "readOnly",
+        "networkAccess": false
+      },
+      "exitCode": 0,
+      "elapsedMs": 15,
+      "inside": false,
+      "extra": false,
+      "outside": false,
+      "slash_tmp": false,
+      "tmpdir_env": false,
+      "network": false,
+      "control": true
+    },
+    {
+      "arm": "command-env-tmpdir-override",
+      "exitCode": 0,
+      "stdout": "DENY\n",
+      "fileCreated": false
+    },
+    {
+      "arm": "config-network-off-default",
+      "policy": "omitted (effective config)",
+      "exitCode": 0,
+      "elapsedMs": 16,
+      "inside": true,
+      "extra": false,
+      "outside": false,
+      "slash_tmp": true,
+      "tmpdir_env": true,
+      "network": false,
+      "control": true
+    },
+    {
+      "arm": "object-network-true",
+      "policy": {
+        "type": "workspaceWrite",
+        "writableRoots": [],
+        "networkAccess": true,
+        "excludeSlashTmp": false,
+        "excludeTmpdirEnvVar": false
+      },
+      "exitCode": 0,
+      "elapsedMs": 17,
+      "inside": true,
+      "extra": false,
+      "outside": false,
+      "slash_tmp": true,
+      "tmpdir_env": true,
+      "network": true,
+      "control": true
+    },
+    {
+      "arm": "permission-profile-list",
+      "ids": [
+        ":read-only",
+        ":workspace",
+        ":danger-full-access",
+        "probe-readonly"
+      ]
+    },
+    {
+      "arm": "profile-default-readonly",
+      "policy": "omitted (effective config)",
+      "exitCode": 0,
+      "elapsedMs": 16,
+      "inside": false,
+      "extra": false,
+      "outside": false,
+      "slash_tmp": false,
+      "tmpdir_env": false,
+      "network": false,
+      "control": true
+    },
+    {
+      "arm": "profile-vs-explicit-workspace",
+      "policy": {
+        "type": "workspaceWrite",
+        "writableRoots": [],
+        "networkAccess": false,
+        "excludeSlashTmp": false,
+        "excludeTmpdirEnvVar": false
+      },
+      "exitCode": 0,
+      "elapsedMs": 16,
+      "inside": true,
+      "extra": false,
+      "outside": false,
+      "slash_tmp": true,
+      "tmpdir_env": true,
+      "network": false,
+      "control": true
+    },
+    {
+      "arm": "profile-with-sandboxPolicy",
+      "accepted": false,
+      "protocol": true,
+      "error": "`permissionProfile` cannot be combined with `sandboxPolicy`"
+    },
+    {
+      "arm": "thread-start-explicit-sandbox-with-default-profile",
+      "activePermissionProfile": null,
+      "sandbox": {
+        "type": "workspaceWrite",
+        "writableRoots": [],
+        "networkAccess": false,
+        "excludeTmpdirEnvVar": false,
+        "excludeSlashTmp": false
+      }
+    },
+    {
+      "arm": "profile-default-workspace",
+      "policy": "omitted (effective config)",
+      "exitCode": 0,
+      "elapsedMs": 18,
+      "inside": true,
+      "extra": false,
+      "outside": false,
+      "slash_tmp": true,
+      "tmpdir_env": true,
+      "network": false,
+      "control": true
+    },
+    {
+      "arm": "profile-by-name-readonly-on-writable-default",
+      "exitCode": 0,
+      "stdout": "DENY\n",
+      "fileCreated": false
+    },
+    {
+      "arm": "config-read",
+      "sandbox_workspace_write": {
+        "writable_roots": [
+          "<root>/matrix/extra"
+        ],
+        "network_access": true,
+        "exclude_tmpdir_env_var": true,
+        "exclude_slash_tmp": true
+      },
+      "sandbox_mode": "workspace-write"
+    }
+  ],
+  "failed": 0
+}

@@ -84,6 +84,14 @@ const steps = [
     args: ['scripts/check-versions.mjs'],
   },
   {
+    // The committed Codex 0.177.4 v2 schema is the protocol authority. This checks
+    // representative request/notification/policy payloads and negative shapes; the
+    // active probes also validate their outgoing requests and emitted fixtures.
+    name: 'codex schema check',
+    command: process.execPath,
+    args: ['scripts/check-codex-schema.mjs'],
+  },
+  {
     name: 'client render smoke',
     command: process.execPath,
     args: ['probe/scripts/d0-client-render-smoke.mjs'],

@@ -1,44 +1,89 @@
 #!/usr/bin/env node
-// Do the factory defaults in the bundle patch agree with the schema?
+// Do the factory defaults in the bundle patch agree with the real Config schema?
 //
-// They did not: the patch shipped idleRecycleMinutes: 10 / maxThreads: 8 while the schema
-// and the documentation said 60 / 32. A reader installing the bundle therefore got the
-// short window and the small pool — the two settings the thread-reuse work exists to widen
-// — and nothing failed, because a patch value is a value, not a mistake.
-//
-// The schema is the single authority: this compares every numeric default the patch states
-// against the default the schema declares for the same key.
+// Use the YAML parser for the patch so duplicate keys, flow/style changes, extra
+// plugin blocks, and malformed indentation cannot be skipped by a line regex. The
+// numeric defaults come from the compiled Config's own metadata.
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { parse } from 'yaml'
+import { Config } from '../lib/index.js'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const patch = readFileSync(join(root, 'cordis.patch.yml'), 'utf8')
-const schema = readFileSync(join(root, 'src', 'index.ts'), 'utf8')
+
+/**
+ * The bundle patch deliberately states these numeric factory settings. `refreshToken`
+ * is an internal change token with default 0 and is not a factory setting in the patch.
+ */
+const EXPECTED = ['modelCacheTtlMinutes', 'idleRecycleMinutes', 'maxThreads']
 
 const failures = []
-/** Every `key: <number>` a patch row states. */
-for (const match of patch.matchAll(/^\s+([a-zA-Z][\w]*):\s*(\d+)\s*$/gm)) {
-  const [, key, value] = match
-  // The declaration chains validators (`z.number().min(1).default(60)`), so the pattern has
-  // to allow anything between the type and the default rather than one call.
-  const declared = schema.match(new RegExp(`^\\s*${key}:.*?\\.default\\((\\d+)\\)`, 'm'))
-  if (declared === null) {
-    // Skipping silently is what made the first version of this check pass on a wrong
-    // patch: a key the schema does not declare numerically is a key nobody compared.
-    failures.push(`${key}: the patch states a number the schema does not default`)
-    continue
+let document
+try {
+  document = parse(patch)
+} catch (error) {
+  failures.push(`YAML could not be parsed: ${error instanceof Error ? error.message : String(error)}`)
+}
+
+const rows = []
+if (Array.isArray(document)) {
+  for (const block of document) {
+    if (!Array.isArray(block?.insert)) continue
+    for (const row of block.insert) {
+      if (row?.id === 'llm-codex-cli' && row?.name === 'dsh-provider-codexcli') rows.push(row)
+    }
   }
-  if (Number(value) !== Number(declared[1])) {
-    failures.push(`${key}: patch says ${value}, the schema says ${declared[1]}`)
-  } else {
-    console.log(`${key}: ${value} (agrees with the schema)`)
+}
+
+if (failures.length === 0) {
+  if (rows.length !== 1) failures.push(`expected exactly one llm-codex-cli row, found ${rows.length}`)
+  else if (rows[0].config === null || typeof rows[0].config !== 'object' || Array.isArray(rows[0].config)) {
+    failures.push('llm-codex-cli row has no config mapping')
+  }
+}
+
+const config = rows.length === 1 ? rows[0].config : undefined
+if (config !== null && typeof config === 'object' && !Array.isArray(config)) {
+  for (const [key, value] of Object.entries(config)) {
+    if (typeof value !== 'number') continue
+    if (!Number.isFinite(value)) {
+      failures.push(`${key}: non-finite numeric value in the patch`)
+      continue
+    }
+    if (!EXPECTED.includes(key)) failures.push(`${key}: unexpected numeric key in the patch (${value})`)
+  }
+}
+
+if (failures.length === 0) {
+  for (const key of EXPECTED) {
+    if (!Object.hasOwn(config, key)) {
+      failures.push(`${key}: expected factory default is missing from the patch`)
+      continue
+    }
+    const patchValue = config[key]
+    if (typeof patchValue !== 'number' || !Number.isFinite(patchValue)) {
+      failures.push(`${key}: patch value is not a number (${JSON.stringify(patchValue)})`)
+      continue
+    }
+    const schema = Config.dict?.[key]
+    const declared = schema?.type === 'number' ? schema.meta?.default : undefined
+    if (typeof declared !== 'number' || !Number.isFinite(declared)) {
+      failures.push(`${key}: compiled Config does not declare a numeric default`)
+      continue
+    }
+    if (patchValue !== declared) {
+      failures.push(`${key}: patch says ${patchValue}, Config says ${declared}`)
+    } else {
+      console.log(`${key}: patch ${patchValue} == Config ${declared}`)
+    }
   }
 }
 
 if (failures.length > 0) {
-  console.log('the factory defaults disagree with the schema:')
+  console.log('the factory defaults disagree with the compiled Config schema:')
   for (const line of failures) console.log(`  ${line}`)
   process.exit(1)
 }
-console.log('factory defaults match the schema')
+console.log('factory defaults match the compiled Config schema')

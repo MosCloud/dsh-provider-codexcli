@@ -15,6 +15,8 @@
 import { statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { validateNotification, validateRequest, validateResponse } from '../../scripts/lib/codex-schema.mjs'
+import { threadStartResponse } from '../../scripts/lib/codex-fixtures.mjs'
 
 // The probe drives the *built* adapter, so a stale `lib/` would happily pass while
 // the source says something else. Refuse to run in that state.
@@ -41,20 +43,44 @@ class FakeServer {
     this.threadStartDelay = 0
     this.threadStarts = []
     this.hangTurns = 0
+    this.malformedTurns = 0
+    this.stuckTurns = 0
+    this.stuckTurnDelay = 0
+    this.waitForInterrupt = false
+    this.completeOnInterrupt = false
+    this.stops = 0
     this.interrupts = []
     this.handlers = new Set()
+    this.latestByThread = new Map()
   }
 
   onNotification(handler) {
-    this.handlers.add(handler)
-    return () => { this.handlers.delete(handler) }
+    const checked = (method, params) => {
+      const invalid = validateNotification(method, params)
+      if (invalid.length > 0) {
+        failed += 1
+        console.log(`FAIL  schema-invalid notification ${method}: ${invalid.join('; ')}`)
+      }
+      handler(method, params)
+    }
+    this.handlers.add(checked)
+    return () => { this.handlers.delete(checked) }
   }
 
   emit(method, params) {
     for (const handler of [...this.handlers]) handler(method, params)
   }
 
+  async stop() {
+    this.stops += 1
+  }
+
   async request(method, params, signal) {
+    const invalid = validateRequest(method, params)
+    if (invalid.length > 0) {
+      failed += 1
+      console.log(`FAIL  schema-invalid request ${method}: ${invalid.join('; ')}`)
+    }
     if (method === 'thread/start') {
       if (this.rejectThreadStarts > 0) {
         this.rejectThreadStarts -= 1
@@ -65,15 +91,30 @@ class FakeServer {
       }
       this.threads += 1
       this.threadStarts.push(params.model)
-      return { thread: { id: `thread-${this.threads}` } }
+      return checkedResponse(method, threadStartResponse(`thread-${this.threads}`))
     }
     if (method === 'turn/interrupt') {
       this.interrupts.push({ threadId: params.threadId, turnId: params.turnId })
-      return {}
+      if (this.completeOnInterrupt) {
+        setTimeout(() => {
+          this.emit('item/agentMessage/delta', { threadId: params.threadId, turnId: params.turnId, itemId: 'item-1', delta: 'late' })
+          this.emit('turn/completed', {
+            threadId: params.threadId,
+            turn: { id: params.turnId, status: 'completed', items: [] },
+          })
+        }, 0)
+      }
+      return checkedResponse(method, {})
     }
     if (method === 'thread/delete') {
       this.deleted.push(params.threadId)
-      return {}
+      return checkedResponse(method, {})
+    }
+    if (method === 'thread/turns/list') {
+      const latest = this.latestByThread.get(params.threadId)
+      return checkedResponse(method, {
+        data: latest === undefined ? [] : [{ id: latest.id, status: latest.status, items: [] }],
+      })
     }
     if (method === 'turn/start') {
       if (this.rejectTurns > 0) {
@@ -84,44 +125,58 @@ class FakeServer {
         this.hangTurns -= 1
         // Accept the write and never answer: the shape that used to park a turn forever.
         this.turns.push({ threadId: params.threadId, text: inputText(params), model: params.model, hung: true })
-        // The real transport rejects on abort; the fake must too, or this scenario would
-        // hang the probe instead of testing the deadline.
-        console.log('DEBUG hang: signal?', signal !== undefined, signal?.constructor?.name)
-        const watch = setInterval(() => { console.log('DEBUG tick aborted?', signal?.aborted, Date.now() % 100000) }, 200)
-        setTimeout(() => clearInterval(watch), 2000)
-        return await new Promise((_, reject) => {
-          signal?.addEventListener('abort', () => { console.log('DEBUG deadline fired'); reject(new Error('aborted by the deadline')) }, { once: true })
-        })
+        return await new Promise(() => {})
+      }
+      if (this.stuckTurns > 0) {
+        this.stuckTurns -= 1
+        const turnId = `turn-${this.turns.length + 1}`
+        this.turns.push({ threadId: params.threadId, text: inputText(params), turnId })
+        if (this.stuckTurnDelay > 0) {
+          const delay = this.stuckTurnDelay
+          return await new Promise(resolve => { setTimeout(() => { resolve(startResponse(turnId)) }, delay) })
+        }
+        return await new Promise(() => {})
+      }
+      if (this.malformedTurns > 0) {
+        this.malformedTurns -= 1
+        this.turns.push({ threadId: params.threadId, text: inputText(params) })
+        return null
       }
       const turnId = `turn-${this.turns.length + 1}`
       const text = inputText(params)
-      this.turns.push({ threadId: params.threadId, text, effort: params.effort, model: params.model, cwd: params.cwd })
+      this.turns.push({ threadId: params.threadId, turnId, text, effort: params.effort, model: params.model, cwd: params.cwd })
       const failing = this.failTurns > 0
       if (failing) this.failTurns -= 1
       const errorNotice = this.errorNoticeTurns > 0
       if (errorNotice) this.errorNoticeTurns -= 1
       const silent = this.silentTurns > 0
       if (silent) this.silentTurns -= 1
-      if (silent) return { turn: { id: turnId } }
+      if (silent) return startResponse(turnId)
+      const waitForInterrupt = this.waitForInterrupt
+      if (waitForInterrupt) this.waitForInterrupt = false
       // The real child answers out of band. A macrotask is required, not a
       // microtask: the adapter only subscribes once the first block-start has been
       // pulled, so an earlier frame would be delivered to nobody.
-      setTimeout(() => {
+      if (!waitForInterrupt) setTimeout(() => {
         // A failing turn still emits a delta first: part of an answer may have been
         // streamed before the turn died.
-        this.emit('item/agentMessage/delta', { threadId: params.threadId, turnId, delta: failing ? 'hal' : 'ok' })
-        if (errorNotice) this.emit('error', { threadId: params.threadId, turnId, message: 'transport died' })
+        this.emit('item/agentMessage/delta', { threadId: params.threadId, turnId, itemId: 'item-1', delta: failing ? 'hal' : 'ok' })
+        this.latestByThread.set(params.threadId, { id: turnId, status: failing ? 'failed' : 'completed' })
+        if (errorNotice) {
+          this.emit('error', {
+            threadId: params.threadId, turnId, willRetry: false, error: { message: 'transport died' },
+          })
+        }
         if (!errorNotice) {
           this.emit('turn/completed', {
             threadId: params.threadId,
-            turnId,
             turn: failing
               ? { id: turnId, status: 'failed', error: { message: 'upstream' }, items: [] }
               : { id: turnId, status: 'completed', items: [] },
           })
         }
       }, 0)
-      return { turn: { id: turnId } }
+      return startResponse(turnId)
     }
     return {}
   }
@@ -133,7 +188,22 @@ function inputText(params) {
 }
 
 const user = text => ({ role: 'user', content: [{ type: 'text', text }] })
+const assistant = (text = 'ok') => ({ role: 'assistant', content: [{ type: 'text', text }] })
 const system = text => ({ role: 'system', content: [{ type: 'text', text }] })
+
+function startResponse(turnId) {
+  const value = { turn: { id: turnId, status: 'inProgress', items: [] } }
+  return checkedResponse('turn/start', value)
+}
+
+function checkedResponse(method, value) {
+  const invalid = validateResponse(method, value)
+  if (invalid.length > 0) {
+    failed += 1
+    console.log(`FAIL  schema-invalid ${method} response: ${invalid.join('; ')}`)
+  }
+  return value
+}
 
 /** Flipped by the scenario that exercises the stop notice. */
 let stopNotice
@@ -146,19 +216,20 @@ const runtime = {
   idleRecycleMs: () => 600_000,
   maxThreads: () => 8,
   enabledModels: () => [],
+  sessionSurface: () => ({ mode: 'read-only', cwd: workingDirectory }),
   // The route starts its own child; the fake one is always "running".
   ensureServer: async () => server,
   // Reported alongside a turn that dies without a terminal frame.
   serverStopNotice: () => stopNotice,
 }
 
-function makeAdapter(server, idleTimeoutMs = 2_000) {
+function makeAdapter(server, idleTimeoutMs = 2_000, extraRuntime = {}) {
   return new CodexChatAdapter(
     { provider: 'codex-cli-chat', displayName: 'probe', serviceTier: 'default' },
     () => server,
     /** The catalogue is not consulted on this path. */
     {},
-    runtime,
+    { ...runtime, ...extraRuntime },
     // A short idle window: a probe that hangs must fail in seconds, not minutes.
     // The poll window is capped by it (`Math.min(5_000, idleTimeoutMs)`), so the
     // timeout path costs a fraction of a second rather than five.
@@ -201,7 +272,7 @@ check(last()?.threadId === 'thread-2' && last()?.text === 'User: hello',
   'a retry rebuilds the thread', `-> ${JSON.stringify(last())}`)
 
 // 3. An appended message is appended, and nothing else is.
-await turn(adapter, [system('be brief'), user('hello'), user('second')], S)
+await turn(adapter, [system('be brief'), user('hello'), assistant(), user('second')], S)
 // The model goes with every turn, not only when it changes: a sticky override that is
 // only sent on change would leave a thread on the wrong model after one missed turn.
 check(last()?.threadId === 'thread-2' && last()?.text === 'second' && last()?.model === 'gpt-6.3-astra',
@@ -212,41 +283,44 @@ check(last()?.threadId === 'thread-2' && last()?.text === 'second' && last()?.mo
 server.rejectTurns = 1
 let rejected = false
 try {
-  await turn(adapter, [system('be brief'), user('hello'), user('second'), user('third')], S)
+  await turn(adapter, [system('be brief'), user('hello'), assistant(), user('second'), assistant(), user('third')], S)
 } catch {
   rejected = true
 }
 check(rejected, 'a rejected turn surfaces as a failure', `-> ${rejected ? 'threw' : 'silently continued'}`)
-await turn(adapter, [system('be brief'), user('hello'), user('second'), user('third')], S)
-check(last()?.text === 'third' && last()?.threadId === 'thread-2',
+await turn(adapter, [system('be brief'), user('hello'), assistant(), user('second'), assistant(), user('third')], S)
+check(last()?.text === 'User: hello\n\nAssistant: ok\n\nUser: second\n\nAssistant: ok\n\nUser: third'
+  && last()?.threadId === 'thread-3',
   'the retry still has the message', `-> ${JSON.stringify(last())}`)
 
 // 4b. A rebuild abandons the old thread, and asks for it to be deleted. The call is
 //     best effort: an unsupported child must not fail the turn.
 // Only the thread abandoned by the step-2 rebuild has been deleted so far: the
-// rejected turn left thread-2 in place because the child never accepted it.
+// rejected turn marked thread-2 dirty/not eligible, so its replacement did not delete it.
 check(JSON.stringify(server.deleted) === JSON.stringify(['thread-1']),
   'only abandoned threads are deleted', `-> ${JSON.stringify(server.deleted)}`)
 
 // 5. A shorter history (compaction) no longer matches the thread: rebuild.
 await turn(adapter, [system('be brief'), user('hello')], S)
-check(last()?.threadId === 'thread-3' && last()?.text === 'User: hello',
+check(last()?.threadId === 'thread-4' && last()?.text === 'User: hello',
   'a compacted history rebuilds the thread', `-> ${JSON.stringify(last())}`)
-check(server.deleted.includes('thread-2'), 'the abandoned thread is deleted', `-> ${JSON.stringify(server.deleted)}`)
+check(server.deleted.includes('thread-3'), 'the abandoned thread is deleted', `-> ${JSON.stringify(server.deleted)}`)
 
 // 6. Several fresh messages are joined in one turn.
-await turn(adapter, [system('be brief'), user('hello'), user('a'), user('b')], S)
-check(last()?.text === 'a\n\nb' && last()?.threadId === 'thread-3',
+await turn(adapter, [system('be brief'), user('hello'), assistant(), user('a'), user('b')], S)
+check(last()?.text === 'a\n\nb' && last()?.threadId === 'thread-4',
   'every fresh message is sent', `-> ${JSON.stringify(last())}`)
 
 // 7. A turn the child accepted and then failed. The retry must not append a second
 //    copy of the same question — automatic retries (SERVER/TIMEOUT/TRANSPORT) take
 //    this path without any reader intent behind them.
 server.failTurns = 1
-const failedKind = await turn(adapter, [system('be brief'), user('hello'), user('a'), user('b'), user('c')], S)
+const failedMessages = [system('be brief'), user('hello'), assistant(), user('a'), user('b'), assistant(), user('c')]
+const failedKind = await turn(adapter, failedMessages, S)
 check(failedKind === 'error', 'a failed turn reports an error finish', `-> ${failedKind}`)
-await turn(adapter, [system('be brief'), user('hello'), user('a'), user('b'), user('c')], S)
-check(last()?.threadId === 'thread-4' && last()?.text === 'User: hello\n\nUser: a\n\nUser: b\n\nUser: c',
+await turn(adapter, failedMessages, S)
+check(last()?.threadId === 'thread-5'
+  && last()?.text === 'User: hello\n\nAssistant: ok\n\nUser: a\n\nUser: b\n\nAssistant: ok\n\nUser: c',
   'the retry after a failed turn rebuilds', `-> ${JSON.stringify(last())}`)
 
 // 8. No thread may ever receive the same text twice, and no turn may carry ".".
@@ -419,12 +493,12 @@ for (let attempt = 0; attempt < 3; attempt += 1) {
     await turn(bounded, boundedMessages, 'session-bounded')
   } catch { /* each attempt fails on purpose */ }
 }
-check(server.threads - threadsBefore === 3 && server.deleted.length - deletionsBefore === 3,
-  'each failed attempt rebuilds exactly once',
+check(server.threads - threadsBefore === 3 && server.deleted.length - deletionsBefore === 0,
+  'each failed attempt rebuilds without deleting',
   `-> +${server.threads - threadsBefore} threads, +${server.deleted.length - deletionsBefore} deletes`)
 await turn(bounded, boundedMessages, 'session-bounded')
-check(server.threads - threadsBefore === 4 && server.deleted.length - deletionsBefore === 4,
-  'the recovery rebuilds exactly once',
+check(server.threads - threadsBefore === 4 && server.deleted.length - deletionsBefore === 1,
+  'recovery deletes only the verified superseded thread',
   `-> +${server.threads - threadsBefore} threads, +${server.deleted.length - deletionsBefore} deletes`)
 
 // 11g. A turn that dies without a terminal frame carries the reason the child was
@@ -496,6 +570,7 @@ stopNotice = undefined
       idleRecycleMs: () => 600_000,
       maxThreads: () => 8,
       enabledModels: () => [],
+      sessionSurface: () => ({ mode: 'read-only', cwd: '/tmp' }),
       ensureServer: async () => server,
     },
     150,
@@ -565,11 +640,11 @@ check(server.threadStarts.length > 0 && server.threadStarts.every(model => model
   for await (const _ of moving.stream({ model: 'gpt-6.3-astra', messages: first, sessionId: 'session-cwd' })) { /* drain */ }
   const firstCwd = last()?.cwd
   workingDirectory = '/tmp/other'
-  const second = [user('one'), user('two')]
+  const second = [user('one'), assistant(), user('two')]
   for await (const _ of moving.stream({ model: 'gpt-6.3-astra', messages: second, sessionId: 'session-cwd' })) { /* drain */ }
   const movedCwd = last()?.cwd
   workingDirectory = '/tmp'
-  const third = [user('one'), user('two'), user('three')]
+  const third = [user('one'), assistant(), user('two'), assistant(), user('three')]
   for await (const _ of moving.stream({ model: 'gpt-6.3-astra', messages: third, sessionId: 'session-cwd' })) { /* drain */ }
   const backCwd = last()?.cwd
   check(firstCwd === '/tmp' && movedCwd === '/tmp/other' && backCwd === '/tmp',
@@ -583,10 +658,10 @@ check(server.threadStarts.length > 0 && server.threadStarts.every(model => model
   const messages = [user('one')]
   for await (const _ of switching.stream({ model: 'model-a', messages, sessionId: 'session-switch' })) { /* drain */ }
   const firstModel = last()?.model
-  const secondMessages = [user('one'), user('two')]
+  const secondMessages = [user('one'), assistant(), user('two')]
   for await (const _ of switching.stream({ model: 'model-b', messages: secondMessages, sessionId: 'session-switch' })) { /* drain */ }
   const switched = last()?.model
-  const thirdMessages = [user('one'), user('two'), user('three')]
+  const thirdMessages = [user('one'), assistant(), user('two'), assistant(), user('three')]
   for await (const _ of switching.stream({ model: 'model-a', messages: thirdMessages, sessionId: 'session-switch' })) { /* drain */ }
   const backAgain = last()?.model
   check(firstModel === 'model-a' && switched === 'model-b' && backAgain === 'model-a',
@@ -637,6 +712,215 @@ check(server.threadStarts.length > 0 && server.threadStarts.every(model => model
   } catch { /* aborting is the point */ }
   await new Promise(resolve => { setTimeout(resolve, 50) })
   check(server.interrupts.length === 1, 'an abort interrupts exactly once', `-> ${server.interrupts.length}`)
+}
+
+// 15. A consumer that leaves before the finish does not commit the history. The
+//     next turn must rebuild from the whole transcript, not append to a turn whose
+//     delivery was never completed.
+{
+  const interrupted = makeAdapter(server)
+  server.silentTurns = 1
+  const first = interrupted.stream({
+    model: 'gpt-6.3-astra',
+    messages: [user('one')],
+    sessionId: 'session-uncommitted',
+  })
+  await first.next()
+  const firstThread = server.turns.at(-1)?.threadId
+  await first.return(undefined)
+  await turn(interrupted, [user('one'), user('two')], 'session-uncommitted')
+  check(last()?.threadId !== firstThread && last()?.text === 'User: one\n\nUser: two',
+    'a turn left before finish rebuilds instead of appending',
+    `-> thread ${last()?.threadId}, text ${JSON.stringify(last()?.text)}`)
+}
+
+// 16. A cancel is not a success just because the CLI still reports completed. The
+//     interrupt may race with the turn, and the committed binding/old thread must
+//     survive an aborted replacement.
+{
+  const controller = new AbortController()
+  let commits = 0
+  const cancelling = makeAdapter(server, 5_000, { onBindingChanged: () => { commits += 1 } })
+  const messages = [user('base')]
+  await turn(cancelling, messages, 'session-cancel-complete')
+  const oldThread = last()?.threadId
+  const commitsAfterFirst = commits
+  server.waitForInterrupt = true
+  server.completeOnInterrupt = true
+  const iterator = cancelling.stream({
+    model: 'gpt-6.3-astra',
+    messages,
+    sessionId: 'session-cancel-complete',
+    signal: controller.signal,
+  })
+  const first = await iterator.next()
+  controller.abort()
+  let abortError
+  try {
+    while (!(await iterator.next()).done) { /* drain until the abort settles */ }
+  } catch (error) {
+    abortError = error
+  }
+  server.completeOnInterrupt = false
+  check(first.value?.type === 'block-start' && abortError?.code === 'ABORTED',
+    'a cancel followed by a completed frame still ends as aborted',
+    `-> ${first.value?.type ?? 'no chunk'}, ${abortError?.code ?? 'no error'}`)
+  const state = cancelling.threads.get('session-cancel-complete')
+  check(commits === commitsAfterFirst && !server.deleted.includes(oldThread),
+    'an aborted replacement does not commit or delete the old thread',
+    `-> commits ${commits}, deleted ${JSON.stringify(server.deleted)}`)
+  check(state?.dirty === true
+    && cancelling.exportBindings()['session-cancel-complete']?.threadId === oldThread,
+    'the failed candidate is not exported over the committed binding',
+    `-> dirty ${state?.dirty}, exported ${cancelling.exportBindings()['session-cancel-complete']?.threadId}`)
+}
+
+// 17. Cancel between yielding finish and the consumer pulling the generator to done.
+//     The commit check sits after that yield, so it must re-read the signal.
+{
+  const controller = new AbortController()
+  let commits = 0
+  const atFinish = makeAdapter(server, 5_000, { onBindingChanged: () => { commits += 1 } })
+  const messages = [user('one')]
+  await turn(atFinish, messages, 'session-cancel-finish')
+  const oldThread = last()?.threadId
+  const commitsAfterFirst = commits
+  const iterator = atFinish.stream({
+    model: 'gpt-6.3-astra',
+    messages,
+    sessionId: 'session-cancel-finish',
+    signal: controller.signal,
+  })
+  let finishKind
+  while (true) {
+    const step = await iterator.next()
+    if (step.done) break
+    if (step.value?.type === 'finish') {
+      finishKind = step.value.reason.kind
+      controller.abort()
+    }
+  }
+  const state = atFinish.threads.get('session-cancel-finish')
+  check(finishKind === 'stop' && commits === commitsAfterFirst && !server.deleted.includes(oldThread),
+    'an abort after the finish yield does not commit or delete',
+    `-> finish ${finishKind}, commits ${commits}, deleted ${JSON.stringify(server.deleted)}`)
+  check(state?.dirty === true
+    && atFinish.exportBindings()['session-cancel-finish']?.threadId === oldThread,
+    'the snapshot from before the cancelled finish remains exported',
+    `-> dirty ${state?.dirty}, exported ${atFinish.exportBindings()['session-cancel-finish']?.threadId}`)
+}
+
+// 18. A shared child: A cancels while turn/start never answers. A must end in
+//     bounded time without stopping the child, and B must keep working. If the
+//     answer arrives late, its turn is interrupted by the id that finally comes.
+{
+  const stopsBefore = server.stops
+  const adapterA = makeAdapter(server, 200)
+  const controllerA = new AbortController()
+  server.stuckTurns = 1
+  server.stuckTurnDelay = 0
+  let aSettled = false
+  const runA = (async () => {
+    try {
+      for await (const _ of adapterA.stream({
+        model: 'gpt-6.3-astra', messages: [user('a')], sessionId: 'session-a-stuck',
+        signal: controllerA.signal,
+      })) { /* no chunk should arrive */ }
+    } catch (error) { return error }
+  })().finally(() => { aSettled = true })
+  await new Promise(resolve => { setTimeout(resolve, 20) })
+  const adapterB = makeAdapter(server, 2_000)
+  const resultB = await turn(adapterB, [user('b')], 'session-b-live')
+  check(resultB === 'stop' && server.stops === stopsBefore && aSettled === false,
+    'another session keeps working while the cancelled start is pending',
+    `-> ${resultB}, stops ${server.stops - stopsBefore}, A settled ${aSettled}`)
+  controllerA.abort()
+  const errorA = await runA
+  check(errorA?.code === 'ABORTED' && server.stops === stopsBefore,
+    'a cancelled unknown turn id does not stop the shared child',
+    `-> ${errorA?.code ?? 'no error'}, stops ${server.stops - stopsBefore}`)
+
+  const adapterC = makeAdapter(server, 100)
+  const controllerC = new AbortController()
+  server.stuckTurns = 1
+  server.stuckTurnDelay = 150
+  const runC = (async () => {
+    try {
+      for await (const _ of adapterC.stream({
+        model: 'gpt-6.3-astra', messages: [user('c')], sessionId: 'session-c-late',
+        signal: controllerC.signal,
+      })) { /* no chunk should arrive */ }
+    } catch (error) { return error }
+  })()
+  await new Promise(resolve => { setTimeout(resolve, 20) })
+  controllerC.abort()
+  const errorC = await runC
+  const lateId = server.turns.at(-1)?.turnId
+  await new Promise(resolve => { setTimeout(resolve, 120) })
+  server.stuckTurnDelay = 0
+  check(errorC?.code === 'ABORTED' && server.stops === stopsBefore
+    && server.interrupts.some(entry => entry.turnId === lateId),
+    'a late answer to a cancelled turn/start is interrupted by its id',
+    `-> ${errorC?.code ?? 'no error'}, late ${String(lateId)}, interrupts ${JSON.stringify(server.interrupts.slice(-2))}`)
+}
+
+// 19. A malformed turn/start reply may mean the CLI accepted a turn whose id we
+//     never learned. The next attempt must rebuild, not append to that thread.
+{
+  const malformed = makeAdapter(server)
+  await turn(malformed, [user('one')], 'session-malformed')
+  const oldThread = last()?.threadId
+  server.malformedTurns = 1
+  let malformedError
+  try {
+    await turn(malformed, [user('one'), assistant(), user('two')], 'session-malformed')
+  } catch (error) {
+    malformedError = error
+  }
+  check(malformedError?.code === 'MALFORMED_RESPONSE'
+    && malformed.threads.get('session-malformed')?.dirty === true,
+    'a malformed turn reply marks the binding dirty',
+    `-> ${malformedError?.code ?? 'no error'}, dirty ${malformed.threads.get('session-malformed')?.dirty}`)
+  await turn(malformed, [user('one'), assistant(), user('two')], 'session-malformed')
+  check(last()?.threadId !== oldThread && last()?.text === 'User: one\n\nAssistant: ok\n\nUser: two'
+    && !server.deleted.includes(oldThread),
+    'the next attempt after a malformed reply rebuilds from the transcript',
+    `-> thread ${last()?.threadId}, old deleted ${server.deleted.includes(oldThread)}`)
+}
+
+// 20. A dirty candidate belongs to memory only. Exporting while another session
+//     commits (or while the plugin unloads) must return the last committed snapshot,
+//     and omit a session that has never committed.
+{
+  let persisted = 0
+  const isolated = makeAdapter(server, 2_000, { onBindingChanged: () => { persisted += 1 } })
+  await turn(isolated, [user('a1')], 'session-export-a')
+  const aThread = last()?.threadId
+  const persistedAfterFirst = persisted
+  server.failTurns = 1
+  const failedKind = await turn(isolated, [user('a1')], 'session-export-a')
+  check(failedKind === 'error' && !server.deleted.includes(aThread) && persisted === persistedAfterFirst,
+    'a failed replacement keeps the committed old thread',
+    `-> ${failedKind}, deleted ${JSON.stringify(server.deleted)}, notifications ${persisted}`)
+  await turn(isolated, [user('b1')], 'session-export-b')
+  const exported = isolated.exportBindings()
+  check(exported['session-export-a']?.threadId === aThread
+    && exported['session-export-a']?.frontierMessageCount === 1
+    && /^[0-9a-f]{64}$/.test(exported['session-export-a']?.frontierDigest ?? '')
+    && /^[0-9a-f]{64}$/.test(exported['session-export-a']?.lastAnswerDigest ?? '')
+    && typeof exported['session-export-a']?.lastTurnId === 'string',
+    'another session saving does not export the dirty candidate',
+    `-> ${JSON.stringify(exported['session-export-a'])}`)
+  server.failTurns = 1
+  await turn(isolated, [user('c1')], 'session-export-c')
+  check(isolated.exportBindings()['session-export-c'] === undefined && persisted === persistedAfterFirst + 1,
+    'a session that never committed is omitted from unload export',
+    `-> ${JSON.stringify(isolated.exportBindings()['session-export-c'])}, notifications ${persisted}`)
+  server.failTurns = 1
+  await turn(isolated, [user('c1')], 'session-export-c')
+  check(isolated.exportBindings()['session-export-c'] === undefined && persisted === persistedAfterFirst + 1,
+    'consecutive failures never promote a candidate to committed',
+    `-> ${JSON.stringify(isolated.exportBindings()['session-export-c'])}, notifications ${persisted}`)
 }
 
 console.log(failed === 0 ? 'ALL PASS' : `${failed} CHECK(S) FAILED`)

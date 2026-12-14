@@ -3,9 +3,10 @@
 import { CodexAppServer } from '../../lib/appserver.js'
 import { ModelCatalog } from '../../lib/catalog.js'
 import { CodexChatAdapter } from '../../lib/adapter.js'
+import { codexBin } from '../../scripts/lib/codex-bin.mjs'
 
 const logger = { debug: () => {}, warn: message => console.log('[warn]', message) }
-const server = new CodexAppServer({ bin: 'codex', cwd: '/tmp', logger, clientVersion: '0.177.3' })
+const server = new CodexAppServer({ bin: codexBin(), cwd: '/tmp', logger, clientVersion: '0.177.4' })
 
 await server.start()
 const catalog = new ModelCatalog(() => server, () => 60_000)

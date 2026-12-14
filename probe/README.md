@@ -7,13 +7,15 @@ available. When the CLI is upgraded, these are what to run again.
 
 ## `scripts/` — three kinds, three purposes
 
-**Gates** are the scripts a failure must not be explained away. Ten of them run on every
+**Gates** are the scripts a failure must not be explained away. Twelve probe scripts run on every
 `npm run verify`; `b0-smoke-m0.mjs` is the shorter `npm run smoke` and runs on its own
 because it starts a real child. Do not edit one to make a change pass; fix the change, or
 explain why the assertion itself was wrong.
 
 ```
 b0-smoke-m0.mjs             npm run smoke: the child answers and reports a catalogue
+p0-lost-frame-check.mjs     early/late frames, cancellation, cleanup and commit timing
+i0-empty-config-check.mjs   blank codexBin resolves to the PATH binary
 d0-client-render-smoke.mjs  the settings panel renders, and its states are honest
 d0-inject-check.mjs         the client bundle injects without leaking state
 e0-model-policy-check.mjs   which models are served, refused, and how a dead child reads
@@ -22,14 +24,19 @@ g0-settings-live-check.mjs  saved settings reach a running route without a resta
 h0-rpc-deadline-check.mjs   a hung child fails the turn instead of hanging it
 9a-thread-filing-check.mjs  threads land in their group, in the CLI's own store
 9c-resume-binding-check.mjs one session stays one thread, including after an idle window
-9d-binding-persistence-check.mjs  bindings survive a restart, and a restored count is checked
-9e-session-surface-check.mjs the reader's file policy and directory reach the CLI
+9d-binding-persistence-check.mjs  v2 frontier/binding persistence, restore and rebuild rules
+9e-session-surface-check.mjs  every-turn policy/roots and unresolved-surface failures reach the wire
 ```
 
 The other scripts are **snapshots**: each one answered a question at a point in time, and
 the answer is written down in `docs/FIX-LOG.md`. They carry a header saying so. Several no
 longer even parse against the current adapter signature — that is expected, and it is why
 they are not wired to any npm script.
+
+Round-2 snapshots include `i1-abort-cleanup-check.mjs`, `i2-policy-matrix-check.mjs`,
+`i3-resume-settings-check.mjs`, `i4-turn-policy-check.mjs`, `i5-adapter-switch-check.mjs`,
+and `i6-apply-persistence-check.mjs`; i1's evidence is recorded in FIX-LOG, and i2–i6's
+redacted JSON evidence lives in `evidence/`.
 
 **Evidence** lives one level up: `REPORT-*.md` records what the CLI does, `codex-schema/`
 and `app-server-ts/` are the generated schema those reports cite by line, and

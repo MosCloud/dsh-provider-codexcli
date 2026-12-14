@@ -1,40 +1,171 @@
 /**
  * The thread bindings, kept across process restarts.
  *
- * A codex thread outlives this process, so the binding that names it should too: without
- * this, every plugin restart starts a second conversation in the Codex app and pays a
- * cold full-transcript turn. The file holds thread ids and two counters — never any
- * conversation content — and is replaced atomically so a reader sees either the old
- * record or the new one.
+ * A codex thread outlives this process, so the binding that names it should too. A v2
+ * binding also carries a digest of the exact canonical history frontier it represents and
+ * the digest of the assistant answer that closed the last successful turn. The file never
+ * contains conversation plaintext; only SHA-256-derived fingerprints and ids/counters.
+ * Writes are atomic and readable only by the owner.
  *
  * @module dsh-provider-codexcli/bindings
  */
 
+import { createHash } from 'node:crypto'
 import { readFile, rename, writeFile } from 'node:fs/promises'
 import { mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
-/** One session's binding as it is written to disk. */
+/** One session's committed binding as it is written to disk. */
 export interface PersistedBinding {
   readonly threadId: string
-  readonly sentUserMessages: number
-  readonly awaitingFirstTurn: boolean
+  /** Raw `request.messages.length` covered by the pre-assistant frontier digest. */
+  readonly frontierMessageCount: number
+  /** SHA-256 of the canonical base instructions + message roles/content blocks. */
+  readonly frontierDigest: string
+  /** SHA-256 of the exact text assistant message that followed that frontier. */
+  readonly lastAnswerDigest: string
+  /** CLI id of the completed turn whose answer is covered by lastAnswerDigest. */
+  readonly lastTurnId: string
   readonly lastUsed: number
 }
 
 /** The whole record: session id to binding. */
 export type PersistedBindings = Record<string, PersistedBinding>
 
+/** Minimal message shape accepted by the canonical history encoder. */
+export interface HistoryMessage {
+  readonly role: string
+  readonly content: readonly unknown[]
+}
+
+/** The request fields that define canonical history identity. */
+export interface HistoryForDigest {
+  readonly system?: string
+  readonly messages: readonly HistoryMessage[]
+}
+
+/** Persisted format version; v1 records are intentionally ignored. */
+export const FORMAT_VERSION = 2
+
+const FRONTIER_FORMAT = 'dsh-provider-codexcli:history:v2'
+const MESSAGE_FORMAT = 'dsh-provider-codexcli:message:v2'
+const SHA256_HEX = /^[0-9a-f]{64}$/
+
+function canonicalJson(value: unknown): string {
+  if (value === null) return 'null'
+  if (typeof value === 'string' || typeof value === 'boolean') return JSON.stringify(value)
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) throw new TypeError('canonical history cannot contain non-finite numbers')
+    return JSON.stringify(value)
+  }
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`
+  if (typeof value === 'object') {
+    const record = value as Record<string, unknown>
+    const keys = Object.keys(record).filter(key => record[key] !== undefined).sort()
+    return `{${keys.map(key => `${JSON.stringify(key)}:${canonicalJson(record[key])}`).join(',')}}`
+  }
+  throw new TypeError('canonical history can only contain JSON values')
+}
+
+function textOf(message: HistoryMessage): string {
+  const parts: string[] = []
+  for (const block of message.content) {
+    if (typeof block === 'object' && block !== null && (block as { type?: unknown }).type === 'text') {
+      const text = (block as { text?: unknown }).text
+      if (typeof text === 'string') parts.push(text)
+    }
+  }
+  return parts.join('\n')
+}
+
+function leadingSystemCount(messages: readonly HistoryMessage[]): number {
+  let index = 0
+  while (index < messages.length && messages[index]?.role === 'system') index += 1
+  return index
+}
+
+function foldedBaseInstructions(options: HistoryForDigest): string {
+  const parts: string[] = []
+  if (typeof options.system === 'string' && options.system.length > 0) parts.push(options.system)
+  for (const message of options.messages) {
+    if (message.role !== 'system') break
+    const text = textOf(message)
+    if (text.length > 0) parts.push(text)
+  }
+  return parts.join('\n\n')
+}
+
 /**
- * Format version.
+ * Canonical digest of the history represented to Codex before the assistant answer.
  *
- * Without it a record written by an older build reads back as if it were current: the
- * shape check below only proves the fields are the right types, not that they still mean
- * the same thing. A version that does not match is treated as no record at all — the
- * same fallback a missing file gets.
+ * Leading system messages (and `system`) fold into base instructions; all remaining
+ * messages keep role and complete content-block order. Message ids, timestamps, sources
+ * and replay metadata are deliberately not part of the encoding. Object keys are sorted
+ * so equivalent JSON objects hash identically regardless of insertion order.
  */
-const FORMAT_VERSION = 1
+export function historyDigest(options: HistoryForDigest): string {
+  const leading = leadingSystemCount(options.messages)
+  const body = options.messages.slice(leading).map(message => ({
+    role: message.role,
+    content: message.content,
+  }))
+  const encoded = canonicalJson({
+    format: FRONTIER_FORMAT,
+    baseInstructions: foldedBaseInstructions(options),
+    messages: body,
+  })
+  return createHash('sha256').update(encoded, 'utf8').digest('hex')
+}
+
+/** Digest of one message's role and complete content blocks. */
+export function messageDigest(message: { readonly role: string; readonly content: readonly unknown[] }): string {
+  const encoded = canonicalJson({
+    format: MESSAGE_FORMAT,
+    role: message.role,
+    content: message.content,
+  })
+  return createHash('sha256').update(encoded, 'utf8').digest('hex')
+}
+
+/** Digest of the exact single-block assistant answer produced by this route. */
+export function assistantDigest(text: string): string {
+  return messageDigest({ role: 'assistant', content: [{ type: 'text', text }] })
+}
+
+/** Runtime shape check for a v2 binding coming from disk or import. */
+export function isPersistedBinding(value: unknown): value is PersistedBinding {
+  if (value === null || typeof value !== 'object') return false
+  const entry = value as Partial<PersistedBinding>
+  return typeof entry.threadId === 'string' && entry.threadId.length > 0
+    && typeof entry.frontierMessageCount === 'number'
+    && Number.isInteger(entry.frontierMessageCount) && entry.frontierMessageCount >= 0
+    && typeof entry.frontierDigest === 'string' && SHA256_HEX.test(entry.frontierDigest)
+    && typeof entry.lastAnswerDigest === 'string' && SHA256_HEX.test(entry.lastAnswerDigest)
+    && typeof entry.lastTurnId === 'string' && entry.lastTurnId.length > 0
+    && typeof entry.lastUsed === 'number' && Number.isFinite(entry.lastUsed)
+}
+
+/**
+ * Merge newly committed snapshots into a cumulative record.
+ *
+ * Records already in `target` are retained when an adapter no longer has a session in
+ * memory (for example after a maxThreads recycle); a newer committed snapshot for the
+ * same session replaces it. Invalid incoming values are ignored.
+ */
+export function mergeBindings(target: PersistedBindings, incoming: Record<string, unknown>): void {
+  for (const [sessionId, value] of Object.entries(incoming)) {
+    if (!isPersistedBinding(value)) continue
+    target[sessionId] = {
+      threadId: value.threadId,
+      frontierMessageCount: value.frontierMessageCount,
+      frontierDigest: value.frontierDigest,
+      lastAnswerDigest: value.lastAnswerDigest,
+      lastTurnId: value.lastTurnId,
+      lastUsed: value.lastUsed,
+    }
+  }
+}
 
 /**
  * Where the record lives.
@@ -52,8 +183,8 @@ const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
 /**
  * Read the record, dropping anything unusable.
  *
- * A missing, unreadable or malformed file is not an error: it means "no bindings", which
- * is exactly the behaviour this module did not exist for.
+ * A missing, unreadable or malformed file is not an error: it means "no bindings". A v1
+ * record is intentionally ignored as a whole; there is no fuzzy migration.
  * @param now - the moment to age entries against.
  * @returns bindings that are still worth restoring.
  */
@@ -76,16 +207,15 @@ export async function loadBindings(now = Date.now()): Promise<PersistedBindings>
   if (record.bindings === null || typeof record.bindings !== 'object') return {}
   const out: Record<string, PersistedBinding> = {}
   for (const [sessionId, value] of Object.entries(record.bindings as Record<string, unknown>)) {
-    const entry = value as Partial<PersistedBinding> | null
-    if (entry === null || typeof entry !== 'object') continue
-    if (typeof entry.threadId !== 'string' || entry.threadId.length === 0) continue
-    const lastUsed = typeof entry.lastUsed === 'number' ? entry.lastUsed : 0
-    if (now - lastUsed > MAX_AGE_MS) continue
+    if (!isPersistedBinding(value)) continue
+    if (now - value.lastUsed > MAX_AGE_MS) continue
     out[sessionId] = {
-      threadId: entry.threadId,
-      sentUserMessages: typeof entry.sentUserMessages === 'number' ? entry.sentUserMessages : 0,
-      awaitingFirstTurn: entry.awaitingFirstTurn === true,
-      lastUsed,
+      threadId: value.threadId,
+      frontierMessageCount: value.frontierMessageCount,
+      frontierDigest: value.frontierDigest,
+      lastAnswerDigest: value.lastAnswerDigest,
+      lastTurnId: value.lastTurnId,
+      lastUsed: value.lastUsed,
     }
   }
   return out

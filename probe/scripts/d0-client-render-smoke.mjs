@@ -7,9 +7,12 @@
 // picker) is exercised. Any ReferenceError or undefined-property crash surfaces
 // here instead of as a blank panel.
 import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
 
-const CLIENT = process.env.D0_CLIENT ?? '/Users/zbw/Developer/dsh-provider-codexcli/client.js'
+const defaultsToThisCheckout = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'client.js')
+const CLIENT = process.env.D0_CLIENT ?? defaultsToThisCheckout
 const src = readFileSync(CLIENT, 'utf8')
 
 // The theme sets only `outline-color`/`outline-width`, so a control that says
@@ -542,7 +545,11 @@ try {
 // the same controls but must say different things, so each is rendered with the
 // state it describes.
 {
-  const buttonNamed = (bags, key) => bags.buttons.find(node => String(node.props?.children ?? '').includes(key))
+  const buttonNamed = (bags, key) => bags.buttons.find(node => {
+    const label = String(node.props?.children ?? '')
+    // Match the label exactly: "fetchUnsaved" also contains the substring "save".
+    return label === key || key === 'save' && label === 'saving'
+  })
   // The refresh button relabels itself to `fetching` while it runs, so it is
   // matched by either label rather than by its idle one.
   const refreshButtonOf = bags => bags.buttons.find(node => ['fetchModels', 'fetching', 'fetchUnsaved']
@@ -586,6 +593,19 @@ try {
   const refused = submittedOps.length === 0
   console.log(`read-only save and refresh refuse to write: ${refused}`)
   if (!refused) process.exitCode = 1
+
+  // A blank text field is the documented "use codex from PATH" input. Drive the
+  // actual save handler (not a source regex) and inspect the operation sent to
+  // the settings service: whitespace must become unset, never set ''.
+  submittedOps.length = 0
+  const blank = renderWith({ writable: true, draft: { codexBin: ' \t ' } })
+  await buttonNamed(blank, 'save').props.onClick()
+  const blankOps = submittedOps.flatMap(call => call.ops)
+  const blankSaved = submittedOps.length === 1
+    && blankOps.length === 1
+    && JSON.stringify(blankOps[0]) === JSON.stringify({ op: 'unset', path: ['codexBin'] })
+  console.log(`blank codexBin saves exactly one unset: ${blankSaved} (${JSON.stringify(submittedOps)})`)
+  if (!blankSaved) process.exitCode = 1
 
   // Mid-save the document is still writable; the controls stay locked while the
   // write is in flight, but calling it read-only would be a lie.

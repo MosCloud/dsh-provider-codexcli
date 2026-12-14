@@ -12,6 +12,8 @@
 //
 // Run: node probe/scripts/9c-resume-binding-check.mjs
 import { CodexChatAdapter } from '../../lib/adapter.js'
+import { validateNotification, validateRequest, validateResponse } from '../../scripts/lib/codex-schema.mjs'
+import { threadResumeResponse, threadStartResponse } from '../../scripts/lib/codex-fixtures.mjs'
 
 let failures = 0
 const check = (ok, label, detail = '') => {
@@ -31,6 +33,15 @@ function makeServer({ resumeFails = false } = {}) {
   const threads = new Set()
   const listeners = []
   const emit = (method, params) => { for (const listener of listeners) listener(method, params) }
+  const latestByThread = new Map()
+  const checkedResponse = (method, result) => {
+    const invalid = validateResponse(method, result)
+    if (invalid.length > 0) {
+      failures += 1
+      console.log(`FAIL  schema-invalid ${method} response: ${invalid.join('; ')}`)
+    }
+    return result
+  }
   const server = {
     running: true,
     userAgent: 'stub/0.0.0',
@@ -38,39 +49,60 @@ function makeServer({ resumeFails = false } = {}) {
     threads,
     resumeFails,
     onNotification(handler) {
-      listeners.push(handler)
-      return () => { const at = listeners.indexOf(handler); if (at >= 0) listeners.splice(at, 1) }
+      const checked = (method, params) => {
+        const invalid = validateNotification(method, params)
+        if (invalid.length > 0) {
+          failures += 1
+          console.log(`FAIL  schema-invalid notification ${method}: ${invalid.join('; ')}`)
+        }
+        handler(method, params)
+      }
+      listeners.push(checked)
+      return () => { const at = listeners.indexOf(checked); if (at >= 0) listeners.splice(at, 1) }
     },
     async request(method, params) {
       calls.push({ method, params })
+      const invalid = validateRequest(method, params)
+      if (invalid.length > 0) {
+        failures += 1
+        console.log(`FAIL  schema-invalid request ${method}: ${invalid.join('; ')}`)
+      }
       if (method === 'thread/start') {
         seq += 1
         const id = `thread-${seq}`
         threads.add(id)
-        return { thread: { id } }
+        return checkedResponse(method, threadStartResponse(id))
       }
       if (method === 'thread/resume') {
         if (resumeFails) throw new Error(`thread not found: ${params.threadId}`)
         if (!threads.has(params.threadId)) throw new Error(`thread not found: ${params.threadId}`)
-        return { thread: { id: params.threadId } }
+        return checkedResponse(method, threadResumeResponse(params.threadId))
       }
       if (method === 'thread/delete') {
         threads.delete(params.threadId)
-        return {}
+        latestByThread.delete(params.threadId)
+        return checkedResponse(method, {})
+      }
+      if (method === 'thread/turns/list') {
+        const latest = latestByThread.get(params.threadId)
+        return checkedResponse(method, {
+          data: latest === undefined ? [] : [{ id: latest.id, status: latest.status, items: [] }],
+        })
       }
       if (method === 'turn/start') {
         const turnId = `turn-${calls.length}`
         // Answer on the next macrotask, once the adapter is listening: the stream ends
         // when the notification arrives, not when the request returns.
         setTimeout(() => {
-          emit('item/agentMessage/delta', { threadId: params.threadId, turnId, delta: 'ok' })
-          emit('turn/completed', { threadId: params.threadId, turnId, turn: { id: turnId, status: 'completed', items: [] } })
+          emit('item/agentMessage/delta', { threadId: params.threadId, turnId, itemId: 'item-1', delta: 'ok' })
+          latestByThread.set(params.threadId, { id: turnId, status: 'completed' })
+          emit('turn/completed', { threadId: params.threadId, turn: { id: turnId, status: 'completed', items: [] } })
         }, 0)
-        return { turn: { id: turnId } }
+        return checkedResponse(method, { turn: { id: turnId, status: 'inProgress', items: [] } })
       }
-      if (method === 'threadSection/list') return { data: [] }
-      if (method === 'threadSection/create') return { section: { id: 'section-1' } }
-      if (method === 'thread/section/move') return {}
+      if (method === 'threadSection/list') return checkedResponse(method, { data: [] })
+      if (method === 'threadSection/create') return checkedResponse(method, { section: { id: 'section-1', name: 'DSH' } })
+      if (method === 'thread/section/move') return checkedResponse(method, {})
       return {}
     },
   }
@@ -88,6 +120,7 @@ function makeAdapter(server, { idleRecycleMs = 1_000, maxThreads = 8, threadSect
       idleRecycleMs: () => idleRecycleMs,
       maxThreads: () => maxThreads,
       enabledModels: () => [],
+      sessionSurface: () => ({ mode: 'read-only', cwd: '/tmp' }),
       threadSection: () => threadSection,
       ensureServer: async () => server,
       serverStopNotice: () => undefined,
@@ -116,12 +149,12 @@ const inputOf = call => call.params?.input?.[0]?.text ?? ''
   const server = makeServer()
   const adapter = makeAdapter(server, { idleRecycleMs: 50 })
   await turn(adapter, [user('first question')], 'session-idle')
-  await turn(adapter, [user('first question'), assistant('first answer'), user('second question')], 'session-idle')
+  await turn(adapter, [user('first question'), assistant('ok'), user('second question')], 'session-idle')
   // Idle past the window: the binding must survive as detached, not be dropped.
   await new Promise(resolve => setTimeout(resolve, 120))
   await turn(adapter, [
-    user('first question'), assistant('first answer'),
-    user('second question'), assistant('second answer'),
+    user('first question'), assistant('ok'),
+    user('second question'), assistant('ok'),
     user('third question'),
   ], 'session-idle')
 
@@ -134,7 +167,7 @@ const inputOf = call => call.params?.input?.[0]?.text ?? ''
   check(turns.length === 3, 'all three turns ran', `${turns.length}`)
   check(new Set(turns.map(call => call.params.threadId)).size === 1, 'every turn used the same thread',
     [...new Set(turns.map(call => call.params.threadId))].join(', '))
-  check(!inputOf(turns[2]).includes('first answer'), 'the resumed turn carried only the new question',
+  check(inputOf(turns[2]) === 'third question', 'the resumed turn carried only the new question',
     JSON.stringify(inputOf(turns[2]).slice(0, 60)))
   check(deletes(server).length === 0, 'nothing was deleted')
 }
@@ -145,7 +178,7 @@ const inputOf = call => call.params?.input?.[0]?.text ?? ''
   const adapter = makeAdapter(server, { idleRecycleMs: 50 })
   await turn(adapter, [user('first question')], 'session-gone')
   await new Promise(resolve => setTimeout(resolve, 120))
-  await turn(adapter, [user('first question'), assistant('first answer'), user('second question')], 'session-gone')
+  await turn(adapter, [user('first question'), assistant('ok'), user('second question')], 'session-gone')
 
   const starts = threadStarts(server)
   const turns = turnsStarted(server)
@@ -155,7 +188,7 @@ const inputOf = call => call.params?.input?.[0]?.text ?? ''
   check(turns[1]?.params.threadId === 'thread-2', 'the fallback turn used the new thread', String(turns[1]?.params.threadId))
   // The one thing that must never regress: the new thread gets the whole transcript,
   // not the increment the old binding had earned.
-  check(inputOf(turns[1]).includes('first answer'), 'the fresh thread received the whole transcript',
+  check(inputOf(turns[1]).includes("Assistant: ok"), 'the fresh thread received the whole transcript',
     JSON.stringify(inputOf(turns[1]).slice(0, 70)))
   check(deletes(server).length === 0, 'the old thread was not deleted — it is the reader\'s conversation')
 }
@@ -168,20 +201,20 @@ const inputOf = call => call.params?.input?.[0]?.text ?? ''
   await new Promise(resolve => setTimeout(resolve, 80))
   // A third session pushes the map over its ceiling; the sweep runs on the next lookup.
   await turn(adapter, [user('question c')], 'session-c')
-  await turn(adapter, [user('question c'), assistant('answer c'), user('again c')], 'session-c')
+  await turn(adapter, [user('question c'), assistant('ok'), user('again c')], 'session-c')
 
   const bound = () => adapter.threads?.size ?? -1
   check(bound() <= 2, 'the binding map never exceeds maxThreads', `${bound()}`)
   // "a" was the oldest and the sweep is not allowed to evict the session it is running
   // for, so coming back to "a" has to start a thread rather than resume one.
   const before = resumes(server).length
-  await turn(adapter, [user('question a'), assistant('answer a'), user('again a')], 'session-a')
+  await turn(adapter, [user('question a'), assistant('ok'), user('again a')], 'session-a')
   check(resumes(server).length === before, 'the evicted binding did not resume',
     `${resumes(server).length - before} resume(s)`)
   check(threadStarts(server).length === 4, 'the evicted session started a fresh thread',
     `${threadStarts(server).length}`)
   const input = inputOf(turnsStarted(server).at(-1))
-  check(input.includes('answer a'), 'and it received the whole transcript', JSON.stringify(input.slice(0, 50)))
+  check(input.includes('Assistant: ok'), 'and it received the whole transcript', JSON.stringify(input.slice(0, 50)))
 }
 
 // --- 4. a turn in flight is never evicted ----------------------------------------

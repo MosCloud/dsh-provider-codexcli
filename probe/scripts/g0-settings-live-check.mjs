@@ -8,13 +8,14 @@
 // The `apply` half runs against a stub context: it registers real adapters and starts a
 // real `codex app-server`, which is why it takes a few seconds.
 import { execFileSync } from 'node:child_process'
-import { chmodSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ModelCatalog } from '../../lib/catalog.js'
 import { CodexAppServer } from '../../lib/appserver.js'
 import { apply } from '../../lib/index.js'
+import { codexBin } from '../../scripts/lib/codex-bin.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 for (const [source, built] of [['src/index.ts', 'lib/index.js'], ['src/catalog.ts', 'lib/catalog.js']]) {
@@ -24,11 +25,25 @@ for (const [source, built] of [['src/index.ts', 'lib/index.js'], ['src/catalog.t
   }
 }
 
+// The live `apply` path persists bindings on dispose; keep that state out of the
+// reader's profile and remove it at the end.
+const BINDINGS_FILE = join(tmpdir(), `codexcli-g0-bindings-${process.pid}.json`)
+process.env.DSH_CODEXCLI_BINDINGS = BINDINGS_FILE
+rmSync(BINDINGS_FILE, { force: true })
+
 let failed = 0
 const check = (ok, label, detail) => {
   if (!ok) failed += 1
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${label.padEnd(48)} ${detail}`)
 }
+const BIN = codexBin()
+const BIN_PATH = BIN.includes('/') ? resolve(BIN) : execFileSync('which', [BIN], { encoding: 'utf8' }).trim()
+// A whitespace-only config resolves the literal name `codex` through PATH.
+// Point that name at the same resolved binary as every other check instead of
+// accidentally exercising a different installation on the machine.
+const PATH_BIN_DIR = mkdtempSync(join(tmpdir(), 'codexcli-g0-path-'))
+symlinkSync(BIN_PATH, join(PATH_BIN_DIR, 'codex'))
+process.env.PATH = `${PATH_BIN_DIR}:${process.env.PATH ?? ''}`
 
 // --- A. The catalogue TTL is read on use ------------------------------------
 {
@@ -81,7 +96,7 @@ const check = (ok, label, detail) => {
 {
   const quiet = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} }
   const victim = new CodexAppServer({
-    bin: process.env['PROBE_CODEX_BIN'] ?? 'codex',
+    bin: BIN,
     cwd: '/tmp',
     logger: quiet,
     clientVersion: '0.177.3',
@@ -100,7 +115,7 @@ const check = (ok, label, detail) => {
   // stream error would take the host down. A live child's stdin is put into that state
   // deliberately — the handler's job is to react to a stdin error, not to produce one.
   const guarded = new CodexAppServer({
-    bin: process.env['PROBE_CODEX_BIN'] ?? 'codex',
+    bin: BIN,
     cwd: '/tmp',
     logger: quiet,
     clientVersion: '0.177.3',
@@ -143,7 +158,10 @@ const logs = []
 const adapters = []
 const disposers = []
 const handlers = new Map()
-let configuredBin = process.env['PROBE_CODEX_BIN'] ?? 'codex'
+// Start from a whitespace-only setting: activation must trim it to the default
+// PATH binary, not spawn the blank string. The later save below still changes
+// the live setting to a nonexistent path to prove the hot-swap behavior.
+let configuredBin = '   '
 let refreshToken = 0
 
 const config = {
@@ -164,7 +182,14 @@ const config = {
 const ctx = {
   fiber: { entry: { options: { id: 'llm-codex-cli' } } },
   inject: (_names, callback) => {
-    callback({ effect: fn => { const disposer = fn(); disposers.push(disposer); return disposer }, settings: { configure: () => {} } })
+    callback({
+      effect: fn => { const disposer = fn(); disposers.push(disposer); return disposer },
+      settings: { configure: () => {} },
+      sessions: { get: id => ({ id }) },
+      get: name => name === 'sandboxPolicy'
+        ? { resolve: () => ({ mode: 'read-only', workspaceRoot: '/tmp' }) }
+        : undefined,
+    })
   },
   effect: (fn, label) => {
     const disposer = fn()
@@ -202,7 +227,8 @@ while (!logs.some(entry => entry.includes('app-server ready')) && Date.now() - s
   await new Promise(resolve => { setTimeout(resolve, 100) })
 }
 const warm = logs.some(entry => entry.includes('app-server ready'))
-check(warm, 'the child starts during activation', `-> ${warm ? 'ready' : logs.slice(-2).join(' | ') || 'no log'}`)
+check(warm, 'a blank binary falls back to PATH during activation',
+  `-> ${warm ? 'ready' : logs.slice(-2).join(' | ') || 'no log'}`)
 check(adapters.length === 1, 'one adapter is registered per route', `-> ${adapters.length}`)
 
 // The instance the plugin built must answer with the setting, not a snapshot of it:
@@ -260,7 +286,7 @@ check(usedNewBin, 'the next request uses the new binary', `-> ${nextError?.code 
   // it the start finishes in a couple of hundred milliseconds and the test would only
   // exercise the path where shutdown finds the child already assigned.
   const slowBin = join(tmpdir(), `probe-slow-codex-${process.pid}.sh`)
-  writeFileSync(slowBin, ['#!/bin/sh', 'sleep 0.6', `exec ${process.env['PROBE_CODEX_BIN'] ?? 'codex'} "$@"`, ''].join('\n'))
+  writeFileSync(slowBin, ['#!/bin/sh', 'sleep 0.6', `exec ${JSON.stringify(BIN_PATH)} "$@"`, ''].join('\n'))
   chmodSync(slowBin, 0o755)
   let raceBin = slowBin
   const raceConfig = {
@@ -299,5 +325,7 @@ for (const dispose of disposers.reverse()) {
   } catch { /* a second stop is not a failure */ }
 }
 await new Promise(resolve => { setTimeout(resolve, 300) })
+rmSync(BINDINGS_FILE, { force: true })
+rmSync(PATH_BIN_DIR, { recursive: true, force: true })
 console.log(failed === 0 ? 'ALL PASS' : `${failed} CHECK(S) FAILED`)
 process.exitCode = failed === 0 ? 0 : 1

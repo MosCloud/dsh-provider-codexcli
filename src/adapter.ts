@@ -1,11 +1,11 @@
 /**
  * Tool-free chat adapter over a persistent codex thread.
  *
- * One route, no `dynamicTools`: codex's own tools stay unreachable because the
- * thread runs with `sandbox: read-only` and nothing declares a client tool, so
- * the model can only answer. That keeps this route clear of code mode, name
- * mapping, reverse tool calls and the pause/resume machinery, which is why it
- * can ship first.
+ * One route, no `dynamicTools`: this adapter declares no harness tools and
+ * keeps the pause/resume callback machinery out of the chat route. Codex's own
+ * native tools may still run, always under the complete DSH-owned sandbox
+ * policy and runtime root sent with each turn (read-only by default only for
+ * sessionless calls).
  *
  * @module dsh-provider-codexcli/adapter
  */
@@ -13,6 +13,7 @@
 import {
   EMPTY_RESPONSE_CODE, LlmAdapter, LlmError, resolveRetryPolicy,
 } from '@deepseek-ai/dsh-llm'
+import { isAbsolute } from 'node:path'
 import type {
   FinishReason, GenerateOptions, LlmModelInfo, LlmProviderInfo, LlmResolvedModelInfo,
   RequestMessage, StreamChunk, TokenUsage,
@@ -20,6 +21,10 @@ import type {
 import type { ResolvedRetryPolicy } from '@deepseek-ai/dsh-llm'
 import type { CodexAppServer } from './appserver.ts'
 import { rpcMessage } from './appserver.ts'
+import {
+  assistantDigest, historyDigest, isPersistedBinding, messageDigest,
+  type PersistedBinding, type PersistedBindings,
+} from './bindings.ts'
 
 /** Render a codex error payload as one line. */
 function describe(payload: unknown): string {
@@ -32,6 +37,12 @@ function describe(payload: unknown): string {
   }
 }
 import type { ModelCatalog } from './catalog.ts'
+
+/**
+ * How long an aborted turn may take to acknowledge its interrupt with a terminal
+ * frame. Releasing the stream is bounded by the idle budget as well.
+ */
+const ABORT_GRACE_MS = 1_000
 
 /** Route settings this adapter needs. */
 export interface RouteProfile {
@@ -73,7 +84,7 @@ export interface RouteRuntime {
    * The caller persists them; this class does not know about files. Omitting it simply
    * means the bindings live as long as the process.
    */
-  readonly onBindingChanged?: () => void
+  readonly onBindingChanged?: (sessionId: string, binding: PersistedBinding) => void
   /**
    * Resolves once restored bindings have been adopted.
    *
@@ -121,39 +132,112 @@ export interface RouteRuntime {
 }
 
 /** Per-session thread binding. */
+interface SupersededThread {
+  threadId: string
+  lastTurnId: string
+}
+
 interface ThreadState {
   threadId: string
-  /** How many user messages of the running history this thread has seen. */
-  sentUserMessages: number
-  /**
-   * True until a turn has actually started on this thread.
-   *
-   * A thread that has never accepted a turn has no history of its own, so the only
-   * correct payload is the whole transcript. Without this flag a rejected first turn
-   * left the count at zero, and the retry took the append path — sending the user
-   * texts alone and dropping every earlier answer.
-   */
-  awaitingFirstTurn: boolean
-  lastTurnId: string | undefined
   lastUsed: number
   /**
-   * The directory this thread was started in.
-   *
-   * `thread/start.sandbox` fixes the writable root when the thread is created; a later
-   * `turn/start.cwd` moves where the model thinks it is but not what the sandbox allows.
-   * Keeping the value lets a binding be compared against the session's current directory,
-   * so a thread whose root moved is replaced instead of answering in the wrong tree.
+   * True after a turn was accepted on this thread but has not yet committed a
+   * successful completion. A dirty binding may not be appended to: its history
+   * and the session's history are no longer known to agree.
    */
-  cwd: string
-  /** The file policy this thread was started under. Fixed for the thread's life. */
-  mode: 'read-only' | 'workspace-write' | 'danger-full-access'
+  dirty?: boolean
+  /**
+   * Threads superseded while rebuilding this binding. They are deleted only
+   * after the replacement turn succeeds; a failed replacement keeps them.
+   */
+  supersededThreadIds?: SupersededThread[]
+  /**
+   * True only after a turn on this thread committed. A dirty, restored, or
+   * otherwise unverifiable thread must never enter the automatic-delete list.
+   */
+  eligibleForDeletion?: boolean
+  /**
+   * The last successfully committed binding. While a candidate thread is dirty,
+   * exports must still describe this snapshot rather than the uncommitted one.
+   * A brand-new thread has no snapshot until its first successful turn.
+   */
+  committed?: PersistedBinding
   /**
    * True when this binding was read from disk rather than built in this process.
    *
-   * Its counters describe what a *previous* process believed the thread held, so the
-   * first turn on it checks them against the CLI before deciding what to send.
+   * Its committed frontier describes what a previous process believed the thread held,
+   * so the first turn checks the latest CLI turn before appending to it.
    */
   restored?: boolean
+}
+
+/** The file-policy modes the harness can hand this route. */
+type FileMode = 'read-only' | 'workspace-write' | 'danger-full-access'
+
+/** The complete, DSH-owned surface for one turn. */
+interface TurnSurface {
+  readonly mode: FileMode
+  readonly cwd: string
+}
+
+const BUILTIN_PERMISSION_PROFILE_IDS = new Set([
+  ':read-only',
+  ':workspace',
+  ':danger-full-access',
+])
+
+/** A CLI-reported profile this release cannot safely treat as explicit policy. */
+class UnsupportedProfileError extends LlmError {
+  constructor(profile: unknown) {
+    super(
+      `codex-cli: the CLI reported an unsupported active permission profile (${describe(profile)}); refusing to continue`,
+      'INVALID_CONFIG',
+    )
+    this.name = 'UnsupportedProfileError'
+  }
+}
+
+/**
+ * Translate DSH's mode into the complete Codex policy object sent every turn.
+ *
+ * The object deliberately does not inherit any of Codex's own workspace-write
+ * config: DSH owns the session directory, extra roots and network choice.
+ * Workspace-write keeps the two platform temporary areas visible because that
+ * is the DSH surface this release mirrors.
+ */
+function sandboxPolicyFor(mode: FileMode): Record<string, unknown> {
+  switch (mode) {
+    case 'read-only':
+      return { type: 'readOnly', networkAccess: false }
+    case 'workspace-write':
+      return {
+        type: 'workspaceWrite',
+        writableRoots: [],
+        networkAccess: false,
+        excludeSlashTmp: false,
+        excludeTmpdirEnvVar: false,
+      }
+    case 'danger-full-access':
+      return { type: 'dangerFullAccess' }
+  }
+}
+
+/**
+ * Reject a profile name this release does not know how to reason about.
+ *
+ * `activePermissionProfile` is absent/null after an explicit sandbox request in
+ * the measured CLI, and built-in ids are harmless on their own because every
+ * turn carries an explicit sandboxPolicy. A user-defined or unknown id could
+ * silently mean a permission shape this adapter did not map, so it fails the
+ * current request instead of falling back to the deployment directory.
+ */
+function assertSupportedActiveProfile(profile: unknown): void {
+  if (profile === undefined || profile === null) return
+  const id = typeof profile === 'object' && profile !== null
+    ? (profile as { id?: unknown }).id
+    : undefined
+  if (typeof id === 'string' && BUILTIN_PERMISSION_PROFILE_IDS.has(id)) return
+  throw new UnsupportedProfileError(profile)
 }
 
 /** Concatenate the text blocks of one message. */
@@ -209,6 +293,66 @@ function flatten(options: GenerateOptions): string {
     lines.push(`${message.role === 'assistant' ? 'Assistant' : 'User'}: ${text}`)
   }
   return lines.join('\n\n')
+}
+
+/**
+ * Reject message shapes this route would otherwise silently hide.
+ *
+ * Leading system messages are folded into base instructions by `foldSystem`; a system
+ * message after conversation content has no representation in that prompt and must not
+ * disappear through translation. A user message with no text blocks likewise must not
+ * vanish from a transcript slice.
+ */
+function validateHistory(options: GenerateOptions): void {
+  let seenConversation = false
+  for (const message of options.messages) {
+    if (message.role === 'system') {
+      if (seenConversation) {
+        throw new LlmError(
+          'codex-cli: system messages after the leading system block are not supported on this route',
+          'INVALID_REQUEST',
+        )
+      }
+      continue
+    }
+    seenConversation = true
+    if (message.role === 'user'
+      && !message.content.some(block => block.type === 'text' && typeof block.text === 'string' && block.text.length > 0)) {
+      throw new LlmError(
+        'codex-cli: a user message with no text is not supported on this route; this route sends text only and refuses to drop it',
+        'INVALID_REQUEST',
+      )
+    }
+  }
+}
+
+/**
+ * Freeze the request history before any await/RPC and compute its frontier digest.
+ *
+ * The same snapshot drives what is sent and what is committed, so caller mutation after
+ * `finish` cannot change the digest, and non-encodable values fail before a child/turn is
+ * touched rather than after a successful answer.
+ */
+function snapshotRequest(options: GenerateOptions): {
+  request: GenerateOptions
+  frontier: { messageCount: number; digest: string }
+} {
+  let messages: RequestMessage[]
+  try {
+    messages = structuredClone(options.messages)
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error)
+    throw new LlmError(`codex-cli: request history cannot be snapshotted (${detail}); refusing to continue`, 'INVALID_REQUEST')
+  }
+  const request: GenerateOptions = { ...options, messages }
+  let digest: string
+  try {
+    digest = historyDigest({ system: request.system, messages: request.messages })
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error)
+    throw new LlmError(`codex-cli: request history cannot be encoded for the binding frontier (${detail}); refusing to continue`, 'INVALID_REQUEST')
+  }
+  return { request, frontier: { messageCount: messages.length, digest } }
 }
 
 /**
@@ -360,7 +504,6 @@ export class CodexChatAdapter extends LlmAdapter {
 
   override async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
     this.assertModelEnabled(options.model)
-    const server = await this.runtime.ensureServer()
     const sessionId = options.sessionId
     if (sessionId !== undefined) {
       if (this.running.has(sessionId)) {
@@ -372,15 +515,31 @@ export class CodexChatAdapter extends LlmAdapter {
       this.running.add(sessionId)
     }
     try {
-      yield* this.runTurn(server, options)
+      options.signal?.throwIfAborted()
+      const snapshot = snapshotRequest(options)
+      const request = snapshot.request
+      // Validate the cheap request facts and the DSH surface before starting a
+      // cold child. A missing/invalid surface or empty request must not spawn
+      // an app-server or issue any RPC first.
+      validateHistory(request)
+      if (flatten(request).length === 0) throw emptyTurn(request)
+      const surface = this.resolveSurface(request)
+      const server = await this.runtime.ensureServer()
+      yield* this.runTurn(server, request, surface, snapshot.frontier)
     } finally {
       if (sessionId !== undefined) this.running.delete(sessionId)
     }
   }
 
   /** The body of one turn, guarded by the per-session lock in `stream`. */
-  private async * runTurn(server: CodexAppServer, options: GenerateOptions): AsyncIterable<StreamChunk> {
+  private async * runTurn(
+    server: CodexAppServer,
+    options: GenerateOptions,
+    surface: TurnSurface,
+    frontier: { messageCount: number; digest: string },
+  ): AsyncIterable<StreamChunk> {
     const signal = options.signal
+    const isAborted = (): boolean => signal?.aborted === true
     signal?.throwIfAborted()
 
     // A request with nothing to say must not leave a thread behind, and must not resume
@@ -391,11 +550,19 @@ export class CodexChatAdapter extends LlmAdapter {
     // transcript the turn has to carry. Deciding the payload first and patching it
     // afterwards is how a session ends up appending an increment to a thread that has
     // no history.
-    const state = await this.bindThread(server, options, signal)
+    const state = await this.bindThread(server, options, signal, surface)
     const pending = this.turnText(options, state)
-    const staleThreadId = pending.rebuild ? state?.threadId : undefined
+    const supersededThreadIds = pending.rebuild && state !== undefined
+      ? [
+          ...(state.supersededThreadIds ?? []),
+          ...(state.eligibleForDeletion === true && state.committed !== undefined
+            ? [{ threadId: state.threadId, lastTurnId: state.committed.lastTurnId }]
+            : []),
+        ]
+      : []
+    const priorCommitted = state?.committed
     const threadId = pending.rebuild || state?.threadId === undefined
-      ? await this.openThread(server, options, signal)
+      ? await this.openThread(server, options, signal, surface, supersededThreadIds, priorCommitted)
       : state.threadId
     let text = ''
     let usage: TokenUsage | undefined
@@ -520,6 +687,8 @@ export class CodexChatAdapter extends LlmAdapter {
     }
     /** Set when an interrupt has already been sent, so it is never sent twice. */
     let interrupted = false
+    /** When an abort started waiting for the CLI's terminal frame, if it did. */
+    let abortDeadlineAt: number | undefined
     const interrupt = (): void => {
       if (interrupted || activeTurnId === undefined || done) return
       interrupted = true
@@ -527,7 +696,9 @@ export class CodexChatAdapter extends LlmAdapter {
         .catch(() => { /* the turn may already be gone */ })
     }
     const onAbort = (): void => {
+      if (done) return
       interrupt()
+      abortDeadlineAt ??= Date.now() + Math.min(this.idleTimeoutMs, ABORT_GRACE_MS)
       wake?.()
     }
 
@@ -554,63 +725,81 @@ export class CodexChatAdapter extends LlmAdapter {
         }
         dispatch(method, params)
       })
-      turnId = await this.startTurn(server, threadId, pending.text, options, signal)
+      turnId = await this.startTurn(server, threadId, pending.text, options, signal, surface)
       activeTurnId = turnId
       signal?.addEventListener('abort', onAbort, { once: true })
       // Replay in arrival order, now that the id is known: anything buffered was filtered by
       // thread (and, where the frame carried one, by turn) on the way in.
       for (const [method, params] of early.splice(0)) dispatch(method, params)
-    // Only a turn that really started consumes the message: a rejected request used
-    // to advance the count, leaving the replayed attempt with nothing to say.
+      // The abort may have happened while `turn/start` was in flight, before this
+      // listener existed. An already-aborted signal does not fire listeners
+      // retroactively, so check the flag after installing it.
+      if (isAborted() && !done) onAbort()
 
-      // Only a turn that really started consumes the message: a rejected request used
-      // to advance the count, leaving the replayed attempt with nothing to say.
+      // Acceptance is not a committed turn. Mark the binding dirty in memory and
+      // update durable counters only after the answer is fully delivered.
       if (options.sessionId !== undefined) {
-        // Read through the map, never the captured object: a rebuild replaces the
-        // entry, and writing to the old one would leave the live thread unaware that
-        // its first turn had started and that it had seen this message.
         const current = this.threads.get(options.sessionId)
         if (current !== undefined) {
-          if (pending.consumed !== undefined) current.sentUserMessages = pending.consumed
-          current.awaitingFirstTurn = false
-          current.lastTurnId = turnId
-          current.lastUsed = Date.now()
-          this.runtime.onBindingChanged?.()
+          current.dirty = true
+          current.eligibleForDeletion = false
         }
-      }
-      if (staleThreadId !== undefined && staleThreadId !== threadId && server.running) {
-        // Deleted only now: the replacement has both started and accepted a turn, so
-        // nothing before this point can leave the session without a thread. Bookkeeping
-        // goes first (inside `openThread`), the rollout last, and the delete is best
-        // effort — a failure only leaves a file under `~/.codex/sessions`.
-        void server.request('thread/delete', { threadId: staleThreadId })
-          .catch(() => { /* already gone, or deletion is unsupported */ })
       }
 
       // Inside the try on purpose: a consumer can walk away at the very first chunk, and
       // the cleanup below is what stops a turn nobody will read.
       yield { type: 'block-start', index: 0, blockType: 'text' }
       while (true) {
+        if (isAborted()) onAbort()
         while (queue.length > 0) {
+          // Cancellation stops delivery immediately; buffered deltas are not
+          // worth handing to a reader who has left. The outcome still waits
+          // only for the bounded abort grace, not for the full idle budget.
+          if (isAborted()) {
+            onAbort()
+            break
+          }
           const delta = queue.shift()
           if (delta === undefined) break
           text += delta
           yield { type: 'text-delta', index: 0, text: delta }
         }
-        if (terminal !== undefined) break
+        if (terminal !== undefined) {
+          if (isAborted()) {
+            throw new LlmError('codex-cli: request aborted before the turn finished', 'ABORTED')
+          }
+          break
+        }
         // A non-retrying `error` frame is the end of the turn: waiting for a
         // `turn/completed` that never comes hung the request forever, because the
         // idle timeout below deliberately ignores a recorded failure.
-        if (failure !== undefined) break
-        if (signal?.aborted === true && done) break
+        if (failure !== undefined) {
+          if (isAborted()) {
+            throw new LlmError('codex-cli: request aborted before the turn finished', 'ABORTED')
+          }
+          break
+        }
+        // Re-check here as well as in onAbort: this also covers an abort that
+        // raced the listener installation. Calling onAbort is idempotent.
+        if (isAborted()) onAbort()
+        if (abortDeadlineAt !== undefined && Date.now() >= abortDeadlineAt) {
+          throw new LlmError('codex-cli: request aborted before the turn finished', 'ABORTED')
+        }
         // Bounded wait: a child that goes quiet must not hang the step forever.
         await new Promise<void>((resolve) => {
           // Never wait past the idle deadline: a short timeout must be noticed
           // promptly, and the five-second cap only bounds how often we re-check.
-          const timer = setTimeout(() => { wake = undefined; resolve() }, Math.min(5_000, this.idleTimeoutMs))
+          const untilAbort = abortDeadlineAt === undefined
+            ? Number.POSITIVE_INFINITY
+            : Math.max(0, abortDeadlineAt - Date.now())
+          const wait = Math.min(5_000, this.idleTimeoutMs, untilAbort)
+          const timer = setTimeout(() => { wake = undefined; resolve() }, wait)
           wake = () => { clearTimeout(timer); wake = undefined; resolve() }
         })
-        if (terminal === undefined && failure === undefined
+        if (abortDeadlineAt !== undefined && Date.now() >= abortDeadlineAt) {
+          throw new LlmError('codex-cli: request aborted before the turn finished', 'ABORTED')
+        }
+        if (terminal === undefined && failure === undefined && abortDeadlineAt === undefined
           && Date.now() - lastActivity > this.idleTimeoutMs) {
           // The same notice as the failure path: to the reader, "the child went quiet"
           // and "the child reported an error" are the same event.
@@ -625,6 +814,9 @@ export class CodexChatAdapter extends LlmAdapter {
       // A recorded non-retrying error with no terminal frame still ends the
       // step: the child went quiet instead of finishing the turn.
       if (failure !== undefined && terminal === undefined) {
+        if (isAborted()) {
+          throw new LlmError('codex-cli: request aborted before the turn finished', 'ABORTED')
+        }
         const notice = this.runtime.serverStopNotice?.()
         throw new LlmError(
           `codex-cli: ${describe(failure)}${notice === undefined ? '' : ` (${notice})`}`,
@@ -668,13 +860,55 @@ export class CodexChatAdapter extends LlmAdapter {
     }
     if (usage !== undefined) yield { type: 'usage', usage }
 
-    const reason: FinishReason = signal?.aborted === true && terminal?.kind !== 'stop'
+    const reason: FinishReason = isAborted()
       ? { kind: 'aborted', failure: { message: 'codex-cli: request aborted', code: 'ABORTED' } }
       : terminal ?? { kind: 'stop' }
     yield {
       type: 'finish',
       reason,
       replayState: { response: { threadId, turnId } },
+    }
+
+    // Commit only after the complete answer has reached the consumer. A consumer
+    // that stops before pulling the generator to completion leaves the binding
+    // dirty, so the next attempt rebuilds instead of appending to an uncertain
+    // thread. Deleting superseded threads is deferred to this same point: the
+    // replacement must have succeeded before the old conversation is discarded.
+    if (terminal?.kind === 'stop' && !isAborted() && options.sessionId !== undefined) {
+      const current = this.threads.get(options.sessionId)
+      if (current !== undefined) {
+        const lastUsed = Date.now()
+        // Build the complete immutable snapshot before touching state: a failure here
+        // leaves the candidate dirty and never partially promotes it.
+        const committed: PersistedBinding = {
+          threadId: current.threadId,
+          frontierMessageCount: frontier.messageCount,
+          frontierDigest: frontier.digest,
+          lastAnswerDigest: assistantDigest(text),
+          lastTurnId: turnId,
+          lastUsed,
+        }
+        const supersededById = new Map<string, SupersededThread>()
+        for (const entry of current.supersededThreadIds ?? []) supersededById.set(entry.threadId, entry)
+        // Commit state in one assignment sequence only after the snapshot and answer
+        // digest have both been computed.
+        current.lastUsed = lastUsed
+        current.dirty = false
+        current.eligibleForDeletion = true
+        current.committed = committed
+        current.supersededThreadIds = []
+        this.runtime.onBindingChanged?.(options.sessionId, committed)
+        for (const old of supersededById.values()) {
+          if (old.threadId === threadId) continue
+          if (!server.running) continue
+          // Re-verify immediately before deleting: the replacement succeeding does not
+          // mean another client has not advanced the old thread since its snapshot.
+          const verified = await this.verifyLatestTurn(server, old.threadId, old.lastTurnId, undefined)
+          if (!verified || !server.running) continue
+          void server.request('thread/delete', { threadId: old.threadId })
+            .catch(() => { /* already gone, or deletion is unsupported */ })
+        }
+      }
     }
   }
 
@@ -686,28 +920,90 @@ export class CodexChatAdapter extends LlmAdapter {
     return this.threads.get(sessionId)
   }
 
+  /**
+   * Resolve the one surface this request is allowed to use.
+   *
+   * A request without a session has no DSH file policy to read: it is the
+   * deliberately narrow chat case and stays read-only in the deployment cwd.
+   * A request that names a session must get a complete answer from DSH right
+   * now. Missing surface, unknown mode, or an invalid cwd fails before any
+   * thread/turn RPC; keeping last turn's value would turn a resolution outage
+   * into retained full access.
+   */
+  private resolveSurface(options: GenerateOptions): TurnSurface {
+    const sessionId = options.sessionId
+    if (sessionId === undefined) {
+      let cwd: unknown
+      try {
+        cwd = this.runtime.cwd()
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error)
+        throw new LlmError(`codex-cli: configured cwd is invalid (${detail}); refusing to continue`, 'INVALID_REQUEST')
+      }
+      if (typeof cwd !== 'string' || cwd.trim().length === 0 || cwd.includes('\0') || !isAbsolute(cwd)) {
+        throw new LlmError('codex-cli: configured cwd is invalid; refusing to continue', 'INVALID_REQUEST')
+      }
+      return { mode: 'read-only', cwd }
+    }
+    let surface: ReturnType<NonNullable<RouteRuntime['sessionSurface']>> | null
+    try {
+      surface = this.runtime.sessionSurface?.(sessionId) ?? null
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      throw new LlmError(
+        `codex-cli: cannot resolve the file policy for session ${sessionId}: ${detail}; refusing to continue`,
+        'INVALID_REQUEST',
+      )
+    }
+    if (surface === null || typeof surface !== 'object') {
+      throw new LlmError(
+        `codex-cli: cannot resolve the file policy for session ${sessionId}; refusing to continue`,
+        'INVALID_REQUEST',
+      )
+    }
+    const mode = surface.mode
+    if (mode !== 'read-only' && mode !== 'workspace-write' && mode !== 'danger-full-access') {
+      throw new LlmError(
+        `codex-cli: session ${sessionId} reported an unknown file policy; refusing to continue`,
+        'INVALID_REQUEST',
+      )
+    }
+    const cwd = surface.cwd
+    if (typeof cwd !== 'string' || cwd.trim().length === 0 || cwd.includes('\0') || !isAbsolute(cwd)) {
+      throw new LlmError(
+        `codex-cli: session ${sessionId} reported an invalid workspace directory; refusing to continue`,
+        'INVALID_REQUEST',
+      )
+    }
+    return { mode, cwd }
+  }
+
   /** Create the thread, folding every leading system message into the base prompt. */
   private async openThread(
     server: CodexAppServer,
     options: GenerateOptions,
     signal: AbortSignal | undefined,
+    surface: TurnSurface,
+    supersededThreadIds: SupersededThread[] = [],
+    committed?: PersistedBinding,
   ): Promise<string> {
     const base = foldSystem(options)
-    const surface = this.runtime.sessionSurface?.(options.sessionId)
-    const started = server.request<{ thread?: { id?: unknown } }>('thread/start', {
+    const started = server.request<{ thread?: { id?: unknown }; activePermissionProfile?: unknown }>('thread/start', {
       model: options.model,
-      cwd: surface?.cwd ?? this.runtime.cwd(),
+      cwd: surface.cwd,
       ephemeral: options.sessionId === undefined,
+      runtimeWorkspaceRoots: [surface.cwd],
       // No client tool is declared: this route deliberately cannot call tools.
       // The file mode is the reader's choice, made in the harness and already enforced on
       // its own tools; this route reads it rather than deciding for itself.
-      sandbox: surface?.mode ?? 'read-only',
+      sandbox: surface.mode,
       approvalPolicy: 'never',
       serviceTier: this.profile.serviceTier,
       ...base.length === 0 ? {} : { baseInstructions: base },
     }, signal)
     const result = await this.withDeadline(started, 'thread/start', this.rpcDeadlineMs(60_000))
     this.ensureAlive(server)
+    assertSupportedActiveProfile(result.activePermissionProfile)
     const threadId = result.thread?.id
     if (typeof threadId !== 'string' || threadId.length === 0) {
       throw new LlmError('codex-cli: thread/start returned no thread id', 'MALFORMED_RESPONSE')
@@ -716,15 +1012,14 @@ export class CodexChatAdapter extends LlmAdapter {
     if (sessionId !== undefined) {
       this.threads.set(sessionId, {
         threadId,
-        // A thread that was just started has no history, so nothing has been sent
-        // into it. Carrying a count over from a recycled entry would make every
-        // earlier message look already-sent.
-        sentUserMessages: 0,
-        awaitingFirstTurn: true,
-        lastTurnId: undefined,
         lastUsed: Date.now(),
-        cwd: surface?.cwd ?? this.runtime.cwd(),
-        mode: surface?.mode ?? 'read-only',
+        // A fresh thread has no previous frontier; a replacement carrying the old
+        // committed snapshot starts dirty so a rejected first turn cannot look like an
+        // append to a thread that never received that history.
+        dirty: committed !== undefined,
+        supersededThreadIds,
+        eligibleForDeletion: false,
+        ...committed === undefined ? {} : { committed },
       })
     }
     // Filing is awaited so that a caller which inspects the CLI's store right after this
@@ -802,173 +1097,127 @@ export class CodexChatAdapter extends LlmAdapter {
   }
 
   /**
-   * What this turn should send, and how much of the history it consumes.
+   * What this turn should send.
    *
-   * Three cases, because a thread that mirrors the session has to answer all of them:
-   *  - a thread that has not accepted a turn yet (new, or just rebuilt) gets the whole
-   *    transcript — it has no history of its own to append to;
-   *  - a thread that is behind the session by exactly the new messages gets those
-   *    messages appended;
-   *  - a thread whose history no longer matches the session (a retry, a regenerate, an
-   *    edited message, a compaction) is thrown away by the caller and rebuilt from the
-   *    transcript, because replaying into it would add a turn the session log does not
-   *    have and keep answering inside turns that no longer exist.
-   * A request with nothing to send is refused with `INVALID_REQUEST` rather than being
-   * papered over: this used to send a lone ".", which asked the model a question
-   * nobody had written. `consumed` is applied by the caller, and only after
-   * `turn/start` has actually accepted the turn.
+   * The persisted contract uses the fallback frontier model: the committed frontier is
+   * the pre-assistant request history, and `lastAnswerDigest` covers the exact single-text
+   * assistant message produced afterwards. A new/never-committed thread or a dirty thread
+   * gets the whole transcript. An old thread appends only when its canonical prefix,
+   * expected assistant, and following user messages match; any mismatch (edit, compaction,
+   * retry, external change, missing new user) rebuilds from the transcript.
    */
   private turnText(
     options: GenerateOptions,
     state: ThreadState | undefined,
-  ): { rebuild: boolean; text: string; consumed: number | undefined } {
-    if (state === undefined) {
-      // A thread that does not exist yet has no history, so the transcript goes in
-      // one turn. There is nothing to commit: `sentUserMessages` starts at zero and
-      // the next turn slices from scratch.
-      const text = flatten(options)
-      if (text.length === 0) throw emptyTurn(options)
-      // The transcript carries the whole history, so every user message is now in
-      // the thread. Recording anything less makes the next call look like fresh text
-      // and append a second copy of the last question.
-      return {
-        rebuild: false,
-        text,
-        consumed: options.messages.filter(message => message.role === 'user').length,
-      }
+  ): { rebuild: boolean; text: string } {
+    const full = flatten(options)
+    if (full.length === 0) throw emptyTurn(options)
+    if (state === undefined) return { rebuild: false, text: full }
+    if (state.dirty === true) return { rebuild: true, text: full }
+    const committed = state.committed
+    if (committed === undefined) return { rebuild: false, text: full }
+    if (committed.threadId !== state.threadId) return { rebuild: true, text: full }
+    const count = committed.frontierMessageCount
+    if (!Number.isInteger(count) || count < 0 || count > options.messages.length) {
+      return { rebuild: true, text: full }
     }
-    const users = options.messages.filter(message => message.role === 'user')
-    if (state.awaitingFirstTurn) {
-      // Nothing has been accepted on this thread yet, so nothing can be "already
-      // sent": the transcript is the only payload that carries the conversation.
-      const text = flatten(options)
-      if (text.length === 0) throw emptyTurn(options)
-      return { rebuild: false, text, consumed: users.length }
+    const prefixDigest = historyDigest({
+      system: options.system,
+      messages: options.messages.slice(0, count),
+    })
+    if (prefixDigest !== committed.frontierDigest) return { rebuild: true, text: full }
+    const expectedAssistant = options.messages[count]
+    if (expectedAssistant === undefined || expectedAssistant.role !== 'assistant'
+      || messageDigest({ role: expectedAssistant.role, content: expectedAssistant.content }) !== committed.lastAnswerDigest) {
+      return { rebuild: true, text: full }
     }
-    const fresh = users
-      .slice(state.sentUserMessages)
-      .map(textOf)
-      .filter(text => text.length > 0)
-    if (fresh.length > 0) {
-      // Assign rather than raise: after a compaction the history can be shorter
-      // than the count, and keeping the larger number would make every later turn
-      // look like a repeat.
-      return { rebuild: false, text: fresh.join('\n\n'), consumed: users.length }
+    const fresh = options.messages.slice(count + 1)
+    if (fresh.length === 0 || fresh.some(message => message.role !== 'user')) {
+      return { rebuild: true, text: full }
     }
-    // Nothing new: the reader asked again (retry, regenerate), or the history moved
-    // underneath the thread (edit, compaction). Replaying the same text into the old
-    // thread would append a duplicate user turn the session log knows nothing about,
-    // and an edited history would keep answering inside turns that no longer exist.
-    // A rebuilt thread is the only version whose content matches what the reader sees.
-    const text = flatten(options)
-    if (text.length === 0) throw emptyTurn(options)
-    return { rebuild: true, text, consumed: users.length }
+    const texts = fresh.map(textOf).filter(text => text.length > 0)
+    if (texts.length === 0) return { rebuild: true, text: full }
+    return { rebuild: false, text: texts.join('\n\n') }
   }
 
   /**
-   * The bindings as plain data, for a caller that wants them to outlive this process.
+   * Committed bindings as plain data, for a caller that wants them to outlive this process.
    *
-   * Only the thread id and the two counters are exported: they are what a later process
-   * needs to resume the same conversation, and nothing about the conversation itself.
-   * @returns one record per bound session.
+   * The returned type is the same v2 shape the persistence module reads and writes; no
+   * conversation plaintext is included, only ids and SHA-256-derived fingerprints.
+   * @returns one committed record per bound session.
    */
-  exportBindings(): Record<string, { threadId: string; sentUserMessages: number; awaitingFirstTurn: boolean; lastUsed: number; cwd: string; mode: string }> {
-    const out: Record<string, { threadId: string; sentUserMessages: number; awaitingFirstTurn: boolean; lastUsed: number; cwd: string; mode: string }> = {}
+  exportBindings(): PersistedBindings {
+    const out: PersistedBindings = {}
     for (const [sessionId, state] of this.threads) {
-      out[sessionId] = {
-        threadId: state.threadId,
-        sentUserMessages: state.sentUserMessages,
-        awaitingFirstTurn: state.awaitingFirstTurn,
-        lastUsed: state.lastUsed,
-        cwd: state.cwd,
-        mode: state.mode,
-      }
+      if (state.committed !== undefined) out[sessionId] = { ...state.committed }
     }
     return out
   }
 
   /**
-   * Adopt bindings a previous process wrote down.
+   * Adopt v2 bindings a previous process wrote down.
    *
-   * A restored binding is not trusted about how much history its thread holds — that
-   * count was written by another process and the thread may have moved since. The first
-   * turn on it therefore verifies the count against the CLI before sending anything.
-   * @param record - bindings keyed by session id, as `exportBindings` produced them.
+   * v1 and malformed records are intentionally ignored: the next use starts a fresh
+   * thread with the full transcript and leaves the old CLI thread alone. A restored v2
+   * record is distrusted until its lastTurnId is checked against the CLI.
+   * @param record - bindings keyed by session id.
    */
-  importBindings(record: Record<string, { threadId?: unknown; sentUserMessages?: unknown; awaitingFirstTurn?: unknown; lastUsed?: unknown; cwd?: unknown; mode?: unknown }>): void {
+  importBindings(record: Record<string, unknown>): void {
     for (const [sessionId, raw] of Object.entries(record)) {
-      if (typeof raw?.threadId !== 'string' || raw.threadId.length === 0) continue
+      if (!isPersistedBinding(raw)) continue
       if (this.threads.has(sessionId)) continue
-      this.threads.set(sessionId, {
+      const committed: PersistedBinding = {
         threadId: raw.threadId,
-        sentUserMessages: typeof raw.sentUserMessages === 'number' ? raw.sentUserMessages : 0,
-        awaitingFirstTurn: raw.awaitingFirstTurn === true,
-        lastTurnId: undefined,
-        lastUsed: typeof raw.lastUsed === 'number' ? raw.lastUsed : 0,
-        // Unknown until the session is bound again; an empty string never equals a real
-        // directory, so a restored binding is replaced rather than trusted to sit in a
-        // directory it may no longer belong to.
-        cwd: typeof raw.cwd === 'string' ? raw.cwd : '',
-        // A restored binding does not know its policy either; both are re-derived when the
-        // session binds again, and a mismatch replaces the thread.
-        mode: 'read-only',
+        frontierMessageCount: raw.frontierMessageCount,
+        frontierDigest: raw.frontierDigest,
+        lastAnswerDigest: raw.lastAnswerDigest,
+        lastTurnId: raw.lastTurnId,
+        lastUsed: raw.lastUsed,
+      }
+      this.threads.set(sessionId, {
+        threadId: committed.threadId,
+        lastUsed: committed.lastUsed,
         restored: true,
+        dirty: false,
+        eligibleForDeletion: false,
+        committed,
       })
     }
   }
 
   /**
-   * How many user messages a thread actually holds.
+   * Verify the CLI's latest turn is exactly the committed completed turn.
    *
-   * Asked only when a restored binding has to be trusted about its counters. `undefined`
-   * means the question could not be answered — the caller then leaves the count alone
-   * rather than guessing.
-   * @param server - the child holding the thread.
-   * @param threadId - the thread to count.
-   * @param signal - the turn's cancellation.
+   * The list is descending by default and we ask for one entry explicitly. A mismatch,
+   * an error, or an unreadable answer is "unverifiable" and rebuilds rather than
+   * appending to a thread another client may have advanced.
    */
-  private async countUserMessages(
+  private async verifyLatestTurn(
     server: CodexAppServer,
     threadId: string,
+    expectedTurnId: string | undefined,
     signal: AbortSignal | undefined,
-  ): Promise<number | undefined> {
+  ): Promise<boolean> {
+    if (typeof expectedTurnId !== 'string' || expectedTurnId.length === 0) return false
     try {
-      let cursor: string | undefined
-      let count = 0
-      // Paged, and every page asked for in full: the listing defaults to a summary view
-      // that omits items, and reading only the first page undercounts. Both mistakes point
-      // the same way — a count lower than the thread's real history makes the next turn
-      // resend messages the thread already holds, which the reader sees as duplicated
-      // history.
-      for (let page = 0; page < 50; page += 1) {
-        const listed = await this.withDeadline(
-          server.request<{
-            data?: readonly { items?: readonly { type?: unknown }[] }[]
-            nextCursor?: unknown
-          }>(
-            'thread/turns/list',
-            { threadId, itemsView: 'full', limit: 100, ...cursor === undefined ? {} : { cursor } },
-            signal,
-          ),
+      const listed = await this.withDeadline(
+        server.request<{ data?: readonly { id?: unknown; status?: unknown }[] }>(
           'thread/turns/list',
-          this.rpcDeadlineMs(30_000),
-        )
-        const turns = listed?.data
-        if (!Array.isArray(turns)) return undefined
-        for (const turn of turns) {
-          for (const item of turn?.items ?? []) {
-            if (item?.type === 'userMessage') count += 1
-          }
-        }
-        const next = listed?.nextCursor
-        if (typeof next !== 'string' || next.length === 0) return count
-        cursor = next
-      }
-      // Ran out of pages without an end marker: the count is incomplete, so it must not be
-      // used to overwrite a recorded one.
-      return undefined
-    } catch {
-      return undefined
+          { threadId, limit: 1, sortDirection: 'desc' },
+          signal,
+        ),
+        'thread/turns/list',
+        this.rpcDeadlineMs(30_000),
+      )
+      this.ensureAlive(server)
+      const latest = Array.isArray(listed?.data) ? listed.data[0] : undefined
+      return latest?.id === expectedTurnId && latest?.status === 'completed'
+    } catch (error) {
+      if (signal?.aborted === true) throw error
+      const detail = error instanceof Error ? error.message : String(error)
+      this.logger?.debug?.(`codex-cli: could not verify latest turn of thread ${threadId}: ${detail}`)
+      return false
     }
   }
 
@@ -992,93 +1241,78 @@ export class CodexChatAdapter extends LlmAdapter {
     server: CodexAppServer,
     options: GenerateOptions,
     signal: AbortSignal | undefined,
+    surface: TurnSurface,
   ): Promise<ThreadState | undefined> {
     await this.runtime.bindingsReady?.()
     const sessionId = options.sessionId
     const entry = this.stateOf(options)
     if (sessionId === undefined) return undefined
     if (entry === undefined) {
-      await this.openThread(server, options, signal)
+      await this.openThread(server, options, signal, surface)
       return this.threads.get(sessionId)
     }
-    // `thread/start` fixes both the writable root and the policy for the thread's whole
-    // life; a later turn cannot move them. A session that changed directory (a worktree, a
-    // checkout) or tightened its policy therefore has to reattach — and a tightened policy
-    // that cannot take effect is the dangerous direction, because the reader believes the
-    // model already lost the permission it still holds. Reattaching carries the new values
-    // and keeps the thread, so the conversation does not multiply in the Codex app.
-    const surface = this.runtime.sessionSurface?.(sessionId)
-    const moved = surface !== undefined && (entry.cwd !== surface.cwd || entry.mode !== surface.mode)
     // A binding that has been idle past the recycle window may name a thread this child
     // no longer has loaded — or one the reader deleted in the Codex app. Resuming is the
     // cheap way to find out, and it is what keeps one session on one conversation. Inside
     // the window the thread is still live, so there is nothing to verify.
     const idleMs = Date.now() - entry.lastUsed
     const stale = idleMs >= this.runtime.idleRecycleMs()
-    if (!stale && !moved && entry.restored !== true) return entry
+    if (!stale && entry.restored !== true) return entry
+    let resumedId: string | undefined
     try {
       const resumed = await this.withDeadline(
-        server.request<{ thread?: { id?: unknown } }>('thread/resume', {
+        server.request<{ thread?: { id?: unknown }; activePermissionProfile?: unknown }>('thread/resume', {
           threadId: entry.threadId,
           // The history stays in the CLI; nothing here reads it back, and pulling it
           // over would be the same tokens again for no gain.
           excludeTurns: true,
-          // Reattaching is the one moment a thread-level setting can be refreshed. Both of
-          // these are fixed when a thread starts and cannot be moved by a later turn, so
-          // without them a tightened policy would only take effect on a brand-new thread —
-          // the dangerous direction, since the reader believes the model already lost the
-          // permission it still holds.
-          ...surface === undefined ? {} : { cwd: surface.cwd, sandbox: surface.mode },
         }, signal),
         'thread/resume',
         this.rpcDeadlineMs(30_000),
       )
       this.ensureAlive(server)
+      assertSupportedActiveProfile(resumed?.activePermissionProfile)
       const id = resumed?.thread?.id
       if (typeof id === 'string' && id.length > 0) {
         // Resuming names a thread; a different id back means the answer is not about the
-        // thread the counters describe. Adopting it would leave `sentUserMessages` pointing
-        // at a history it never saw — silent, and it shows up as duplicated history.
+        // thread the frontier describes. Adopting it would append an increment to a
+        // history this binding never saw.
         if (id !== entry.threadId) {
           throw new Error(`thread/resume returned ${id} for ${entry.threadId}`)
         }
-        entry.threadId = id
-        entry.lastUsed = Date.now()
-        // The thread now carries these, so the next turn sees no change to reapply.
-        if (surface !== undefined) {
-          entry.cwd = surface.cwd
-          entry.mode = surface.mode
-        }
-        // A binding restored from disk carries counters another process wrote. The thread
-        // is the authority on how much history it holds, so the count is corrected here —
-        // once, on the first turn after a restart — rather than trusted or thrown away.
-        if (entry.restored === true) {
-          entry.restored = false
-          const actual = await this.countUserMessages(server, id, signal)
-          if (actual === undefined) {
-            // Could not be counted: the recorded value stands rather than being guessed at.
-            this.logger?.debug?.(`codex-cli: could not count the history of thread ${id}; keeping the recorded count`)
-          }
-          if (actual !== undefined && actual !== entry.sentUserMessages) {
-            this.logger?.warn(
-              `codex-cli: thread ${id} holds ${actual} user message(s), not the ${entry.sentUserMessages} recorded; using the thread's count`,
-            )
-            entry.sentUserMessages = actual
-            // A thread that has turns cannot be "awaiting its first" any more.
-            if (actual > 0) entry.awaitingFirstTurn = false
-          }
-        }
-        return entry
+        resumedId = id
       }
     } catch (error) {
       // An abort is the reader stopping, not a stale thread: it must not be turned
       // into a silent fresh thread with an empty history.
       if (signal?.aborted === true) throw error
+      if (error instanceof UnsupportedProfileError) throw error
       const detail = error instanceof Error ? error.message : String(error)
       this.logger?.warn(`codex-cli: could not resume thread ${entry.threadId} (${detail}); starting a fresh one`)
     }
-    await this.openThread(server, options, signal)
-    return this.threads.get(sessionId)
+    if (resumedId === undefined) {
+      await this.openThread(server, options, signal, surface)
+      return this.threads.get(sessionId)
+    }
+    // Outside the resume catch: a restored/binding frontier names a last completed
+    // turn. Before appending after restore or idle resume, ask the CLI for its latest
+    // turn. A mismatch/unreadable answer starts a fresh thread (without superseding the
+    // old one), and a failure to open that fresh thread propagates once rather than
+    // being caught as another resume failure.
+    if (entry.restored === true || stale) {
+      const matches = await this.verifyLatestTurn(server, resumedId, entry.committed?.lastTurnId, signal)
+      if (!matches) {
+        this.logger?.warn(
+          `codex-cli: thread ${resumedId} does not match its committed last completed turn; starting a fresh one`,
+        )
+        await this.openThread(server, options, signal, surface)
+        return this.threads.get(sessionId)
+      }
+    }
+    entry.threadId = resumedId
+    entry.lastUsed = Date.now()
+    entry.restored = false
+    return entry
   }
 
   /** Start one turn and return its id. */
@@ -1088,7 +1322,21 @@ export class CodexChatAdapter extends LlmAdapter {
     text: string,
     options: GenerateOptions,
     signal: AbortSignal | undefined,
+    surface: TurnSurface,
   ): Promise<string> {
+    // Mark the candidate dirty before the request can be rejected. A failed first
+    // request must never leave an uncommitted replacement looking appendable, and the
+    // previous committed snapshot stays intact as the last valid export. This also
+    // covers cancellation after a fresh thread was opened but before turn/start: that
+    // uncommitted thread may carry old base instructions and must rebuild on retry.
+    if (options.sessionId !== undefined) {
+      const current = this.threads.get(options.sessionId)
+      if (current !== undefined) {
+        current.dirty = true
+        current.eligibleForDeletion = false
+      }
+    }
+    signal?.throwIfAborted()
     const started = server.request<{ turn?: { id?: unknown } }>('turn/start', {
       threadId,
       input: [{ type: 'text', text, text_elements: [] }],
@@ -1099,30 +1347,68 @@ export class CodexChatAdapter extends LlmAdapter {
       model: options.model,
       // Per turn, not per thread: the session's directory moves (a worktree, a checkout)
       // and the CLI follows it instead of staying where the thread happened to start.
-      cwd: this.runtime.sessionSurface?.(options.sessionId)?.cwd ?? this.runtime.cwd(),
+      cwd: surface.cwd,
+      // The policy and the runtime root are per-turn inputs too. Codex seeds the
+      // thread's runtime roots from config when the thread starts and does not
+      // let sandboxPolicy.writableRoots clear them; explicitly replacing the
+      // list with [cwd] every time is what keeps DSH the only root authority.
+      runtimeWorkspaceRoots: [surface.cwd],
+      sandboxPolicy: sandboxPolicyFor(surface.mode),
+      approvalPolicy: 'never',
       ...options.reasoningEffort === undefined ? {} : { effort: options.reasoningEffort },
-    }, signal)
-    let result: { turn?: { id?: unknown } }
+      // Do not give the user's abort signal to the transport here. Cancelling the
+      // RPC would remove its pending entry, and a late response could then describe
+      // a turn whose id this adapter never learned — leaving an orphan running and
+      // billing with no id to interrupt. Keep the response correlation; the
+      // deadline still bounds the wait, and once the id is known a cancelled signal
+      // interrupts this turn immediately.
+    }, undefined)
+    let result: { turn?: { id?: unknown } } | null | undefined
     try {
       result = await this.withDeadline(started, 'turn/start', this.rpcDeadlineMs(10_000))
     } catch (error) {
       if ((error as { code?: string }).code === 'TIMEOUT') {
-        // A hung child still reports `running`, so nothing else will replace it: the turn
-        // would keep generating into the void. `turn/interrupt` takes the active turn of
-        // the thread regardless of the id (measured: it answers "no active turn" when
-        // there is none), so the thread is all this needs.
-        // A control call that missed its deadline means the child is not answering; the
-        // turn it may still start would bill for output nothing reads, and the session's
-        // next request must not be folded into it. Stopping the child settles both, and
-        // `ensureServer` starts a fresh one on the next request.
-        if (options.sessionId !== undefined) this.threads.delete(options.sessionId)
+        if (signal?.aborted === true) {
+          // Cancelled before the turn id arrived. Stopping the shared child here
+          // would also kill every other session it serves. The binding stays dirty
+          // with its old committed snapshot, and cleanup attaches to the still-pending
+          // response: if the CLI accepted the turn late, interrupt the id that arrives.
+          void started.then(late => {
+            const lateTurnId = late?.turn?.id
+            if (typeof lateTurnId !== 'string' || lateTurnId.length === 0) return
+            return server.request('turn/interrupt', { threadId, turnId: lateTurnId }, undefined)
+              .catch(() => { /* the turn may already be gone */ })
+          }).catch(() => { /* the request never became a turn */ })
+          throw new LlmError('codex-cli: request aborted before turn/start answered', 'ABORTED')
+        }
+        // An ordinary timeout on a hung child still has to settle a turn that may
+        // have started: the interrupt schema requires the id we do not have.
+        // Stopping the child settles it; ensureServer starts a fresh one next time.
         void server.stop().catch(() => { /* the child may already be gone */ })
       }
       throw error
     }
+    if (!server.running && options.sessionId !== undefined) {
+      const current = this.threads.get(options.sessionId)
+      if (current !== undefined) {
+        current.dirty = true
+        current.eligibleForDeletion = false
+      }
+    }
     this.ensureAlive(server)
-    const turnId = result.turn?.id
+    const turnId = result?.turn?.id
     if (typeof turnId !== 'string' || turnId.length === 0) {
+      // The reply was malformed after the request had been written. The CLI may
+      // have accepted a turn we cannot name; appending to this thread next time
+      // could execute the same user message twice. Mark it dirty so the next
+      // attempt rebuilds from the transcript instead.
+      if (options.sessionId !== undefined) {
+        const current = this.threads.get(options.sessionId)
+        if (current !== undefined) {
+          current.dirty = true
+          current.eligibleForDeletion = false
+        }
+      }
       throw new LlmError('codex-cli: turn/start returned no turn id', 'MALFORMED_RESPONSE')
     }
     return turnId

@@ -1,0 +1,14 @@
+{
+  "codexVersion": "0.177.4",
+  "algorithm": "sha256 over sorted files: relativePath + NUL + hex(sha256(file bytes)) + newline",
+  "directories": {
+    "probe/codex-schema": {
+      "files": 495,
+      "sha256": "1621f0fca35d277f62589f3f5580454e19b7f44fd8de01848c0d594fde5877f6"
+    },
+    "probe/app-server-ts": {
+      "files": 817,
+      "sha256": "33c014437902e02fc8065e2406a48b23796f653219887db99d824499c7f16101"
+    }
+  }
+}

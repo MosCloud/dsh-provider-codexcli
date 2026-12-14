@@ -18,9 +18,11 @@ than what ran. What the model reads travels to the model provider with the conve
 **It does not add quota.** It connects the Codex subscription you already pay for: a second
 way to spend it, not a second allowance.
 
-The three file policies in the conversation reach the CLI as-is, and Codex enforces them
-with its own sandbox. Full access is literal: Codex can read and write any file this process
-can, `~/.codex/auth.json` included.
+The three file policies in the conversation are mapped to explicit Codex sandbox policies
+on every turn, and Codex enforces them with its own sandbox. Workspace-write keeps the
+session directory, `/tmp` and the app-server-inherited `$TMPDIR`, with network off and no
+configured extra roots; read-only closes network too. Full access is literal: Codex can
+read and write any file this process can, `~/.codex/auth.json` included.
 
 ## Install
 
@@ -30,7 +32,7 @@ to the sources — you still have to build after a fresh checkout:
 ```bash
 git clone <this repository> dsh-provider-codexcli
 cd dsh-provider-codexcli
-npm ci
+npm ci --include=peer --no-audit --no-fund
 npm run build
 ```
 
@@ -111,7 +113,7 @@ which is also the page DSH shows in the plugin details.
 ## Development
 
 ```bash
-npm run verify     # 17 steps: typecheck, build, gates, package shape, fixture digests
+npm run verify     # 22 steps: typecheck, build, gates, package shape, fixture digests
 npm run smoke      # starts a real codex child and takes one turn
 ```
 
