@@ -206,8 +206,10 @@ const ALLOWED_SHIPPING = [
   /^scripts\/file-existing-threads\.mjs$/,
   // The maintenance counterpart: removes the threads a development run left behind.
   /^scripts\/purge-probe-threads\.mjs$/,
-  // npm includes these regardless of `files`; measured, not assumed. A NOTICE or
-  // AUTHORS file is deliberately absent: adding one has to be argued for here.
+  // npm includes README and the licence files regardless of `files`; measured, not
+  // assumed. The changelog is NOT in this group — it lives under docs/ and is declared
+  // above, so that every shipped path still has to be argued for. A NOTICE or AUTHORS
+  // file is deliberately absent for the same reason.
   /^(?:README|LICENSE|LICENCE)(?:\.[^/]*)?$/i,
 ]
 {

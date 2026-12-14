@@ -1,6 +1,6 @@
 # OpenAI models in DeepSeek Harness, through the codex CLI
 
-A model route for DeepSeek Harness that serves OpenAI models by talking to the locally
+A model route for DeepSeek Harness that serves OpenAI models over the locally
 signed-in `codex` CLI. It reuses the login and the allowance the CLI already has, so no
 second credential, no OAuth screen, no API key.
 
@@ -25,7 +25,7 @@ with the conversation.
 
 ## Install
 
-`lib/` is committed, but a checkout is not a finished bundle until it is built:
+`lib/` is committed. A fresh checkout still has to be built:
 
 ```bash
 git clone <this repository> dsh-provider-codexcli
@@ -64,7 +64,7 @@ says **not answering**, the CLI is the thing to look at, not the plugin.
 
 `codexBin` and the model ticks. Everything else — the working directory, the catalogue cache,
 the idle re-attach window, the thread pool ceiling — lives in the configuration file, because
-none of them has a value a reader would want to change.
+a reader would not want to change any of them.
 
 One behaviour worth knowing: **ticking nothing means every model is available**, not none.
 That is the same convention the harness uses elsewhere, and it is why the panel reports the
@@ -85,7 +85,9 @@ npm run smoke      # starts a real codex child and takes one turn
 
 `npm run verify` is the contract. It runs the probes under `probe/scripts/` against a fake
 child and, for two of them, against the real CLI. [`probe/README.md`](probe/README.md)
-explains which probes are gates and which are snapshots of an investigation.
+explains which probes are gates and which are snapshots of an investigation. What the gate
+cannot see — real rendering, real DPR, a packed install — is a short manual walk in
+[`docs/P2-7-MANUAL-WALK.md`](docs/P2-7-MANUAL-WALK.md), run before a release.
 
 Two rules this repository keeps:
 
@@ -95,5 +97,6 @@ Two rules this repository keeps:
 - **A behaviour change carries its assertion.** Every fix in `docs/FIX-LOG.md` records the
   assertion that would fail without it, and the probes were shown to fail before the fix.
 
-Internal history — review rounds, acceptance records, the reasoning behind each protocol
-decision — is in [`docs/FIX-LOG.md`](docs/FIX-LOG.md) and [`docs/archive/`](docs/archive/).
+What changed between versions is in [`docs/CHANGELOG.md`](docs/CHANGELOG.md). Internal
+history — review rounds, acceptance records, the reasoning behind each protocol decision —
+is in [`docs/FIX-LOG.md`](docs/FIX-LOG.md) and [`docs/archive/`](docs/archive/).
