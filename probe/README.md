@@ -47,4 +47,10 @@ codex app-server generate-ts --out probe/app-server-ts
 codex app-server generate-json-schema --out probe/codex-schema
 ```
 
-Run against `codex-cli 0.177.4`, the version this bundle was verified on.
+These are tracked, not ignored: the protocol reports cite them by line, and a line number
+only means something for the version it came from. They were generated against
+`codex-cli 0.177.4`, the version this bundle was verified on.
+
+**On a CLI upgrade, regenerate and replace the whole directory in one commit.** Leaving a
+mixed tree is worse than either version alone: half the citations would resolve against
+schema the reports never saw.
