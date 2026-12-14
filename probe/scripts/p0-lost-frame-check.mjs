@@ -117,5 +117,19 @@ async function run(turnStart) {
   check(result.text === 'kept', 'a completion from another turn does not end this one', JSON.stringify(result.text))
 }
 
+// 4. A delta that arrives after the completion must not join the answer.
+{
+  const result = await run((params, listeners, n) => {
+    const turnId = `turn-${n}`
+    for (const listener of listeners) {
+      listener('turn/completed', { threadId: params.threadId, turn: { id: turnId, status: 'completed', items: [] } })
+      // The turn is over; a frame that still names it must not be appended.
+      listener('item/agentMessage/delta', { threadId: params.threadId, turnId, delta: 'late' })
+    }
+    return { turn: { id: turnId } }
+  })
+  check(result.text === '', 'a delta after the completion is not appended', JSON.stringify(result.text))
+}
+
 console.log(failures === 0 ? '\nALL PASS' : `\n${failures} FAILED`)
 process.exitCode = failures === 0 ? 0 : 1

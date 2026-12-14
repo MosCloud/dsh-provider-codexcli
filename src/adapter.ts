@@ -408,6 +408,13 @@ export class CodexChatAdapter extends LlmAdapter {
     /** The turn this subscription is following; empty once it has completed. */
     let currentTurn = ''
     /**
+     * Set when this turn's completion has been seen. `currentTurn` has to be cleared for
+     * the interrupt guard, which also stops it from rejecting frames — so a delta that
+     * arrives after the completion of a turn this adapter has moved on from would be
+     * appended to the answer the reader is holding.
+     */
+    let finished = false
+    /**
      * Frames that arrived before `turn/start` answered. The transport parses a whole
      * chunk synchronously and hands notifications to whoever is listening at that
      * instant, so a turn that answers quickly can deliver its first delta — or its
@@ -424,6 +431,7 @@ export class CodexChatAdapter extends LlmAdapter {
       if (typeof turn === 'string' && currentTurn !== '' && turn !== currentTurn) return
       switch (method) {
         case 'item/agentMessage/delta': {
+          if (finished) return
           const delta = params['delta']
           if (typeof delta === 'string' && delta.length > 0) {
             queue.push(delta)
@@ -447,6 +455,7 @@ export class CodexChatAdapter extends LlmAdapter {
           const completedId = completed?.id
           if (typeof completedId === 'string' && currentTurn !== '' && completedId !== currentTurn) return
           currentTurn = ''
+          finished = true
           const status = completed?.status
           if (status === 'completed') terminal = { kind: 'stop' }
           else if (status === 'interrupted') {
