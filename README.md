@@ -8,9 +8,8 @@ screen, no API key.
 
 **This is a model, not an agent.** It has no harness tools. It does have Codex's own
 command tool, which runs under Codex's sandbox at whatever file policy the conversation is
-set to — so at "view only" it can read but not write, and at "full access" it can do
-anything this process can. If you want a model that drives DSH's tools, use a provider
-route; this one answers, and runs commands when the task needs it.
+set to. If you want a model that drives DSH's tools, use a provider route; this one answers,
+and runs commands when the task needs it.
 
 **Its work happens outside the harness.** Whatever it runs is executed by Codex's own system
 sandbox. It does not pass through harness approvals, and DSH's log records the answer rather
@@ -25,9 +24,8 @@ can, `~/.codex/auth.json` included.
 
 ## Install
 
-`lib/` is committed, because a profile links this directory and DSH runs it as shipped
-rather than building it. A fresh checkout still has to be built, and the gate keeps the
-committed output equal to the sources:
+DSH runs a linked directory as shipped, so `lib/` is committed and the gate keeps it equal
+to the sources — you still have to build after a fresh checkout:
 
 ```bash
 git clone <this repository> dsh-provider-codexcli
