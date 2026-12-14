@@ -58,7 +58,7 @@ function makeServer({ resumeFails = false, threadUserMessages = 1, pageSize = 0 
         const turnId = `turn-${calls.length}`
         setTimeout(() => {
           emit('item/agentMessage/delta', { threadId: params.threadId, turnId, delta: 'ok' })
-          emit('turn/completed', { threadId: params.threadId, turnId, turn: { status: 'completed' } })
+          emit('turn/completed', { threadId: params.threadId, turnId, turn: { id: turnId, status: 'completed', items: [] } })
         }, 0)
         return { turn: { id: turnId } }
       }

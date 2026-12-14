@@ -115,7 +115,9 @@ class FakeServer {
           this.emit('turn/completed', {
             threadId: params.threadId,
             turnId,
-            turn: failing ? { status: 'failed', error: { message: 'upstream' } } : { status: 'completed' },
+            turn: failing
+              ? { id: turnId, status: 'failed', error: { message: 'upstream' }, items: [] }
+              : { id: turnId, status: 'completed', items: [] },
           })
         }
       }, 0)

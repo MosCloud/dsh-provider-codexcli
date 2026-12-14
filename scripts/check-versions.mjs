@@ -18,11 +18,39 @@ import { readFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { promisify } from 'node:util'
 import { dirname, join, resolve } from 'node:path'
+import { readAsarFile } from './lib/asar.mjs'
 import { fileURLToPath } from 'node:url'
 
 const execFileAsync = promisify(execFile)
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const INSTALL = findInstallRoot()
+/** True when the installation is a packed archive rather than a directory. */
+const PACKED = INSTALL !== undefined && INSTALL.endsWith('.asar')
+
+/**
+ * Read a manifest from the installation, whichever form it takes.
+ *
+ * A packed app keeps its packages inside `app.asar`, where `existsSync` says nothing; the
+ * archive reader answers for both shapes so the caller does not branch.
+ */
+async function readInstalled(relative) {
+  if (INSTALL === undefined) return undefined
+  if (PACKED) {
+    // A packed app keeps two sets: the launcher's own dependencies at the archive root,
+    // and the harness's several hundred beside `dsh/`. The packages this bundle imports
+    // live in the second set, so both are tried.
+    for (const prefix of ['', 'dsh/']) {
+      const text = readAsarFile(INSTALL, `${prefix}${relative}`)
+      if (text !== undefined) return JSON.parse(text)
+    }
+    return undefined
+  }
+  for (const prefix of ['', 'dsh/']) {
+    const path = join(INSTALL, prefix, relative)
+    if (existsSync(path)) return await readJson(path)
+  }
+  return undefined
+}
 
 /**
  * Locate the harness installation root.
@@ -35,9 +63,18 @@ function findInstallRoot() {
   const seeded = [
     process.env['DSH_INSTALL_DIR'],
     '/Applications/DeepSeek Harness.app/Contents/Resources/app/dsh',
+    '/Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh',
   ].filter((value) => typeof value === 'string' && value.length > 0)
   const marker = 'node_modules/@deepseek-ai/dsh-llm/package.json'
   for (const seed of seeded) {
+    // A packaged desktop app keeps the harness inside `app.asar`, which the filesystem
+    // cannot stat. Saying so is the difference between "the gate is red" and "the gate
+    // could not look"; the version check then reads that copy through the archive reader.
+    if (seed.includes('.asar')) {
+      const archive = seed.slice(0, seed.indexOf('.asar') + '.asar'.length)
+      if (existsSync(archive)) return archive
+      continue
+    }
     let candidate = resolve(seed)
     for (let depth = 0; depth < 6; depth += 1) {
       if (existsSync(join(candidate, marker))) return candidate
@@ -100,18 +137,22 @@ async function checkPackage(name) {
     problems.push('cannot locate the harness installation; set DSH_INSTALL_DIR to a path inside it')
     return
   }
-  const installedPath = join(INSTALL, 'node_modules/@deepseek-ai', name, 'package.json')
+  const relative = `node_modules/@deepseek-ai/${name}/package.json`
   const localPath = join(root, 'node_modules/@deepseek-ai', name, 'package.json')
   const manifest = await readJson(join(root, 'package.json'))
-  const wanted = manifest.devDependencies?.[`@deepseek-ai/${name}`]
-  if (!existsSync(installedPath)) {
-    problems.push(`${name}: not present in the installation at ${installedPath}`)
+  // These packages are declared as runtime dependencies, not devDependencies: the bundle
+  // imports them. Reading only devDependencies reported every one of them as unpinned.
+  const wanted = manifest.dependencies?.[`@deepseek-ai/${name}`]
+    ?? manifest.devDependencies?.[`@deepseek-ai/${name}`]
+  const shipped = await readInstalled(relative)
+  if (shipped === undefined) {
+    problems.push(`${name}: not present in the installation (${PACKED ? 'inside ' : ''}${INSTALL})`)
     return
   }
-  const installed = (await readJson(installedPath)).version
+  const installed = shipped.version
   const local = existsSync(localPath) ? (await readJson(localPath)).version : undefined
   if (typeof wanted !== 'string') {
-    problems.push(`${name}: no devDependency pins it, so typechecking depends on a leftover copy`)
+    problems.push(`${name}: no dependency pins it, so typechecking depends on a leftover copy`)
   } else if (!satisfies(wanted, installed)) {
     problems.push(`${name}: devDependency ${wanted} does not admit the installed ${installed}`)
   }

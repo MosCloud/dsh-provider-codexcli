@@ -75,7 +75,7 @@ class SilentServer {
       this.turns.push({ text: (params.input ?? []).map(part => part?.text ?? '').join('') })
       setTimeout(() => {
         this.emit('item/agentMessage/delta', { threadId: params.threadId, turnId: 'turn-ok', delta: 'ok' })
-        this.emit('turn/completed', { threadId: params.threadId, turnId: 'turn-ok', turn: { status: 'completed' } })
+        this.emit('turn/completed', { threadId: params.threadId, turnId: 'turn-ok', turn: { id: 'turn-ok', status: 'completed', items: [] } })
       }, 0)
       return { turn: { id: 'turn-ok' } }
     }

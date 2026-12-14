@@ -20,14 +20,17 @@ const check = (ok, label, detail = '') => {
 }
 
 /** Drive one turn against a stub that emits inside `turn/start`. */
-async function run(turnStart) {
+async function run(turnStart, idleTimeoutMs = 2_000) {
   const listeners = []
   let seq = 0
   const calls = []
   const server = {
     running: true,
     userAgent: 'stub',
-    onNotification(handler) { listeners.push(handler); return () => {} },
+    onNotification(handler) {
+      listeners.push(handler)
+      return () => { const at = listeners.indexOf(handler); if (at >= 0) listeners.splice(at, 1) }
+    },
     async request(method, params) {
       calls.push(method)
       if (method === 'thread/start') { seq += 1; return { thread: { id: `thread-${seq}` } } }
@@ -50,7 +53,7 @@ async function run(turnStart) {
   }
   const adapter = new CodexChatAdapter(
     { provider: 'p', displayName: 'p', serviceTier: 'default' },
-    () => server, {}, runtime, 2_000, { warn() {}, debug() {}, info() {} },
+    () => server, {}, runtime, idleTimeoutMs, { warn() {}, debug() {}, info() {} },
   )
   let text = ''
   let finished
@@ -68,7 +71,7 @@ async function run(turnStart) {
   } catch (failure) {
     error = failure.message
   }
-  return { text, finished, error, calls, elapsed: Date.now() - startedAt }
+  return { text, finished, error, calls, elapsed: Date.now() - startedAt, listeners: listeners.length }
 }
 
 // 1. delta and completion, emitted before `turn/start` returns.
@@ -185,6 +188,56 @@ async function run(turnStart) {
   // The watchdog wakes on the idle budget, so the second check is where it fires; what
   // matters is that it fires while the neighbour is still talking (the noise runs 6s).
   check(result.elapsed < 6_000, 'and the turn gives up on its own budget', `${result.elapsed} ms`)
+}
+
+// 8. A rejected turn/start must leave no listener behind. The subscription came before
+//    the request, so without the surrounding try a rejection leaked one per attempt — and
+//    the leaked closure kept collecting into a turn nobody was reading.
+{
+  const result = await run((params, listeners, n) => {
+    const turnId = `turn-${n}`
+    return Promise.reject(new Error('the child refused the turn'))
+  })
+  check(/refused the turn/.test(result.error ?? ''), 'a rejected turn reports the rejection', result.error ?? '(none)')
+  check(result.listeners === 0, 'and leaves no listener behind', `${result.listeners} listener(s)`)
+}
+
+// 9. Frames with no thread belong to no turn: a stream of them must not keep this turn's
+//    watchdog fed. The child emits several of these on its own schedule.
+{
+  const result = await run((params, listeners, n) => {
+    const turnId = `turn-${n}`
+    // Broadcasts run three times longer than the idle budget; if they counted as activity
+    // the turn could not give up until they stopped.
+    const noise = setInterval(() => {
+      for (const listener of listeners) {
+        listener('account/rateLimits/updated', { rateLimits: {} })
+        listener('skills/changed', {})
+        listener('configWarning', { message: 'whatever' })
+      }
+    }, 25)
+    noise.unref?.()
+    setTimeout(() => clearInterval(noise), 800).unref?.()
+    return { turn: { id: turnId } }
+  }, 250)
+  check(/no activity/.test(result.error ?? ''), 'thread-less broadcasts do not keep the turn alive', result.error ?? '(none)')
+  // Under a loaded gate run the 250 ms budget can slip; a fed watchdog would wait out the
+  // whole 800 ms of broadcasts instead, so the margin still separates the two.
+  check(result.elapsed < 700, 'and the budget fires while they are still arriving', `${result.elapsed} ms`)
+}
+
+// 10. A completion without turn.id cannot end the turn: the schema requires it, and
+//     accepting it let any stray frame decide the outcome.
+{
+  const result = await run((params, listeners, n) => {
+    const turnId = `turn-${n}`
+    for (const listener of listeners) {
+      listener('turn/completed', { threadId: params.threadId, turn: { status: 'completed', items: [] } })
+      listener('item/agentMessage/delta', { threadId: params.threadId, turnId, delta: 'body' })
+    }
+    return { turn: { id: turnId } }
+  })
+  check(result.text === 'body', 'a completion with no id does not end the turn', JSON.stringify(result.text))
 }
 
 console.log(failures === 0 ? '\nALL PASS' : `\n${failures} FAILED`)

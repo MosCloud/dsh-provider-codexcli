@@ -1,0 +1,87 @@
+/**
+ * Read files out of an Electron `app.asar` archive.
+ *
+ * A packaged desktop app keeps the harness under `app.asar`, which is a container rather
+ * than a directory: `existsSync` on a path inside it is false even when the file is there.
+ * The version gate needs those package manifests, so it reads them through here instead of
+ * reporting the installation as missing.
+ *
+ * The format is a Chromium pickle: a 16-byte preamble, a JSON header describing the file
+ * tree and each entry's offset and size, then the file contents. Only the read path is
+ * needed here.
+ */
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+const PREAMBLE = 16
+
+/** The header object of an archive, or `undefined` when the file is not one. */
+function headerOf(archive) {
+  const bytes = readFileSync(archive)
+  if (bytes.length < PREAMBLE + 4) return undefined
+  const headerSize = bytes.readUInt32LE(12)
+  const start = PREAMBLE
+  const end = start + headerSize
+  if (end > bytes.length) return undefined
+  try {
+    return { tree: JSON.parse(bytes.subarray(start, end).toString('utf8')), base: end, bytes }
+  } catch {
+    return undefined
+  }
+}
+
+/** Walk the header tree to the node for `path` (relative, `/`-separated). */
+function nodeAt(tree, path) {
+  let node = tree
+  for (const part of path.split('/')) {
+    if (node === undefined || node.files === undefined) return undefined
+    node = node.files[part]
+  }
+  return node
+}
+
+/**
+ * Read one file from the archive as UTF-8.
+ *
+ * @param archive - absolute path to the `.asar` file.
+ * @param path - path inside it, such as `dsh/node_modules/@deepseek-ai/dsh-llm/package.json`.
+ * @returns the file contents, or `undefined` when the archive or the path is absent.
+ */
+export function readAsarFile(archive, path) {
+  const header = headerOf(archive)
+  if (header === undefined) return undefined
+  const node = nodeAt(header.tree, path)
+  if (node === undefined || node.offset === undefined || node.size === undefined) return undefined
+  const start = header.base + Number(node.offset)
+  return header.bytes.subarray(start, start + Number(node.size)).toString('utf8')
+}
+
+/**
+ * Whether a path inside the archive exists.
+ *
+ * @param archive - absolute path to the `.asar` file.
+ * @param path - path inside it.
+ */
+export function asarHas(archive, path) {
+  const header = headerOf(archive)
+  if (header === undefined) return false
+  return nodeAt(header.tree, path) !== undefined
+}
+
+/**
+ * List the immediate children of a directory inside the archive.
+ *
+ * @param archive - absolute path to the `.asar` file.
+ * @param path - directory path inside it, `''` for the root.
+ */
+export function asarList(archive, path) {
+  const header = headerOf(archive)
+  if (header === undefined) return []
+  const node = path === '' ? header.tree : nodeAt(header.tree, path)
+  return node?.files === undefined ? [] : Object.keys(node.files)
+}
+
+/** Join a path for use inside the archive. */
+export function asarJoin(...parts) {
+  return join(...parts).split('\\').join('/').replace(/^\/+/, '')
+}
