@@ -46,6 +46,13 @@ const steps = [
     args: [tsc, '-p', 'tsconfig.build.json'],
   },
   {
+    // The answer and the notifications share one write: subscribing after `turn/start`
+    // answered lost every frame of a fast turn and sat out the idle budget instead.
+    name: 'lost frame check',
+    command: process.execPath,
+    args: ['probe/scripts/p0-lost-frame-check.mjs'],
+  },
+  {
     // A blank field in the panel must mean "the default", not "the empty string": the
     // schema accepts '', and the runtime would then spawn that path on every request.
     name: 'locale check',

@@ -397,33 +397,6 @@ export class CodexChatAdapter extends LlmAdapter {
     const threadId = pending.rebuild || state?.threadId === undefined
       ? await this.openThread(server, options, signal)
       : state.threadId
-    const turnId = await this.startTurn(server, threadId, pending.text, options, signal)
-    // Only a turn that really started consumes the message: a rejected request used
-    // to advance the count, leaving the replayed attempt with nothing to say.
-
-    let currentTurn = turnId
-    if (options.sessionId !== undefined) {
-      // Read through the map, never the captured object: a rebuild replaces the
-      // entry, and writing to the old one would leave the live thread unaware that
-      // its first turn had started and that it had seen this message.
-      const current = this.threads.get(options.sessionId)
-      if (current !== undefined) {
-        if (pending.consumed !== undefined) current.sentUserMessages = pending.consumed
-        current.awaitingFirstTurn = false
-        current.lastTurnId = turnId
-        current.lastUsed = Date.now()
-        this.runtime.onBindingChanged?.()
-      }
-    }
-    if (staleThreadId !== undefined && staleThreadId !== threadId && server.running) {
-      // Deleted only now: the replacement has both started and accepted a turn, so
-      // nothing before this point can leave the session without a thread. Bookkeeping
-      // goes first (inside `openThread`), the rollout last, and the delete is best
-      // effort — a failure only leaves a file under `~/.codex/sessions`.
-      void server.request('thread/delete', { threadId: staleThreadId })
-        .catch(() => { /* already gone, or deletion is unsupported */ })
-    }
-
     let text = ''
     let usage: TokenUsage | undefined
     let terminal: FinishReason | undefined
@@ -432,12 +405,23 @@ export class CodexChatAdapter extends LlmAdapter {
     const queue: string[] = []
     let wake: (() => void) | undefined
     let lastActivity = Date.now()
-    const unsubscribe = server.onNotification((method, params) => {
-      lastActivity = Date.now()
+    /** The turn this subscription is following; empty once it has completed. */
+    let currentTurn = ''
+    /**
+     * Frames that arrived before `turn/start` answered. The transport parses a whole
+     * chunk synchronously and hands notifications to whoever is listening at that
+     * instant, so a turn that answers quickly can deliver its first delta — or its
+     * completion — before the response resolves. Subscribing afterwards lost those
+     * frames outright and the turn then waited out the idle budget: a fast failure,
+     * an interrupt, or any reply that lands in the same write looked like a hang.
+     */
+    const early: Array<[string, Record<string, unknown>]> = []
+    let awaitingTurnId = true
+    const dispatch = (method: string, params: Record<string, unknown>): void => {
       const thread = params['threadId']
       if (typeof thread === 'string' && thread !== threadId) return
       const turn = params['turnId']
-      if (typeof turn === 'string' && turn !== currentTurn) return
+      if (typeof turn === 'string' && currentTurn !== '' && turn !== currentTurn) return
       switch (method) {
         case 'item/agentMessage/delta': {
           const delta = params['delta']
@@ -454,7 +438,14 @@ export class CodexChatAdapter extends LlmAdapter {
           return
         }
         case 'turn/completed': {
-          const completed = params['turn'] as { status?: unknown; error?: unknown } | undefined
+          const completed = params['turn'] as { id?: unknown; status?: unknown; error?: unknown } | undefined
+          // This notification has no top-level `turnId`; the id sits on the turn object.
+          // Without it the only thing keeping a late completion from ending the current
+          // turn is the per-session lock — and a turn that was interrupted and retried
+          // makes that unsafe: the first turn's completion would set `terminal`, and the
+          // answer the reader is waiting for would stop early.
+          const completedId = completed?.id
+          if (typeof completedId === 'string' && currentTurn !== '' && completedId !== currentTurn) return
           currentTurn = ''
           const status = completed?.status
           if (status === 'completed') terminal = { kind: 'stop' }
@@ -495,7 +486,51 @@ export class CodexChatAdapter extends LlmAdapter {
         }
         default:
       }
+    }
+    // Subscribe before the request, not after it: the answer and the first notification
+    // can share one write, and whatever arrives while the turn id is still unknown is
+    // buffered rather than dropped.
+    const unsubscribe = server.onNotification((method, params) => {
+      lastActivity = Date.now()
+      if (awaitingTurnId) {
+        const thread = params['threadId']
+        if (typeof thread !== 'string' || thread === threadId) early.push([method, params])
+        return
+      }
+      dispatch(method, params)
     })
+
+    const turnId = await this.startTurn(server, threadId, pending.text, options, signal)
+    currentTurn = turnId
+    awaitingTurnId = false
+    // Replay in arrival order. Anything that was waiting belongs to this thread and this
+    // turn is the only one it can have been about — the per-session lock rules out a
+    // second turn on the same thread.
+    for (const [method, params] of early.splice(0)) dispatch(method, params)
+    // Only a turn that really started consumes the message: a rejected request used
+    // to advance the count, leaving the replayed attempt with nothing to say.
+
+    if (options.sessionId !== undefined) {
+      // Read through the map, never the captured object: a rebuild replaces the
+      // entry, and writing to the old one would leave the live thread unaware that
+      // its first turn had started and that it had seen this message.
+      const current = this.threads.get(options.sessionId)
+      if (current !== undefined) {
+        if (pending.consumed !== undefined) current.sentUserMessages = pending.consumed
+        current.awaitingFirstTurn = false
+        current.lastTurnId = turnId
+        current.lastUsed = Date.now()
+        this.runtime.onBindingChanged?.()
+      }
+    }
+    if (staleThreadId !== undefined && staleThreadId !== threadId && server.running) {
+      // Deleted only now: the replacement has both started and accepted a turn, so
+      // nothing before this point can leave the session without a thread. Bookkeeping
+      // goes first (inside `openThread`), the rollout last, and the delete is best
+      // effort — a failure only leaves a file under `~/.codex/sessions`.
+      void server.request('thread/delete', { threadId: staleThreadId })
+        .catch(() => { /* already gone, or deletion is unsupported */ })
+    }
 
     /** Set when an interrupt has already been sent, so it is never sent twice. */
     let interrupted = false
@@ -567,7 +602,14 @@ export class CodexChatAdapter extends LlmAdapter {
     }
 
     if (text.length === 0) {
-      // A completed turn with no text is a degenerate completion, not an empty
+      // A turn that reported an error says so; replacing that with "no text" hid every
+      // failure that produced no output — the reader saw a degenerate completion while
+      // the CLI had already named the reason.
+      if (terminal?.kind === 'error') {
+        const code = terminal.failure.code === 'ABORTED' ? 'ABORTED' : 'SERVER'
+        throw new LlmError(terminal.failure.message, code)
+      }
+      // Otherwise a completed turn with no text is a degenerate completion, not an empty
       // assistant message.
       throw new LlmError('codex-cli: turn completed without assistant text', EMPTY_RESPONSE_CODE)
     }
