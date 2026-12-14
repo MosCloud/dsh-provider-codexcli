@@ -415,6 +415,12 @@ export class CodexChatAdapter extends LlmAdapter {
      */
     let finished = false
     /**
+     * Set once a completion has been accepted. After that the turn's outcome is decided:
+     * a second completion would rewrite it (a `stop` turning into an `error`), and a usage
+     * frame would replace the numbers the reader was already given.
+     */
+    let settled = false
+    /**
      * Frames that arrived before `turn/start` answered. The transport parses a whole
      * chunk synchronously and hands notifications to whoever is listening at that
      * instant, so a turn that answers quickly can deliver its first delta — or its
@@ -440,12 +446,14 @@ export class CodexChatAdapter extends LlmAdapter {
           return
         }
         case 'thread/tokenUsage/updated': {
+          if (settled) return
           const tokenUsage = params['tokenUsage'] as { last?: Record<string, unknown> } | undefined
           const last = tokenUsage?.last
           if (last !== undefined) usage = mapUsage(last, message => this.logger?.warn(message)) ?? usage
           return
         }
         case 'turn/completed': {
+          if (settled) return
           const completed = params['turn'] as { id?: unknown; status?: unknown; error?: unknown } | undefined
           // This notification has no top-level `turnId`; the id sits on the turn object.
           // Without it the only thing keeping a late completion from ending the current
@@ -456,6 +464,7 @@ export class CodexChatAdapter extends LlmAdapter {
           if (typeof completedId === 'string' && currentTurn !== '' && completedId !== currentTurn) return
           currentTurn = ''
           finished = true
+          settled = true
           const status = completed?.status
           if (status === 'completed') terminal = { kind: 'stop' }
           else if (status === 'interrupted') {
@@ -500,10 +509,16 @@ export class CodexChatAdapter extends LlmAdapter {
     // can share one write, and whatever arrives while the turn id is still unknown is
     // buffered rather than dropped.
     const unsubscribe = server.onNotification((method, params) => {
+      // Filter the thread *before* counting activity. One child serves every session, so a
+      // busy neighbour streaming into its own thread would otherwise keep this turn's idle
+      // watchdog fed while this turn receives nothing at all — a hang that never times out.
+      // Frames with no threadId (`transport/closed`, `error`) belong to everyone and still
+      // count as activity.
+      const thread = params['threadId']
+      if (typeof thread === 'string' && thread !== threadId) return
       lastActivity = Date.now()
       if (awaitingTurnId) {
-        const thread = params['threadId']
-        if (typeof thread !== 'string' || thread === threadId) early.push([method, params])
+        early.push([method, params])
         return
       }
       dispatch(method, params)
@@ -614,7 +629,10 @@ export class CodexChatAdapter extends LlmAdapter {
       // A turn that reported an error says so; replacing that with "no text" hid every
       // failure that produced no output — the reader saw a degenerate completion while
       // the CLI had already named the reason.
-      if (terminal?.kind === 'error') {
+      // Both endings name a reason. An interrupt before the first delta is the commonest
+      // of all, and it was reported as "no text" — the same lie as the error case, only
+      // with the reader's own Ctrl-C behind it.
+      if (terminal?.kind === 'error' || terminal?.kind === 'aborted') {
         const code = terminal.failure.code === 'ABORTED' ? 'ABORTED' : 'SERVER'
         throw new LlmError(terminal.failure.message, code)
       }
