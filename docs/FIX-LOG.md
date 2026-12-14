@@ -447,7 +447,7 @@ Kimi 与 GLM 各自独立复现同一个回归：**新线程的首轮（或重�
   客户端侧断言翻转为**不得再声称需要重载**（渲染树 0 条，源码 0 处）。
 - 反向验证（五条）：① TTL 接线退回常量 → `captured constant`；② 设置变化不检查 bin → `no warning` + 请求复用旧子进程；③ 去掉子进程 `error` 监听 → 进程被未捕获事件掀掉；④ 客户端注回 `needsReload` → 渲染断言失败；⑤ 目录 TTL 退回固定值 → 探针的"lowered TTL"断言失败。
 - 已知未覆盖（如实记录）：`g0` 的 A 段验证的是**目录对象**遵守动态 TTL，B 段验证 bin 热切换；"`apply` 把 `modelCacheTtlMinutes` 传给目录"这一行用**构建产物文本断言**兜（`modelCacheTtlMinutes.get()` 必须出现），不是行为断言——因为 `apply` 内部的目录实例不可从外部观察。
-- 顺带记录一条技术债（既有，非本轮）：`probe/scripts/b1-smoke-turn.mjs` 仍用重构前的 `CodexChatAdapter` 构造签名，仅被 `docs/M0-PROGRESS.md` 引用，未接任何 npm 脚本；`npm run smoke`(b0) 正常。
+- 顺带记录一条技术债（既有，非本轮）：`probe/scripts/b1-smoke-turn.mjs` 仍用重构前的 `CodexChatAdapter` 构造签名，仅被 `docs/archive/M0-PROGRESS.md` 引用，未接任何 npm 脚本；`npm run smoke`(b0) 正常。
 - verify：**9/9 ALL PASS**（新增第 7 步 `settings live check`）。
 
 ### T1 收尾：错误分类与可归因（MiniMax 三条）
@@ -843,13 +843,13 @@ GLM-Flash 判定"有条件通过"：窗口 A/C 均已关闭（他用保真桩独
 - 仍未覆盖：P1（连点两次，需真渲染宿主）、`syncRestoreUnchecked` 的发射（无场景）、S4a/S4b、`liftToken` 换掉裸 `Date.now()`。
 
 ### P3-2 第十三轮：文件撞车 + 三条修复缺反向验证（DSV4.1 复核，均为真问题）
-- **事故**：DSV4.1 用整份文件覆盖了 `d0`（他的 26 条版本），我后续的增量（`classify-write` 钩子与场景）从磁盘上消失；同一分钟内两人写同一文件。他承诺此后只交文档增量，并把补丁写进 `docs/P3-2-D0-ADDENDUM.md`（8522 B：四段 hunk + 五条场景 + 回退矩阵）。**教训**：并行评审不得整份覆盖共享夹具；增量必须走文档或补丁片段。
+- **事故**：DSV4.1 用整份文件覆盖了 `d0`（他的 26 条版本），我后续的增量（`classify-write` 钩子与场景）从磁盘上消失；同一分钟内两人写同一文件。他承诺此后只交文档增量，并把补丁写进 `docs/archive/P3-2-D0-ADDENDUM.md`（8522 B：四段 hunk + 五条场景 + 回退矩阵）。**教训**：并行评审不得整份覆盖共享夹具；增量必须走文档或补丁片段。
 - **真问题**：他逐条回退验证了三条修复——**B（写回不重试）、P2-1（unset 不算没人选）、P2-2（`unchecked` 灰）全部回退后 21/21 仍全绿**。按本项目纪律 #1，这三条目前"有代码、无断言"。补齐需要 S1/S4a/S4b 三条场景（各约 10 行），他给了原文。
 - **P1 的断言有解，不必引真 React**：不需要"再点同一个 handler"（其闭包握着点击前的 revision），而是把第一次点击产出的 snapshot（`load()` 写回的 `{status:'ready', revision}`）回放进下一次渲染——`renderWith({ snapshot })` 三行即可。反向验证会红在"刷新是否重读了文档"这条，测的是修复本身。
 - 夹具两个必须同时改的点（否则新场景会**保护**缺陷）：毒化写入要一次性（`fired`）；抬起响应的 revision 要在第三方写入**之前**冻结。
 - 已落地：`liftToken = Date.now() + Math.random()`（裸毫秒会让同毫秒的两个面板互认对方的抬起）。
 - 当前：`d0` 26 条全绿；`npm run verify` 11/11 ALL PASS。
-- 下一轮：把 `docs/P3-2-D0-ADDENDUM.md` 的增量贴回（S1/S4a/S4b/S2 + P1 的 snapshot 回放 + 第 6 条注入），跑 26+N 全绿 + 注入 6/6。
+- 下一轮：把 `docs/archive/P3-2-D0-ADDENDUM.md` 的增量贴回（S1/S4a/S4b/S2 + P1 的 snapshot 回放 + 第 6 条注入），跑 26+N 全绿 + 注入 6/6。
 
 ### 门禁新增：fixture digests（撞车事故的直接对策）
 `verify` 现在打印三份共享文件的 sha256 前 12 位：
@@ -861,7 +861,7 @@ probe/scripts/d0-inject-check.mjs          9cb43530a74f
 理由：本轮发生过"两位评审同一分钟整份覆盖同一文件"，而项目无 git、无锁。把摘要打进门禁输出，**谁覆盖了谁一眼可见**，不必再做考古。**升级版（DSV4.1 建议，已采纳）**：摘要改为**运行前后对比**——门禁开始时取一次，结束时比对，变了就 FAIL 并列出哪几个文件。边界要清楚：它只抓"有人在你跑门禁的那 40 秒里写了文件"，抓不到"两次运行之间被整份覆盖"（本轮那次就是后者）。真正管用的是"一个文件一个写者"的约定；摘要的作用是让下一次事故留痕，不是加锁——不为它引入文件锁或抢占机制。
 
 ### P3-2 第十四轮：补丁已贴齐，attention 项从"无断言"变成"有矩阵"
-- 撞车后 DSV4.1 把增量写成 `docs/P3-2-D0-ADDENDUM.md`。核对后发现磁盘上**大部分已随他那次整份覆盖落地**：`renderWith({snapshot})` 状态回放、`fired` 一次性毒化、`producedRevision` 冻结、`unsetModels`/`reclick` 选项、`judgeP32` 的四个新判定（`toneAny`/`reloaded`/`afterLacks`/`afterDoc`/`docUnset`）、以及 S1–S4b 五条场景。
+- 撞车后 DSV4.1 把增量写成 `docs/archive/P3-2-D0-ADDENDUM.md`。核对后发现磁盘上**大部分已随他那次整份覆盖落地**：`renderWith({snapshot})` 状态回放、`fired` 一次性毒化、`producedRevision` 冻结、`unsetModels`/`reclick` 选项、`judgeP32` 的四个新判定（`toneAny`/`reloaded`/`afterLacks`/`afterDoc`/`docUnset`）、以及 S1–S4b 五条场景。
 - 仍缺的只有**第 6 条注入**，已补。第一次跑它 `FAIL`，原因不是注入无效，而是 `mustFail` 指向的 label 在磁盘上不存在（磁盘上是 `S1 a write that clashes with a newer selection does not land`，与他文档里的 `a writer behind the classify fence…` 同名不同文）。改为指向现存 label 后 **6/6 被抓**。
 - 现状：`d0` **26 条**全绿；注入 **6/6**；`npm run verify` **12 步 ALL PASS**（注入 42 s）。
 - 回退矩阵（他实测，我复核了 label 对应关系）：B → S1；P1 → S3（`refresh re-read the document`）；P2-1 → S4b；P2-2 → S4a（`tone=info`）。**这三条修复此前"回退仍全绿"，现在各有断言钉住。**
@@ -903,7 +903,7 @@ probe/scripts/d0-inject-check.mjs          fa036612f76d   （DSV4.1 改：区分
 - **Q3**：失败分支**不清 note**，理由是 note 描述"过去某次动作的结论"，后台重读失败不推翻它；且 `snapshot.status === 'failed'` 时表单根本不渲染，note 不可见，这条分支实际无影响。
 
 ### P3-3 待补（DSV4.1 的 §10，下一轮）
-源码断言可被 helper 绕过（`const quiet = () => setNote()`），要闭合需要**行为断言**：夹具收集 `useEffect` 回调（`useEffect: fn => effectCalls.push(fn)`，每次渲染前清空、随 `bags` 导出），`renderWith({})` 后跑一遍 `bags.effects` 看它写了什么——6 行夹具 + 14 行场景，完整代码在 `docs/P3-2-D0-ADDENDUM.md` §10。三种"把清空放回去"的写法它全抓，而源码断言只抓其中一种。
+源码断言可被 helper 绕过（`const quiet = () => setNote()`），要闭合需要**行为断言**：夹具收集 `useEffect` 回调（`useEffect: fn => effectCalls.push(fn)`，每次渲染前清空、随 `bags` 导出），`renderWith({})` 后跑一遍 `bags.effects` 看它写了什么——6 行夹具 + 14 行场景，完整代码在 `docs/archive/P3-2-D0-ADDENDUM.md` §10。三种"把清空放回去"的写法它全抓，而源码断言只抓其中一种。
 另记录（DSV4.1 指出的口径变化）：§8 的顺序守卫现在守的是**"状态行是 handler 最后一句话"**（因为 `load()` 已不写字，但仍写 `setSnapshot`/`setDraft`），而"状态行熬过清空"归 P3-3；两者合起来覆盖 ① 没有东西在状态行之后再写、② `load()` 从不清算。**剩下的缝**是"别处新增一个清算者"，那只有 §10 的行为断言或放宽后的白名单能抓。
 - 失败分支不清 note：同意，理由写成结构性的——`snapshot.status !== 'ready'` 时整个 section 被失败行替换，**note 根本不渲染**；恢复后旧消息是"历史结论"，失败行是"当前状态"，不在同一显示区域。
 

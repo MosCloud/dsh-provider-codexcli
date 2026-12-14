@@ -6,7 +6,7 @@
 // whether a held dynamic tool call yields during the hold. Scores with probe/scripts/e1-score.mjs.
 //
 //   DRY_RUN=1 node probe/scripts/e1-pragma-run.mjs          # zero model requests: initialize + thread/start only
-//   node probe/scripts/e1-pragma-run.mjs                    # full run (see docs/EXP-E1-pragma.md for cost)
+//   node probe/scripts/e1-pragma-run.mjs                    # full run (see docs/archive/EXP-E1-pragma.md for cost)
 //
 // Parameters (env): TASKS=t1,t2,...  TOOLS=40  YIELD_MS=600000  HOLD_MS=45000  TURNS=10  EFFORT=low  ARM=A|B
 //                   OUT=probe/logs/e1  (log prefix)   THREADS_PER_TURN=1 (each conversation task gets its own thread)

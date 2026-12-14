@@ -1,6 +1,6 @@
 # 评审 · rev-glm · 第 2 轮（交叉质询）
 
-> 对象：`docs/REVIEW-r1-minimax.md`。本轮新增探针 `probe/scripts/97–99d-review-glm2-*.mjs`，日志 `probe/logs/review-glm2-*`，约 35 次模型请求。
+> 对象：`REVIEW-r1-minimax.md`。本轮新增探针 `probe/scripts/97–99d-review-glm2-*.mjs`，日志 `probe/logs/review-glm2-*`，约 35 次模型请求。
 > 标注：`已验证` / `可推断` / `未验证`。小样本处注明 n。
 > 本轮两次遇到上游断连（"Reconnecting… / tls handshake eof"），一次因此作废的可见性实验已重跑，下面只引用干净的运行。
 

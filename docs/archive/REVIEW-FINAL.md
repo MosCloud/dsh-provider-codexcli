@@ -1,6 +1,6 @@
 # 评审终稿 · dsh-provider-codexcli
 
-> 评审对象：`docs/DESIGN.md`（v1 设计）+ `docs/PLAN.md`（实现梳理）
+> 评审对象：`docs/DESIGN.md`（v1 设计）+ `PLAN.md`（实现梳理）
 > 评审方式：三路独立评审 → 两轮交叉质询 → 主评审人独立复核
 > 参与者：GLM-5.4（协议/状态机）、Kimi-K3.1-Pro（DSH 契约）、MiniMax-M4（工程/运维）
 > 主评审人：lead（对每条结论做独立复现，不采信转述）

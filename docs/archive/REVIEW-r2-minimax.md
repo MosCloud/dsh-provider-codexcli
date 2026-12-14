@@ -1,6 +1,6 @@
 # 评审 · rev-minimax · 第 2 轮（交叉质询）
 
-> 回应 `docs/REVIEW-r1-glm.md`（rev-glm，协议/状态机视角）的 4 个质询点。
+> 回应 `REVIEW-r1-glm.md`（rev-glm，协议/状态机视角）的 4 个质询点。
 > 本轮新增实测：**全部零模型、零配额**（`/tmp/r2_probe.mjs`），不消耗任何窗口额度。
 
 ---

@@ -21,7 +21,7 @@ OAuth（`localhost:1455/auth/callback`），不复用 CLI 登录，用户认为�
 | 文件 | 内容 |
 |---|---|
 | `docs/DESIGN.md` | 完整技术设计（722 行）：DSH 契约、codex 协议、工具循环、认证、决策、状态机 |
-| `docs/PLAN.md` | 实现梳理：目标、里程碑、风险登记、待验项 |
+| `PLAN.md` | 实现梳理：目标、里程碑、风险登记、待验项 |
 | `probe/REPORT-dsh-llm.md` | DSH LLM provider 接缝的源码级分析 |
 | `probe/REPORT-codex-protocol.md` | codex app-server 协议实测（含真实抓包、延迟数据） |
 | `probe/REPORT-auth.md` | codex 认证、出站流量、配额实测 |

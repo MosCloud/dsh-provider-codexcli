@@ -198,6 +198,9 @@ const ALLOWED_SHIPPING = [
   /^(?:client\.js|cordis\.patch\.yml|icon\.svg|package\.json)$/,
   // The detail document is the one file under docs/ the plugin manager reads.
   /^docs\/DETAIL\.md$/,
+  // A packed install carries no git history, so this is the only place a reader of the
+  // tarball can see what changed between versions.
+  /^docs\/CHANGELOG\.md$/,
   // The one maintenance script a reader is meant to run themselves: it moves threads
   // this plugin created before grouping existed into their group. Dry run by default.
   /^scripts\/file-existing-threads\.mjs$/,

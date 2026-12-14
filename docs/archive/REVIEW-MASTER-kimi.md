@@ -27,7 +27,7 @@
 
 - **已验证。** `ThreadSampleParams.expectedTurnId` 指向“loaded source 的最新 turn”，且默认要求已结束（`probe/codex-schema/v2/ThreadSampleParams.json:33-35`）。DSH compaction 的输入却是 system head + 被 shadow 的 surface region + tools（`dsh-compaction-basic/src/summarizer.ts:145-163`）。MASTER 没给 `regionEndSeq → expectedTurnId` 映射，也没给两边完整历史逐项对账算法。
 - 仅检查 `expectedTurnId` 或 cachedInputTokens，并不保证 source thread 与 DSH 投影相同：模型切换、route 切换、reset/complete、工具 schema 变化、codex 自发 compaction 都可使其漂移。
-- 更严重的是，GLM 已观察 `inject_items` 后的注入项**不会出现在 `thread/items/list`**（`docs/REVIEW-r2-glm.md:145-148`）。所以即使调用 items/list，也看不到全部 model-visible 历史，仅凭该 API 不足以证明“严格一致”。
+- 更严重的是，GLM 已观察 `inject_items` 后的注入项**不会出现在 `thread/items/list`**（`REVIEW-r2-glm.md:145-148`）。所以即使调用 items/list，也看不到全部 model-visible 历史，仅凭该 API 不足以证明“严格一致”。
 - **改法**：候选资格必须同时满足：source turn 已结束且就是允许的源前缀末端、thread idle、baseInstructions 与 active system head 等价、dynamicTools 完全相同、DSH options.messages 与独立构建的 codex 历史逐项等价、历史中没有 inject_items。任一未知即回退 one-shot。`sourceTurnId` 返回后还要回读确认与候选相同。
 - 验收不应只断言 sample 返回非空或缓存命中；要用早期唯一标记与 retained-suffix 唯一标记证明总结读的是目标 region，并覆盖主动改一字、改工具、reset、fork、active turn、曾 inject 的负例。
 
@@ -44,7 +44,7 @@
 
 #### S1. 内置名阻断清单漏了两个真实 DSH 工具，映射层仍会发生静默遮蔽
 
-- **已验证。** MASTER §6.2 有 `list_mcp_resources`，却漏了 `list_mcp_resource_templates` 和 `read_mcp_resource`。这三个名字都存在于 codex 内置 JS 命名空间（`docs/REVIEW-r2-minimax.md:44-56` 的提取结果）。
+- **已验证。** MASTER §6.2 有 `list_mcp_resources`，却漏了 `list_mcp_resource_templates` 和 `read_mcp_resource`。这三个名字都存在于 codex 内置 JS 命名空间（`REVIEW-r2-minimax.md:44-56` 的提取结果）。
 - DSH 自己确实注册了后两个：`dsh-mcp-resources/src/tools.ts:44-64`。所以它们不是假想冲突，而是当前 profile 就具备的冲突。
 - 若内置定义胜出，DSH 的资源模板读取/资源读取静默不可达；若 DSH 定义胜出，codex 内置能力被遮蔽。MASTER 只改前两个名字并不足以证明正确性。
 - **改法**：阻断清单补全，并加“执行的是哪一边”验收：调用三个工具，断言 DSH 收到对应 tool result、codex 没有原生 `commandExecution` 或同名内置调用。

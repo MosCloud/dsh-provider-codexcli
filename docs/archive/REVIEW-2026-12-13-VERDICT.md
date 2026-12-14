@@ -1,6 +1,6 @@
 # 评审裁决 · 设置页 UI 统一 + 移除「思考强度」
 
-评审对象：`docs/REVIEW-2026-12-13-UI-POLISH.md`（第一轮材料） + `docs/REVIEW-2026-12-13-ROUND2-BRIEF.md`（交叉轮简报）
+评审对象：`REVIEW-2026-12-13-UI-POLISH.md`（第一轮材料） + `REVIEW-2026-12-13-ROUND2-BRIEF.md`（交叉轮简报）
 评审人：`rev-minimax`、`rev-kimi`、`rev-glm`、`rev-glm53`（四个既有 agent，两轮独立 + 交叉）
 主持人核实项：F1–F6（见简报 §0）
 

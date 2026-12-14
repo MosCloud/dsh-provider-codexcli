@@ -9,7 +9,7 @@
 
 | 项 | 状态 | 证据 |
 |---|---|---|
-| 类型来源决策 | ✅ **解决** | `docs/DECISION-type-source.md` |
+| 类型来源决策 | ✅ **解决** | `DECISION-type-source.md` |
 | bundle 清单 | ✅ | `package.json`（`engines.dsh`、`dsh.bundle.patch`、`files` 含 `lib`） |
 | tsconfig（检查 + 构建） | ✅ | `tsconfig.json` / `tsconfig.build.json` |
 | 补丁行 | ✅ | `cordis.patch.yml`，只挂 `codex-cli-chat` |
@@ -142,7 +142,7 @@ KEYS = [ 'data', 'nextCursor' ]
 1. **一次真实 turn 的端到端冒烟**：验证流式 delta、usage 映射、`turn/completed` 收尾。
    成本约 10k token（一次 turn）。
 2. **装进 DSH**：验证运行时解析、`registerAdapter` 成功、选择器出现 `OpenAI (Codex CLI) · Chat`。
-3. 之后再按 `docs/ACCEPTANCE-oracle.md` 跑 M1a 验收。
+3. 之后再按 `ACCEPTANCE-oracle.md` 跑 M1a 验收。
 
 > 注：本记录只覆盖 M0 脚手架。**工具路由（v1.1）仍未开工**，等 E1/E5 结论。
 
