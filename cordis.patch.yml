@@ -18,5 +18,5 @@
         codexBin: null
         cwd: null
         modelCacheTtlMinutes: 60
-        idleRecycleMinutes: 10
-        maxThreads: 8
+        idleRecycleMinutes: 60
+        maxThreads: 32

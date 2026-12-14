@@ -46,6 +46,13 @@ const steps = [
     args: [tsc, '-p', 'tsconfig.build.json'],
   },
   {
+    // The bundle patch states its own defaults; they drifted from the schema once already,
+    // shipping a ten-minute window and an eight-thread pool while the docs said 60/32.
+    name: 'factory defaults match the schema',
+    command: process.execPath,
+    args: ['scripts/check-defaults.mjs'],
+  },
+  {
     // `lib/` is tracked so a linked checkout works without a build; this is what keeps the
     // tracked output honest, and it has to run after `build`.
     name: 'built output is current',
