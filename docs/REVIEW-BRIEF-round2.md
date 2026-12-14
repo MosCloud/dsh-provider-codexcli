@@ -34,7 +34,7 @@ DSH ── LlmAdapter ── src/adapter.ts ── JSON-RPC over stdio ── co
 client.js                                   手写设置面板（非构建产物，1239 行）
 ```
 
-规模：`src/` 五个模块 2295 行，`client.js` 1239 行，`probe/scripts/` 58 个探针（21 个是门禁，其余是带文件头声明的一次性快照）。
+规模：`src/` 五个模块 2295 行，`client.js` 1243 行，`probe/scripts/` 58 个探针（21 个是门禁，其余是带文件头声明的一次性快照）。
 
 **六条设计约定**（这轮修复都在这套约定内，没有推翻）：
 1. 适配器不碰文件系统；持久化由 `index.ts` 经 `runtime` 回调完成
