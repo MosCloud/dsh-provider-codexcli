@@ -37,7 +37,7 @@ const name = 'dsh-provider-codexcli'
 export interface RouteConfig {
   /** Label the model selector shows. */
   displayName: string
-  /** Whether the route declares the harness's tools to the model. v1.0 ships `false`. */
+  /** Whether the route declares the harness's tools to the model. This release ships `false`. */
   tools: boolean
   /** Codex service tier id; `default` unless Fast is enabled deliberately. */
   serviceTier: string
@@ -282,9 +282,9 @@ export function apply(ctx: Context, config: Config): void {
   const adapters: CodexChatAdapter[] = []
   for (const profile of profiles) {
     if (routeConfig[profile.provider]?.tools === true) {
-      // The tool route lands in v1.1; refuse loudly rather than silently
+      // The tool route is not in this release; refuse loudly rather than silently
       // running a chat-shaped thread under a tools label.
-      ctx.logger.warn(`codex-cli: route "${profile.provider}" requests tools, which v1.0 does not implement; registering it as tool-free`)
+      ctx.logger.warn(`codex-cli: route "${profile.provider}" requests tools, which this release does not implement; registering it as tool-free`)
     }
     const adapter = new CodexChatAdapter(
       profile,

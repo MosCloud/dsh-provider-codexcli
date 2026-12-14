@@ -1,7 +1,7 @@
 # dsh-provider-codexcli bundle patch.
 #
-# v1.0 registers the tool-free chat route only. The tool route (`codex-cli`)
-# ships in v1.1 after E1/E5 pass; `codex-cli-fast` stays dormant until the
+# This release registers the tool-free chat route only. The tool route
+# (`codex-cli`) needs E1/E5 to pass first; `codex-cli-fast` stays dormant until the
 # service-tier semantics are verified. Each route must be its own adapter
 # instance: LlmRuntime hands replayState across routes only when both are
 # served by the exact same instance, and sharing one would leak a tool-free
