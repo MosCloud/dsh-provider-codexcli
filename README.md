@@ -38,14 +38,20 @@ The loader resolves a bundle's name from the profile, so the checkout has to be 
 from there:
 
 ```bash
-ln -s "$PWD" ~/.dsh/profiles/<profile>/node_modules/dsh-provider-codexcli
+mkdir -p ~/.dsh/profiles/<profile>/node_modules
+ln -sfn "$PWD" ~/.dsh/profiles/<profile>/node_modules/dsh-provider-codexcli
 ```
+
+Not every profile has a `node_modules` yet, and `-sfn` makes the step repeatable when a
+checkout moves.
 
 Then enable it, one of two ways — **not both**:
 
 - **Bundle path.** Enable the bundle in DSH's plugin manager. It applies the patch the
   package already carries, so nothing has to be written by hand.
-- **Manual path.** Add the row to `~/.dsh/profiles/<profile>/cordis.patch.yml`:
+- **Manual path.** Add the row to `~/.dsh/profiles/<profile>/cordis.patch.yml`. **Keep the
+  `id` exactly as written**: the settings panel finds its namespace by that id, and a
+  renamed row leaves the plugin loaded but its settings claiming nothing was found.
 
   ```yaml
   - insert:
@@ -111,9 +117,8 @@ of an investigation.
 
 Two rules this repository keeps:
 
-- **`lib/` is tracked and must match the sources.** DSH runs a bundle as shipped, so a clone
-  without `lib/` produces a plugin that silently does not load. The gate fails if the
-  committed output drifts from what `npm run build` produces.
+- **`lib/` is tracked and must match the sources** — see Install for why, and the gate for
+  how it is enforced.
 - **A behaviour change carries its assertion.** Every fix in `docs/FIX-LOG.md` records the
   assertion that would fail without it, and the probes were shown to fail before the fix.
 
