@@ -1,3 +1,6 @@
+// snapshot at the time of investigation; the decision it produced is recorded in
+// docs/FIX-LOG.md. May reference paths or signatures that no longer exist — read it as
+// evidence, not as a test.
 // Reviewer probe (rev-glm): zero-inference `thread/start` checks for dynamicTools.
 // No turn is ever started, so no model request is made.
 import { spawn } from 'node:child_process'

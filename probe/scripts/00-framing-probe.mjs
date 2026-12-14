@@ -1,3 +1,6 @@
+// snapshot at the time of investigation; the decision it produced is recorded in
+// docs/FIX-LOG.md. May reference paths or signatures that no longer exist — read it as
+// evidence, not as a test.
 #!/usr/bin/env node
 // Probe #1: determine app-server stdio wire framing.
 // Sends one newline-delimited JSON-RPC 2.0 `initialize` request without Content-Length

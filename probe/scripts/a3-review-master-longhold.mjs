@@ -1,3 +1,6 @@
+// snapshot at the time of investigation; the decision it produced is recorded in
+// docs/FIX-LOG.md. May reference paths or signatures that no longer exist — read it as
+// evidence, not as a test.
 // Review probe (1 turn, low effort): the experiment MASTER's §13 does NOT contain.
 // Question: with the `// @exec: {"yield_time_ms": ...}` pragma, how long can a
 // dynamic tool call be left unanswered before answering no longer resumes the turn?

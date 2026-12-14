@@ -1,3 +1,6 @@
+// snapshot at the time of investigation; the decision it produced is recorded in
+// docs/FIX-LOG.md. May reference paths or signatures that no longer exist — read it as
+// evidence, not as a test.
 // Round-2 reviewer probe (rev-glm): can a baseInstructions rule push the exec yield past 30 s?
 // The exec tool description says the model may start its code with
 //   // @exec: {"yield_time_ms": N}

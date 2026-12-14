@@ -1,18 +1,24 @@
 # Installed dependencies — restored with `npm ci`.
 node_modules/
 
-# macOS metadata.
+# macOS metadata and TypeScript build state.
 .DS_Store
+*.tsbuildinfo
 
-# Generated protocol material under probe/: re-creatable with
-# `codex app-server generate-ts` and `generate-json-schema`, and never read at runtime.
-probe/app-server-ts/
-probe/codex-schema/
-
-# Captured CLI output kept as evidence during investigation. Large, and some of it
-# contains the account's own auth material.
+# Credentials and captured traffic. `probe/auth/` holds a generated CA key pair and
+# request records, `probe/logs/` holds raw app-server traffic that includes the account's
+# own tokens. Neither may ever enter history: a committed secret cannot be removed by a
+# later delete.
 probe/auth/
 probe/logs/
+*.pem
+*.log
+.env
+.env.*
+
+# Editor and tooling leftovers.
+*.bak
+*.dshpurge.bak
 
 # Scratch output from probe runs.
 /tmp-probe/

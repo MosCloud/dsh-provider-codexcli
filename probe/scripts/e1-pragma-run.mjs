@@ -1,3 +1,6 @@
+// snapshot at the time of investigation; the decision it produced is recorded in
+// docs/FIX-LOG.md. May reference paths or signatures that no longer exist — read it as
+// evidence, not as a test.
 // E1 experiment runner (rev-glm) - SKELETON, not yet run end to end.
 // Measures how often the model starts every `exec` code block with the required yield pragma, and
 // whether a held dynamic tool call yields during the hold. Scores with probe/scripts/e1-score.mjs.

@@ -1,3 +1,6 @@
+// snapshot at the time of investigation; the decision it produced is recorded in
+// docs/FIX-LOG.md. May reference paths or signatures that no longer exist — read it as
+// evidence, not as a test.
 // Zero-inference: (1) is thread/sample a real method? (2) does thread/inject_items
 // accept a function_call + function_call_output pair referencing a foreign call_id?
 import { spawn } from 'node:child_process'

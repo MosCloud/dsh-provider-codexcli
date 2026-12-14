@@ -1,3 +1,6 @@
+// snapshot at the time of investigation; the decision it produced is recorded in
+// docs/FIX-LOG.md. May reference paths or signatures that no longer exist — read it as
+// evidence, not as a test.
 // Probe: does codex issue MULTIPLE item/tool/call requests for one assistant
 // message (parallel tool calls), and does it block until all are answered?
 // This decides the adapter's bookkeeping: end the stream after the assistant

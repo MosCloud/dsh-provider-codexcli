@@ -1,3 +1,6 @@
+// snapshot at the time of investigation; the decision it produced is recorded in
+// docs/FIX-LOG.md. May reference paths or signatures that no longer exist — read it as
+// evidence, not as a test.
 // Reviewer probe (rev-glm, MASTER review), follow-ups. ~6 model requests.
 //  P3b which handler answers when a DSH dynamic tool has the same name as a codex built-in (apply_patch)?
 //  P4b two fresh threads with identical tools/instructions, 30 s apart, with the request echo captured: does the

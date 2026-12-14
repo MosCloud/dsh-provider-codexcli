@@ -1,3 +1,6 @@
+// snapshot at the time of investigation; the decision it produced is recorded in
+// docs/FIX-LOG.md. May reference paths or signatures that no longer exist — read it as
+// evidence, not as a test.
 // Round-2 reviewer probe (rev-glm): is thread/sample usable for the no-tool chat route?
 // Checks: needs a finished source turn; streaming notification; whether the prompt/response is
 // persisted into thread history (multi-turn memory); usage fields.

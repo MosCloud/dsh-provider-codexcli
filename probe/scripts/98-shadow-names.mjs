@@ -1,3 +1,6 @@
+// snapshot at the time of investigation; the decision it produced is recorded in
+// docs/FIX-LOG.md. May reference paths or signatures that no longer exist — read it as
+// evidence, not as a test.
 // Zero-inference: do codex built-in tool names get silently accepted as dynamicTools?
 import { spawn } from 'node:child_process'
 const child=spawn('codex',['app-server','--listen','stdio://','-c','notify=[]'],{stdio:['pipe','pipe','pipe']})

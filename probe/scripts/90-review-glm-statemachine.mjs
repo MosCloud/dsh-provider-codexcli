@@ -1,3 +1,6 @@
+// snapshot at the time of investigation; the decision it produced is recorded in
+// docs/FIX-LOG.md. May reference paths or signatures that no longer exist — read it as
+// evidence, not as a test.
 // Reviewer probe (rev-glm, round 1): pause/resume state-machine attack.
 //
 // MODE=hold   : one turn, hold item/tool/call for HOLD_MS (default 660 s = 11 min),

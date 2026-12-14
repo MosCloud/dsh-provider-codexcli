@@ -1,3 +1,6 @@
+// snapshot at the time of investigation; the decision it produced is recorded in
+// docs/FIX-LOG.md. May reference paths or signatures that no longer exist — read it as
+// evidence, not as a test.
 // Reviewer probe (rev-glm): are `dynamicTools` persisted with a non-ephemeral thread,
 // so that `thread/resume` in a NEW app-server process (DSH restart / respawn) still has them?
 // Costs exactly one model turn. `ThreadResumeParams` has no `dynamicTools` field.

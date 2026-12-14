@@ -1,3 +1,6 @@
+// snapshot at the time of investigation; the decision it produced is recorded in
+// docs/FIX-LOG.md. May reference paths or signatures that no longer exist — read it as
+// evidence, not as a test.
 // Round-2 reviewer probe (rev-glm): visibility and durability of thread/inject_items.
 //  E1  inject a foreign function_call/output pair after a COMPLETED turn -> is it model-visible?
 //  E2  thread/revert the following turn -> are earlier injected items still model-visible?

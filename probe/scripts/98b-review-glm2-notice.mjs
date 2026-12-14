@@ -1,3 +1,6 @@
+// snapshot at the time of investigation; the decision it produced is recorded in
+// docs/FIX-LOG.md. May reference paths or signatures that no longer exist — read it as
+// evidence, not as a test.
 // Round-2 reviewer probe (rev-glm): inject flow with an EXPLICIT harness notice (variant of 98).
 // Variant of the rev-minimax flow where the adapter does NOT wait for the model's reaction:
 //   item/tool/call -> answer {errorMessage:"deferred", success:false} -> wait item/completed

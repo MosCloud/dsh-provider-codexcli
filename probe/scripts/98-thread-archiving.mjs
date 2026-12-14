@@ -1,3 +1,6 @@
+// snapshot at the time of investigation; the decision it produced is recorded in
+// docs/FIX-LOG.md. May reference paths or signatures that no longer exist — read it as
+// evidence, not as a test.
 #!/usr/bin/env node
 // What can a client do about the threads it creates showing up in the Codex app?
 //

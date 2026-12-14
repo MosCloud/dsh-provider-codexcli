@@ -46,6 +46,13 @@ const steps = [
     args: [tsc, '-p', 'tsconfig.build.json'],
   },
   {
+    // `lib/` is tracked so a linked checkout works without a build; this is what keeps the
+    // tracked output honest, and it has to run after `build`.
+    name: 'built output is current',
+    command: process.execPath,
+    args: ['scripts/check-lib-current.mjs'],
+  },
+  {
     name: 'version guard',
     command: process.execPath,
     args: ['scripts/check-versions.mjs'],

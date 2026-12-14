@@ -1,3 +1,6 @@
+// snapshot at the time of investigation; the decision it produced is recorded in
+// docs/FIX-LOG.md. May reference paths or signatures that no longer exist — read it as
+// evidence, not as a test.
 #!/usr/bin/env node
 // Does an isolated CODEX_HOME keep DSH's threads out of the user's Codex app?
 //

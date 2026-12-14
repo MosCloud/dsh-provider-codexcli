@@ -1,3 +1,6 @@
+// snapshot at the time of investigation; the decision it produced is recorded in
+// docs/FIX-LOG.md. May reference paths or signatures that no longer exist — read it as
+// evidence, not as a test.
 // Review probe (zero inference): validate MASTER §6.1 name rules, §6.2 builtin
 // shadowing, §5.4 settings mutability, and §4.1 experimental method gating.
 // No turn/start is ever sent => no model tokens are consumed.

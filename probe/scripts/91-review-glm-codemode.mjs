@@ -1,3 +1,6 @@
+// snapshot at the time of investigation; the decision it produced is recorded in
+// docs/FIX-LOG.md. May reference paths or signatures that no longer exist — read it as
+// evidence, not as a test.
 // Reviewer probe (rev-glm): can code mode be switched off so that dynamicTools are
 // advertised as plain function tools (no `functions.exec` wrapper, hence no 30 s exec yield)?
 // Each variant starts one turn with experimentalRawEvents and interrupts the turn as soon as

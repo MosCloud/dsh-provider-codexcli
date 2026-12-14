@@ -1,3 +1,6 @@
+// snapshot at the time of investigation; the decision it produced is recorded in
+// docs/FIX-LOG.md. May reference paths or signatures that no longer exist — read it as
+// evidence, not as a test.
 // Reviewer probe (rev-glm): parallel dynamic tool calls inside one `functions.exec` program.
 //  V1: hold both calls for 5 s, then answer BOTH  -> does the turn continue?
 //  V2: hold both calls, answer ONLY the first     -> what happens to the second and to the turn?

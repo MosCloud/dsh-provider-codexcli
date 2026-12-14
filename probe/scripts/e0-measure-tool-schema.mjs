@@ -1,3 +1,6 @@
+// snapshot at the time of investigation; the decision it produced is recorded in
+// docs/FIX-LOG.md. May reference paths or signatures that no longer exist — read it as
+// evidence, not as a test.
 // E0: measure the REAL DSH tool-schema cost in codex input tokens.
 // One process, two ephemeral threads, one trivial turn each:
 //   A = control (0 dynamicTools)      B = experiment (real DSH ToolSchema[], 53 tools)

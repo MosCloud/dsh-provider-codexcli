@@ -1,3 +1,6 @@
+// snapshot at the time of investigation; the decision it produced is recorded in
+// docs/FIX-LOG.md. May reference paths or signatures that no longer exist — read it as
+// evidence, not as a test.
 // Reviewer probe (rev-glm, MASTER review). 5 model requests total.
 //  P3  what does the model actually see when DSH tools are named like codex built-ins (shadowing evidence)?
 //  P4  do two fresh threads with an IDENTICAL dynamicTools prefix share prompt cache on their first request?

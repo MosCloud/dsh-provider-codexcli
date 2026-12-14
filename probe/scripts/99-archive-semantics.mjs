@@ -1,3 +1,6 @@
+// snapshot at the time of investigation; the decision it produced is recorded in
+// docs/FIX-LOG.md. May reference paths or signatures that no longer exist — read it as
+// evidence, not as a test.
 #!/usr/bin/env node
 // Pin down what archiving and sectioning actually do to `thread/list`, which is what the
 // Codex app renders. Runs against an isolated CODEX_HOME so the reader's own Codex state

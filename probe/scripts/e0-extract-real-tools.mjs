@@ -1,3 +1,6 @@
+// snapshot at the time of investigation; the decision it produced is recorded in
+// docs/FIX-LOG.md. May reference paths or signatures that no longer exist — read it as
+// evidence, not as a test.
 // E0 step 1: load the REAL DSH tool plugins and capture the ToolDefinitions they register.
 // Read-only: imports compiled lib/index.js from the installed DSH, calls apply() with a stub context
 // and an auto-filled Config (schemastery defaults + type-appropriate values for required fields),

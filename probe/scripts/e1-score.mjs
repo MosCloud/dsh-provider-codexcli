@@ -1,3 +1,6 @@
+// snapshot at the time of investigation; the decision it produced is recorded in
+// docs/FIX-LOG.md. May reference paths or signatures that no longer exist — read it as
+// evidence, not as a test.
 // E1 scorer (rev-glm): score pragma compliance and hold behaviour from reviewer-format NDJSON logs
 // (one JSON object per line: {t: <ms since start>, ...frame}). No model requests are made.
 //

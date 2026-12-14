@@ -1,3 +1,6 @@
+// snapshot at the time of investigation; the decision it produced is recorded in
+// docs/FIX-LOG.md. May reference paths or signatures that no longer exist — read it as
+// evidence, not as a test.
 // Reviewer probe (rev-glm, MASTER review), zero inference:
 //  (1) count server-accepted client methods: non-experimental TS vs experimental TS vs JSON Schema
 //  (2) generator file counts with / without --experimental

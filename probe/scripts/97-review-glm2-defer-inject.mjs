@@ -1,3 +1,6 @@
+// snapshot at the time of investigation; the decision it produced is recorded in
+// docs/FIX-LOG.md. May reference paths or signatures that no longer exist — read it as
+// evidence, not as a test.
 // Round-2 reviewer probe (rev-glm): evaluate the alternative flow proposed by rev-minimax:
 //   item/tool/call -> answer IMMEDIATELY {errorMessage:"deferred", success:false}
 //   -> let the turn end -> next stream(): thread/inject_items [function_call, function_call_output]

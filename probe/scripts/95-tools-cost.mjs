@@ -1,3 +1,6 @@
+// snapshot at the time of investigation; the decision it produced is recorded in
+// docs/FIX-LOG.md. May reference paths or signatures that no longer exist — read it as
+// evidence, not as a test.
 // Verify: cost of dynamicTools. Two ephemeral threads in one process:
 // A = 0 tools, B = 30 DSH-scale tools. One trivial turn each.
 import { spawn } from 'node:child_process'

@@ -1,3 +1,6 @@
+// snapshot at the time of investigation; the decision it produced is recorded in
+// docs/FIX-LOG.md. May reference paths or signatures that no longer exist — read it as
+// evidence, not as a test.
 // Reviewer probe (rev-glm): two turns in flight on ONE app-server process.
 // T1 holds a dynamic tool call; T2 (another thread, same process) must run to completion meanwhile.
 import { spawn } from 'node:child_process'

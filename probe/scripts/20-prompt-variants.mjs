@@ -1,3 +1,6 @@
+// snapshot at the time of investigation; the decision it produced is recorded in
+// docs/FIX-LOG.md. May reference paths or signatures that no longer exist — read it as
+// evidence, not as a test.
 #!/usr/bin/env node
 // Probe #3: what actually shrinks `codex debug prompt-input` (i.e. what wrapper text
 // can be removed from a request). Runs several config variants and reports item sizes.

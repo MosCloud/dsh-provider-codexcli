@@ -1,3 +1,6 @@
+// snapshot at the time of investigation; the decision it produced is recorded in
+// docs/FIX-LOG.md. May reference paths or signatures that no longer exist — read it as
+// evidence, not as a test.
 // Decisive probe: hold the item/tool/call server-request open for N seconds,
 // then answer. If the turn continues, a DSH adapter can pause mid-turn,
 // surrender the tool call to DSH's own agent loop, and resume on the next
