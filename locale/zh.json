@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "通过 codex CLI 使用 OpenAI 模型",
+    "description": "新增一条 OpenAI 模型路由，推理经本机已登录的 codex CLI 发出，不创建新的 OAuth 登录态。",
+    "detail": "docs/DETAIL.md"
+  }
+}

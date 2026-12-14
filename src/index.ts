@@ -1,0 +1,396 @@
+/**
+ * Bundle entry: registers the tool-free chat route backed by the local codex
+ * CLI.
+ *
+ * @module dsh-provider-codexcli
+ */
+
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+
+import type {} from '@deepseek-ai/cordis-plugin-loader'
+import type {} from '@deepseek-ai/dsh-settings'
+import type { Context, Volatile } from '@deepseek-ai/cordis'
+import z from '@deepseek-ai/schemastery'
+
+import { CodexAppServer } from './appserver.ts'
+import { CodexChatAdapter } from './adapter.ts'
+import type { RouteProfile } from './adapter.ts'
+import { ModelCatalog } from './catalog.ts'
+import { loadBindings, saveBindings, type PersistedBindings } from './bindings.ts'
+
+/** The file policy the harness keeps per session, as far as this route needs it. */
+interface SandboxPolicyService {
+  resolve(request: { session?: unknown; mode?: string }): {
+    mode: string
+    workspaceRoot: string
+  }
+}
+
+/** Host services this bundle requires before `apply` runs. */
+export const inject = ['llm']
+
+/** Row id this bundle's patch declares; also the settings namespace. */
+const name = 'dsh-provider-codexcli'
+
+/** One route this bundle registers. */
+export interface RouteConfig {
+  /** Label the model selector shows. */
+  displayName: string
+  /** Whether the route declares the harness's tools to the model. v1.0 ships `false`. */
+  tools: boolean
+  /** Codex service tier id; `default` unless Fast is enabled deliberately. */
+  serviceTier: string
+}
+
+/**
+ * Bundle settings.
+ *
+ * Every field is volatile on purpose: a settings document describes volatile
+ * references only, and this bundle's configuration surface reads its values from
+ * that description. Reading through `Volatile#get()` per operation also means a
+ * saved change applies without re-running `apply`.
+ */
+export interface Config {
+  /** Routes to register, keyed by the provider id they appear under. */
+  routes: Volatile<Record<string, RouteConfig>>
+  /** `codex` executable; unset uses `PATH`. */
+  codexBin: Volatile<string | undefined>
+  /** Thread working directory; unset uses the workspace. */
+  cwd: Volatile<string | undefined>
+  /** Minutes a catalogue snapshot stays usable before a background re-probe. */
+  modelCacheTtlMinutes: Volatile<number>
+  /** Minutes an unused thread stays pooled. */
+  idleRecycleMinutes: Volatile<number>
+  /** Upper bound on pooled threads. */
+  maxThreads: Volatile<number>
+  /** Model ids this route serves; empty serves every model the CLI reports. */
+  models: Volatile<string[]>
+  /** Token the configuration surface bumps to ask for a real CLI re-probe. */
+  refreshToken: Volatile<number>
+  /**
+   * Group name the Codex app should file this route's threads under.
+   *
+   * Empty leaves them where they land, which is what makes them show up beside the
+   * reader's own conversations.
+   */
+  threadSection: Volatile<string>
+}
+
+/** Validated schema for {@link Config}. */
+export const Config = z.object({
+  routes: z.dict(z.object({
+    displayName: z.string(),
+    tools: z.boolean().default(false),
+    serviceTier: z.string().default('default'),
+  })).default({}).volatile(),
+  codexBin: z.string().description('codex executable; leave empty to use PATH').volatile(),
+  cwd: z.string().description('Thread working directory; leave empty to use the workspace').volatile(),
+  modelCacheTtlMinutes: z.number().min(1).default(60).volatile(),
+  // An hour, not ten minutes: a recycled binding costs a `thread/resume` at worst, but
+  // the window it leaves is what turns one conversation into several in the Codex app.
+  idleRecycleMinutes: z.number().min(1).default(60).volatile(),
+  // Bindings are ~200 bytes each and hold no CLI-side resource: a thread lives in the
+  // rollout store whether or not this map remembers it. 32 is enough that ordinary
+  // session churn never evicts a conversation that is still being resumed.
+  maxThreads: z.number().min(1).default(32).volatile(),
+  models: z.array(z.string()).default([]).volatile(),
+  refreshToken: z.number().default(0).volatile(),
+  threadSection: z.string().default('DSH')
+    .description('Group the Codex app files these threads under; empty leaves them unfiled')
+    .volatile(),
+})
+
+const execFileAsync = promisify(execFile)
+
+async function readCodexVersion(bin: string): Promise<string> {
+  try {
+    const { stdout } = await execFileAsync(bin, ['--version'], { timeout: 15_000 })
+    const match = /(\d+\.\d+\.\d+)/.exec(stdout)
+    if (match?.[1] !== undefined) return match[1]
+  } catch {
+    // Falls through to the unknown marker below.
+  }
+  return '0.0.0'
+}
+
+/**
+ * Register one adapter instance per configured route.
+ *
+ * Instances must stay separate: `LlmRuntime` passes `replayState` between a
+ * historical provider and the target only when both are served by the exact
+ * same adapter instance, so one shared instance would hand a tool-free
+ * `threadId` to a tool-bearing route.
+ * @param ctx - plugin context providing `llm`.
+ * @param config - validated bundle settings.
+ */
+export function apply(ctx: Context, config: Config): void {
+  // Registering the namespace is what puts this entry into the settings
+  // document that `describe()` reports; without it the Client half cannot find
+  // our values at all. `auto: false` suppresses the *auto-generated* form, which
+  // is right here because the bundle ships its own Settings section.
+  // The settings namespace is the loader row id, which is what configuration
+  // surfaces address; the plugin name is only the fallback for a bare mount.
+  ctx.inject(['settings'], (child) => {
+    child.effect(() => child.settings.configure({ auto: false }, ctx.fiber))
+  })
+  const settingsNs = ctx.fiber.entry?.options.id ?? name
+
+  // A save that only touches volatile fields does NOT recompose the plugin — the
+  // loader commits the new values in place (cordis-plugin-loader/src/config/entry.ts:158-166)
+  // — so anything captured at activation keeps that value until the row is reloaded.
+  // `routes` is the one value that genuinely needs a reload (it decides which adapters
+  // exist); everything the panel edits is read through `Volatile#get()` at use time.
+  const routeConfig = config.routes.get()
+  /**
+   * Re-probe the CLI when the configuration surface asks for a refresh.
+   *
+   * The settings document reports its own updates, so a token bump becomes a
+   * catalogue read without the plugin ever writing configuration itself.
+   */
+  let seenRefreshToken = config.refreshToken.get()
+  ctx.on('settings/document-updated', () => {
+    const token = config.refreshToken.get()
+    if (token !== seenRefreshToken) {
+      seenRefreshToken = token
+      void catalog.refresh()
+    }
+    // The binary is a live setting. A child started from the previous one cannot be
+    // re-pointed, so it is stopped and the next request starts the new one; the
+    // threads live in that child, which is the honest cost of changing it.
+    if (server !== undefined && runningBin !== undefined && runningBin !== configuredBin()) {
+      ctx.logger.warn(`codex-cli: binary changed to "${configuredBin()}"; restarting the app-server`)
+      // The notice is kept until the replacement starts, so a turn that was already
+      // running can say why it died instead of reporting an anonymous transport error.
+      retire(`the codex binary changed to "${configuredBin()}", so this turn was cancelled`)
+    }
+  })
+
+  const cwd = config.cwd.get() ?? process.cwd()
+  /** The bin the running child was started with, to notice a change of setting. */
+  let runningBin: string | undefined
+  /** Told to the turn that dies because its child was swapped underneath it. */
+  let stopNotice: string | undefined
+  /** Set once the plugin is being unloaded, so a start in flight cleans up after itself. */
+  let disposed = false
+  let server: CodexAppServer | undefined
+  let starting: Promise<void> | undefined
+  const catalog = new ModelCatalog(() => server, () => config.modelCacheTtlMinutes.get() * 60_000)
+  /** The configured binary, read live: saving it must not need a reload. */
+  const configuredBin = (): string => config.codexBin.get() ?? 'codex'
+  /**
+   * Give up the current child, remembering why.
+   *
+   * Shared by the settings handler and by the start-up race: both discover that the
+   * child on hand is the wrong one, and both owe a running turn an explanation.
+   * @param reason - appended to the failure a running turn reports.
+   */
+  const retire = (reason: string): void => {
+    const stale = server
+    if (stale === undefined) return
+    server = undefined
+    runningBin = undefined
+    stopNotice = reason
+    void stale.stop().catch(() => { /* the child may already be gone */ })
+  }
+
+  /** Lazily spawn the child so a dormant bundle costs nothing. */
+  const ensureServer = async (): Promise<CodexAppServer> => {
+    // A child that has exited cannot answer anything: reuse would fail every turn
+    // until the plugin is reloaded, and nothing else clears this reference.
+    if (server !== undefined && !server.running) {
+      ctx.logger.warn('codex-cli: the app-server is gone; starting a new one')
+      server = undefined
+      runningBin = undefined
+    }
+    if (server !== undefined) return server
+    if (disposed) throw new Error('codex-cli: the plugin is shutting down')
+    // Two attempts: the child can be retired while it is starting (the binary changed
+    // mid-start), and the caller deserves a working child rather than a failure that
+    // only a later request would repair.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (disposed) break
+      if (starting === undefined) {
+        starting = (async () => {
+          const bin = configuredBin()
+          const version = await readCodexVersion(bin)
+          const instance = new CodexAppServer({ bin, cwd, logger: ctx.logger, clientVersion: version })
+          await instance.start()
+          if (disposed) {
+            // The plugin was unloaded while this child was starting. Nobody owns it now,
+            // so it is stopped here — writing it into `server` would leak a process that
+            // the shutdown effect has already run past.
+            ctx.logger.debug('codex-cli: started during shutdown; stopping the child')
+            await instance.stop()
+            return
+          }
+          server = instance
+          runningBin = bin
+          stopNotice = undefined
+          ctx.logger.debug(`codex-cli: app-server ready (${instance.userAgent ?? 'no user agent'})`)
+          if (configuredBin() !== bin) {
+            // The setting changed while this child was starting: it is already stale, so
+            // retire it here instead of waiting for a request to notice.
+            ctx.logger.warn(`codex-cli: binary changed to "${configuredBin()}" during start; restarting`)
+            retire(`the codex binary changed to "${configuredBin()}", so this turn was cancelled`)
+            return
+          }
+          await catalog.refresh()
+        })().finally(() => { starting = undefined })
+      }
+      await starting
+      if (server !== undefined) return server
+    }
+    throw new Error('codex-cli: app-server failed to start')
+  }
+
+  const routes = Object.entries(routeConfig)
+  const profiles: RouteProfile[] = routes.map(([provider, route]) => ({
+    provider,
+    displayName: route.displayName,
+    serviceTier: route.serviceTier,
+  }))
+
+  // The reader picks one of three file policies in the conversation; the harness keeps it
+  // per session and enforces it on its own tools. Reading it here is what makes the choice
+  // mean the same thing on this route instead of being silently overridden.
+  let sessionSurface: ((sessionId: string | undefined) => {
+    mode: 'read-only' | 'workspace-write' | 'danger-full-access'
+    cwd: string
+  } | undefined) | undefined
+  ctx.inject(['sessions', 'sandboxPolicy'], (scope) => {
+    sessionSurface = (sessionId) => {
+      if (sessionId === undefined) return undefined
+      const session = scope.sessions.get(sessionId as never)
+      if (session === undefined) return undefined
+      // The policy package ships a `types` entry it does not actually contain, so its
+      // module augmentation never reaches us; read the service through the untyped
+      // accessor and narrow the answer here instead.
+      const service = scope.get('sandboxPolicy') as SandboxPolicyService | undefined
+      const resolved = service?.resolve({ session })
+      if (resolved === undefined) return undefined
+      const mode = resolved.mode
+      if (mode !== 'read-only' && mode !== 'workspace-write' && mode !== 'danger-full-access') return undefined
+      // `workspaceRoot` is the session's own directory — the same root the harness enforces
+      // on its tools, and the one its own text tells the model about. Reading it here keeps
+      // the CLI in the same tree instead of the deployment directory.
+      const cwd = resolved.workspaceRoot
+      if (typeof cwd !== 'string' || cwd.length === 0) return undefined
+      return { mode, cwd }
+    }
+  })
+  const adapters: CodexChatAdapter[] = []
+  for (const profile of profiles) {
+    if (routeConfig[profile.provider]?.tools === true) {
+      // The tool route lands in v1.1; refuse loudly rather than silently
+      // running a chat-shaped thread under a tools label.
+      ctx.logger.warn(`codex-cli: route "${profile.provider}" requests tools, which v1.0 does not implement; registering it as tool-free`)
+    }
+    const adapter = new CodexChatAdapter(
+      profile,
+      () => server,
+      catalog,
+      {
+        // Getters, not snapshots: a settings write updates these volatile
+        // references in place, so the change applies without a reload.
+        cwd: () => config.cwd.get() ?? process.cwd(),
+        idleRecycleMs: () => config.idleRecycleMinutes.get() * 60_000,
+        maxThreads: () => config.maxThreads.get(),
+        enabledModels: () => config.models.get(),
+        threadSection: () => config.threadSection.get(),
+        onBindingChanged: () => { schedulePersist() },
+        bindingsReady: () => ready,
+        sessionSurface: (sessionId) => sessionSurface?.(sessionId),
+        ensureServer,
+        serverStopNotice: () => stopNotice,
+      },
+      180_000,
+      ctx.logger,
+    )
+    adapters.push(adapter)
+    ctx.effect(() => ctx.llm.registerAdapter([profile.provider], adapter), `codex-cli: route ${profile.provider}`)
+  }
+
+  ctx.effect(() => ctx.llm.registerConfigurableProviders(profiles.map(profile => ({
+    provider: profile.provider,
+    displayName: profile.displayName,
+    settingsNs,
+    settingsPath: ['routes', profile.provider],
+    // The route ships with defaults, so it is the adapter's own, not a route
+    // that only configuration introduced. `declared: true` means the latter and
+    // makes the page treat the row as a user-added candidate.
+    declared: false,
+    // Authentication lives entirely in the CLI; nothing to sign in to here.
+    nativeAuth: { env: [], oauth: false },
+  }))), 'codex-cli: provider directory')
+
+  // Bindings outlive this process: without them a restart starts a second conversation
+  // in the Codex app for every session that was mid-flight. Restored entries are marked
+  // and their counters are checked against the CLI on first use.
+  const saveState = { timer: undefined as ReturnType<typeof setTimeout> | undefined, pending: false }
+  const persist = (): void => {
+    // Restored entries first, live ones over them: a binding this process has touched is
+    // newer than the record it came from.
+    const bindings: PersistedBindings = { ...restored }
+    for (const adapter of adapters) Object.assign(bindings, adapter.exportBindings())
+    void saveBindings(bindings)
+  }
+  const schedulePersist = (): void => {
+    // One write per burst of activity, not one per turn: the file only has to be recent
+    // enough that a restart resumes the conversation instead of starting a new one.
+    if (saveState.pending) return
+    saveState.pending = true
+    saveState.timer = setTimeout(() => {
+      saveState.pending = false
+      saveState.timer = undefined
+      persist()
+    }, 1_000)
+    saveState.timer.unref?.()
+  }
+  // The restored record is kept: the map in memory is capped by `maxThreads`, so writing
+  // only the map would shrink the file to that cap on the first turn after a restart and
+  // lose the rest of the bindings — the very loss this file exists to prevent.
+  const restored: PersistedBindings = {}
+  const ready = loadBindings().then(record => {
+    Object.assign(restored, record)
+    for (const adapter of adapters) adapter.importBindings(record)
+    if (Object.keys(record).length > 0) ctx.logger.debug(`codex-cli: restored ${Object.keys(record).length} thread binding(s)`)
+  }).catch(() => { /* no record is the same as an empty one */ })
+  ctx.effect(() => () => {
+    if (saveState.timer !== undefined) clearTimeout(saveState.timer)
+    // Best effort, not a guarantee: `saveBindings` is asynchronous, so a process that
+    // exits immediately after unload may not finish the rename. The cost of losing it is
+    // one extra conversation in the Codex app, never a lost conversation.
+    persist()
+  }, 'codex-cli: persist thread bindings')
+
+  // Warm the child and the catalog once, so the first user turn does not pay
+  // cold start. Failures stay logged instead of blocking activation.
+  void ensureServer().catch((error: unknown) => {
+    ctx.logger.warn('codex-cli: app-server did not start during activation')
+    ctx.logger.warn(error)
+  })
+
+  ctx.effect(() => {
+    // A fixed beat, not the TTL: the TTL is a live setting, and rebuilding the timer
+    // on every save would be a second copy of the same state.
+    const timer = setInterval(() => {
+      // Bringing the child back is part of the tick: a stopped or crashed process must
+      // not leave the route serving an empty catalogue forever.
+      void ensureServer().then(() => catalog.refreshIfStale()).catch(() => { /* logged at start */ })
+    }, 15_000)
+    timer.unref?.()
+    return () => { clearInterval(timer) }
+  }, 'codex-cli: catalog refresh')
+
+  ctx.effect(() => () => {
+    disposed = true
+    const instance = server
+    server = undefined
+    runningBin = undefined
+    if (instance !== undefined) void instance.stop()
+  }, 'codex-cli: app-server shutdown')
+
+  // No credential is ever resolved here: the route reports `nativeAuth` with an
+  // empty environment so the Models page never offers one.
+}

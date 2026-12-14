@@ -1,0 +1,19 @@
+# Installed dependencies — restored with `npm ci`.
+node_modules/
+
+# macOS metadata.
+.DS_Store
+
+# Generated protocol material under probe/: re-creatable with
+# `codex app-server generate-ts` and `generate-json-schema`, and never read at runtime.
+probe/app-server-ts/
+probe/codex-schema/
+
+# Captured CLI output kept as evidence during investigation. Large, and some of it
+# contains the account's own auth material.
+probe/auth/
+probe/logs/
+
+# Scratch output from probe runs.
+/tmp-probe/
+*.tmp

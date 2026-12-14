@@ -1,0 +1,1447 @@
+# 修复推进记录（逐点验收）
+
+规则：每点实现 → `npm run verify` → 三位评审（Kimi / GLM / MiniMax）确认 → 记录 → 才做下一点。
+
+## P1-1 焦点可见性 —— 已通过
+
+- 改动：`client.js` 的 `field` 删除 `outline: 'none'`（改为注释说明不得覆盖全局焦点环）。
+- 静态断言：`d0-client-render-smoke.mjs` 新增 `assert !/outline:\s*'none'/`，输出 `no outline override: true`。
+- `npm run verify`：5/5 通过。
+- 运行时验证（真实页面 Tab 走查）：复选框获得焦点时出现高亮框；数字输入框（`模型目录缓存` = 60）出现 2px 蓝色焦点环。截图证据：`/tmp` 临时记录，见会话。
+- 三位评审：**全部通过**。共同残余：verify 只做渲染断言，CSS 可见性属人工走查，不得记为"自动化已测"。
+- 采纳的补充建议：静态断言（MiniMax）+ 明暗主题各走查一次（Kimi，待后续批次补）。
+
+## P1-2 卡片令牌 —— 已通过（含两点内修正）
+
+- 改动 `client.js:114-142`：`cardBg → cardFill(settings-card-fill)`；新增 `radiusXl` 并用于卡片圆角（原 `radiusMd`）；兜底值校正为 `sm 8 / md 12 / xl 20`（与 `base.css:18-22` 一致）。
+- 依据：`base.css:32` 中 `settings-card-fill` 是 `bg-layer-2` 的别名 ⇒ **底色视觉零变化，属语义修正**；唯一视觉变化是圆角 12→20。行分隔线保持 `border-l2`（系统同行如此，`GeneralSection.module.css:51`）。
+- 点内修正（评审提出并采纳）：
+  1. 代码字体由 `--dsh-font-family-code` 改为 **`--ds-font-family-code`**——前者是用户输入列表（通常未设），主题在 `base.css:31` 才合成出可用值；
+  2. 令牌表上方补充说明"兜底值镜像 `base.css`，非第二真源"；`radiusMd` 标注"由 P1-3 消费"。
+- 新增静态断言（`d0-client-render-smoke.mjs`）：`radius fallbacks mirror base.css`、`code font token`——把兜底值漂移变成可自动拦截的回归。
+- `npm run verify`：5/5 通过。
+- 三位评审：**全部通过**。共同残余：圆角 12→20 的观感属人工验收；明暗主题各需一次视觉走查（并入最终批次）。
+
+## P1-3 列表框架令牌化 —— 已通过
+
+- 改动 `client.js:303-316`：`listBox` 边框 → `0.5px ${T.cardStroke}`、圆角 `10 → T.radiusMd`（兑现 P1-2 悬空令牌）；`listRow` 分隔线 → `0.5px ${T.border}`。
+- 依据（三位各自核实）：系统嵌套模型条目外框为 **0.5px + `border-l4`**（`ModelsSection.module.css:678-686`），行分隔为 `border-l2`（同文件 `:423,542`；`GeneralSection.module.css:49-52`）。l2/l3/l4 强度递增（浅色主题 0.10/0.12/0.16）。
+- 现状：`grep rgba(127` 除三处 `var()` 兜底外零命中。
+- **新增不变式断言**（采纳 MiniMax）：先剥离所有 `var(--x, …)` 形式，再断言剩余源码不含任何颜色字面量——"每个颜色字面量都必须是令牌兜底"。实测 `no bare colour literals: true`。这条覆盖整类回归，而不只是本点。
+- `npm run verify`：5/5。
+- 三位评审：**全部通过**。保留 0.5px（GLM/Kimi：系统本身全用 0.5px，改 1px 反而偏离）。
+- 转入 P2 批次的建议项：
+  1. 细线宽度改用 DPR 感知令牌 `var(--dsh-hairline-width, 0.5px)`（`dsh-client-ui-theme/src/client/styles.ts:12,29-31`，1× 屏得 1px、2× 得 0.5px），本文件共 6 处；
+  2. 嵌套列表圆角由 `radiusMd(12)` 改为 `radiusLg(16)`，与系统嵌套条目一致（`ModelsSection.module.css:685`）；
+  3. 补 DPR 1/2 与明暗主题的视觉走查。
+
+## P1-4 字号与层级 —— 已通过（含一次改判 + 两处修正）
+
+- 改动：`pageTitle` 20/26/600 → **18/28/500**；`pageIntro` → **14/22**（原 13/20）；`cardHeadTitle` 14/20/600 → **13/22/500**；`cardRow` padding 14 → **16px**；层级 `h1→h2`、`h2→h3`。
+- **改判记录**：GLM 首轮判"不通过"，理由是页面级说明应为 14px。主持人复核 `ModelsSection.module.css:22-27`、`AgentPresetSection.module.css:16-21` 确为 `14px/22` + tertiary，Kimi 亦改判同意 ⇒ 采纳 14px。Kimi 原引的 13px（`HostReleasePrompt.module.css:11`）属提示条，不可类推。
+- **修正两处**（Kimi/GLM 共同指出）：降级态标题 16px 残留消除——ready / loading / ErrorBoundary 三处统一复用 `pageTitle`；过时注释同步（原写 13px）。
+- **新增渲染级断言**（采纳 MiniMax 的 canary 方案）：从渲染树取 `h2/h3`，断言 `18/500` 与 `13/22/500`、且 `h2.fontSize > h3.fontSize`；断言上方注明权威源。**反向验证**：把 `pageTitle` 改回 16px → `heading scale matches settings-general: false`、退出码 1；还原后 0。
+- `npm run verify`：5/5。
+- 验收措辞（采纳 MiniMax）：*排版经渲染级断言 + 源码核对；断言覆盖 fontSize/fontWeight/层级，不含 lineHeight；DSH 无排版令牌，主题升级不自动跟随。*
+- 自定项：卡片头内边距 13/11 无系统基准（`GeneralSection.module.css:47` 将行内布局交给注册项），维持现状。
+
+## P1-5 测试夹具残留清理 —— 已通过
+
+- 改动：`e0` 删除 `preferredEffort`（形参 `:17` + 运行时成员 `:27` + 冷启动用例 `:52`）；`d0` 删除 `holdSettleMs` 与三处 `defaultEffort`（含两个模型夹具）。
+- 复查：`preferredEffort`/`holdSettleMs` 在两个脚本中零命中；`defaultEffort` 仅存于 `e0:80-84`（"档位来自 CLI"断言）与 `src/catalog.ts` 只读投影、`b0:39` 日志打印——均属正当。
+- **采纳 GLM**：`e0` 档位断言前加前提 `catalogueDefault !== undefined`，堵住"两边都是 `undefined` 仍通过"的假通过 → 新增 PASS 行 `catalog reports a default level -> low`。
+- **采纳 MiniMax**：`verify.mjs` 新增 `removed-name sweep` 步骤，硬编码清单 `['preferredEffort','holdSettleMs','hiddenModels','knownModels']`（手动维护，不由 `Config` 派生，避免与 adapter options 混淆），扫描 `client.js`、`cordis.patch.yml`、`src/`、`probe/scripts/`。
+- **反向验证（MiniMax 要求，四目标同时注入）**：
+  - 四个目标各注入一处 `holdSettleMs` → `removed-name sweep` FAIL，逐行列出四个文件，**退出码 1**；
+  - 还原 → 6/6 全绿、退出码 0。
+  这证明了四个扫描目标都没有被静默跳过（sweep 最可能的失效方式）。
+- 记录为技术债：probe 为 `.mjs`，不在 `tsconfig.json` 的 `include` 内，`checkJs` 覆盖评估延后（成本 0.5–1 天，收益与本轮失效模式不匹配）。
+
+## P1-6 刷新结果如实上报 —— 已通过（含一次反对后的重构）
+
+- 缺陷：`refreshCatalogue` 只看写回是否成功就报「已同步」；**冒烟在 `catalog(ok:false)` 下仍断言成功**，把缺陷固化了。
+- 重构：判定不再是单值分支，而是**可组合事实**
+  ```js
+  function syncReport(restored, observed, changed) {
+    const keys = []
+    if (observed === undefined) keys.push('syncFailed')
+    else keys.push(changed ? 'synced' : 'syncUnchanged')
+    if (restored !== true) keys.push('syncRestoreFailed')
+    const tone = observed === undefined || restored !== true ? 'error' : changed ? 'success' : 'info'
+    return { keys, tone }
+  }
+  ```
+  - 读取失败与恢复失败**同时发生时两条都显示**，不会互相掩盖（Kimi 反对点）；
+  - `syncLeftOpen` → 改名 `syncRestoreFailed`，文案去掉"已同步"（*未能恢复原来的勾选：当前为全部启用*），色调 error（MiniMax P3）；
+  - `changed` 由长度比较改为 **id 集合比较**（GLM：同数替换会误报"未发现变化"）。
+- 自动化：五个分支各有断言 + **读取次数**断言（预算耗尽必须 5 次、发生变化即 1 次退出）：
+  `read failed…` / `a grown catalogue…` / `an identical catalogue…` / `both failures are stated…` / `a failed write-back…`。
+- **测试接缝（MiniMax 提议）**：仅在上述场景内把沙箱 `setTimeout` 换成即时触发版，生产代码零改动；client smoke 由 31s 回到 **6s**，其余路径仍用真实计时器。
+- `syncLeftOpen` 已进入 `removed-name` 扫描清单，旧文案不会回归。
+- verify：**6/6 通过**。
+- 已知行为（记录不修）：轮询一旦检测到差异即退出，若 CLI 同一次刷新中既增又减，最终状态以该次读取为准。
+
+## P1-7 注释纠错与"重载后生效"提示 —— 已通过
+
+- 注释：`src/index.ts:115-121` 原称"volatile 型设置变更后热重载即生效"，与 `cordis-plugin-loader/src/config/entry.ts:158-166` 相反（volatile-only 保存不重挂，`apply` 期快照值永久陈旧）。改为如实描述：快照型设置走重载生效，volatile 型必须逐次 `Volatile#get()` 读取。
+- 提示：`codexBin`、`modelCacheTtlMinutes` 两项的实际语义是"进程内状态在插件加载时建立"（前者决定 `ensureServer()` 用的可执行文件，后者只影响缓存淘汰节奏），因此加 `needsReload`（*重新加载插件后生效*）。`cwd`、`maxThreads` 不加——它们每次调用都现读。
+- 自动化（三轮意见收敛的结果）：
+  1. `snapshot fields carry a reload hint` —— 计数断言 2/2，堵"提示全丢"；
+  2. `reload hint sits with the right fields` —— **子树定位断言**（MiniMax：计数法无法证明提示挂在对的字段上）。逐一取出 `codexBin`、`modelCacheTtlMinutes` 的 `label` 子树必须含 `needsReload`，`cwd`、`maxThreads` 必须不含。
+- **反向验证（两条断言互为独立）**：把 `codexBin` 的 `note` 挪到 `cwd` 后重跑——
+  ```
+  退出码: 1
+  snapshot fields carry a reload hint: true (2/2)     ← 计数法仍绿，说明它抓不到位置错误
+  reload hint sits with the right fields: false      ← 定位断言抓住
+  ```
+  还原后 `npm run verify` → **6/6 ALL PASS**，退出码 0。
+- 复审意见处理：Kimi、GLM 首轮通过；MiniMax 通过但要求把计数断言升级为子树定位（已实现，见上），另提出 T1（让两项真正生效）属机制改动，转入待确认清单，不在本轮范围内。
+- 复审加固（MiniMax 可选建议，已采纳）：`hintHome` 原本用 `textOf(label).includes(name)` 子串匹配，将来若出现 `codexBinPath` 这类前缀同名字段，`find` 会先命中错误的 label。改为**逐个子节点精确相等**（`childrenOf(label).some(child => textOf(child) === name)`）。加固后重做负向验证（note 挪给 `cwd`）→ `reload hint sits with the right fields: false`、退出码 1；还原 → 6/6 ALL PASS。
+- 三家终审：Kimi 通过（确认 `textOf` 不跨兄弟、四名无子串冲突）、GLM 通过（确认 `maxThreads` 现读语义、断言不会空过）、MiniMax 通过（确认严格比较挡住"label 未渲染"的假通过）。
+
+## P2-1 只读/忙碌态真实禁用 —— 已通过（三家一致）
+
+- 缺陷（用户可见）：文档 `writable:false` 时字段照常可编辑 → `dirty` 变真 → 保存按钮亮起 → `save()` 里 `if (!dirty || !writable) return` **静默返回，页面一个字不说**。另：保存中状态行显示「只读」（`writable` 把 `!saving` 混了进来）。
+- 状态模型一分为二：
+  ```js
+  const locked = snapshot.writable === false   // 文档权限
+  const busy = saving || refreshing === true   // 有写操作在飞
+  const writable = !locked && !busy            // 当前能否编辑/提交
+  ```
+- 字段三件套（`Text`/`Num`/`ModelPicker`）新增 `disabled`，落到原生 `input`，并**同步降视觉**（只加属性时控件仍是满强度，看着能输入）。
+- 保存/撤销 `disabled: !writable || !dirty`；刷新 `refreshing === true || locked`；状态行 `locked ? readOnly : dirty ? dirty : ''`；`refreshCatalogue` 内加只读早退（按钮 disabled 只是提示，冒烟直接调 handler）。
+- **禁用视觉三档，各指一条系统规则**（拒绝凭感觉取值）：
+  | 控件 | 值 | 先例 |
+  |---|---|---|
+  | 输入框 | `opacity .6` / `cursor default` | `dsh-client-ui-settings-models/.../ModelsSection.module.css:1100-1103` |
+  | 复选框 | `opacity .5` / `cursor default` | `dsh-client-ui-primitives/.../Checkbox.module.css:84-87` |
+  | 按钮 | `opacity .4` / `cursor default` | `dsh-client-ui-primitives/.../Button.module.css:18-21`、`ModelsSection.module.css:237-245` |
+  标签文字不弱化（系统亦然）；不加整块卡片提示（系统在智能体预设页对禁用卡片也只改指针）。
+- **行为扩张（GLM/MiniMax 待确认）**：`refreshing` 也纳入忙碌态。刷新会把 `previous` 整份写回 `models`，期间的勾选会被静默覆盖——与 P2-1 同一个"输入被吞"的缺陷族。
+- 自动化（真实渲染组件，可写/只读/保存中/刷新中四种）：
+  ```
+  writable render leaves controls enabled: true (8/8 inputs)
+  hook layout matches the panel: true (8 useState calls)
+  read-only render locks every field: true (8/8 inputs)
+  read-only render dims every field: true
+  read-only render locks save/revert/refresh: true
+  read-only render says read-only, not dirty: true
+  read-only save and refresh refuse to write: true
+  in-flight render locks fields while saving: true
+  in-flight render reports unsaved change, not read-only: true
+  refreshing render locks fields and the refresh button: true
+  refreshing render makes no status claim: true
+  ```
+- **两个必要接缝，都带守卫**（MiniMax 判定条件）：
+  1. 只读渲染必须带**非空草稿**，否则 `!dirty` 已经把按钮禁掉，`!writable` 是否生效测不出来（第一版正是这样，注入"保存按钮退回 `!dirty || saving`"**没失败**才发现断言空过）。草稿与 saving/refreshing 按 **hook 序号**注入（Section 顺序：0 snapshot / 1 catalogue / 2 known / 3 draft / 4 saving / 5 refreshing / 6 note / 7 noteTone）。
+  2. 守卫：渲染后断言 `hookIndex === 8`；命中 override 时比形状（`typeof`/`Array.isArray`/`null`）不符即响亮失败。注入一个 `useState` 两条同时触发。
+  3. 场景渲染用 `{ ...READY_SETTINGS, writable }` **新对象**，不就地改共享 fixture —— 第一版在 `finally` 里还原，handler 闭包读到还原后的 `true`，导致"处理器拒绝写入"断言在生产代码正确时也失败。
+  4. span 文本随 `walk` 收集（`spanNodes`），不再二次调用组件求值 —— 二次调用进入的是**另一份 state 快照**（实测 `enabledCount 3 / 3` vs `2 / 3`、路由渲染成 `—`），是"断言绿着、却在读另一棵树"的静默失效。
+- 注入验证（九条，退出码全 1）：ModelPicker 不下发 disabled / 只加 disabled 不降视觉 / 保存按钮退回旧条件 / 撤销按钮退回旧条件 / 刷新忽略 `locked` / 状态行退回 `!writable` / 刷新处理器去掉早退 / `save()` 去掉 `!writable` / `refreshing` 不纳入忙碌态 / hook 重排 + 形状守卫。
+- 边界记录（MiniMax 要求）：处理器早退经**直接调用**验证；`disabled` 经**渲染树**验证；**真实浏览器中 disabled 按钮不可激活未验证**（vm 沙箱无真实 DOM 事件语义）。
+- 未采纳并说明理由：`change` 不加 `if (!writable) return` —— 它只由带原生 `disabled` 的 `input` 触发，守卫在当前实现下不可达，属死代码（Kimi 认可）。
+- verify：**6/6 ALL PASS**。
+- 三家终审：Kimi 通过（0.5/0.6/0.4 三档分别合规；`change` 不加不可达守卫成立）、GLM 通过（撤回"复选框 0.4"、认可刷新期锁字段、接受保存中 <1s 的变淡闪烁）、MiniMax 通过（四条闭环；认可 `busy = saving || refreshing`，理由是刷新窗口内勾选会被静默丢弃属数据丢失而非观感）。
+- **遗留风险（MiniMax，不阻断，进待确认清单）**：`busy` 是缓解不是修复。写回仍用刷新起点的 `previous`；若有**不经过 UI 锁**的路径（Models 页写入、外部 `settings/document-updated`）在窗口内改 `models`，仍会被覆盖。真修法是最终 `mutate` 前重读 `valuesRef.current.models` 或做合并。
+
+## P2-2 删除死参数 `loadCatalogue(force)` —— 已通过（三家一致）
+
+- 缺陷：`@param force - ask the Host to re-read the CLI catalogue first.` 掩盖了一个函数体**零引用**的形参；真正触发重探的是调用方写 `refreshToken`，此参数不具备该能力。两个调用点 `loadCatalogue(true)` / `loadCatalogue()` 并存，制造"行为不同"的错觉。
+- 改法：签名改 `async () =>`，`@param` 删除，注释改为如实并**指向可验证位置**（`CodexChatAdapter.listModels` 按 `enabledModels` 过滤；强制重探由 `refreshCatalogue` 写 `refreshToken`）。不引入替代参数：让读取函数去写设置是反向依赖，且与 `refreshCatalogue` 的编排重复（GLM 补证：Remote 的 `catalog()` 本就无参，`dsh-api-settings-controller/src/models.ts:144`）。
+- 三条断言（缺一不可）：
+  ```
+  no phantom @param in the catalogue reader: true
+  catalogue reader declares no options: true
+  catalogue reader is called with no options: true (2 call sites)
+  ```
+  第三种形态（形参回来且体内读它）、第四种（调用点传实参）逐一注入，退出码全 1。声明正则**fail-closed**：形态不匹配即失败（已写进注释，防止后人改松）。
+- 未采用 MiniMax 的运行时 arity（`loadCatalogue.length === 0`）：① `loadCatalogue` 是 `Section` 内的局部 `const`，外部不可达，冒烟拿不到；② `.length` 数不到默认参数（`async (force = false)` 仍为 0），静态捕获整个形参列表更严。MiniMax 复核后撤回该建议。
+- 未把 `force` 加进 `removed-name sweep`：通用词会误伤；改用针对注记 + 签名的窄断言。
+- **同族缺陷（GLM 发现，已修）**：`client.js:510-514` 原称「`codex` 是本插件自己的 Remote，返回**未过滤**列表」——来源错（实际走 `ctx.remote.models` harness 目录面）、语义错（`src/adapter.ts:184-195` 按 `enabledModels` 过滤），且与同文件 `refreshCatalogue` 里「Host 只返回已启用模型」**自相矛盾**。已改为如实陈述并标注 `file:line`。
+- 补记（MiniMax）：`refreshCatalogue` 缺"为什么两个 op 必须在同一次 `mutate`"——拆开若中间失败，`models: []` 已持久化、限制被永久静默解除、`restore` 永不写回。已补进注释。
+- **方法论记录（MiniMax）**：此类"注释断言了代码不具备的能力"只能靠评审清单元规则兜底——*注释若断言行为，必须指向可验证的 `file:line` 或一条断言*。自动化仅能覆盖「注记指向不存在的标识符」这一子类（三方各扫，零命中）。
+- verify：**6/6 ALL PASS**。
+
+## P2-3 可访问性 —— 已通过（三家），含两处评审后的改进
+
+- 缺陷：① 刷新结果（`synced`/`syncFailed`/`refused [detail]`）只是普通 `<p>`，**读屏读不到**；② 三个复选框只有 `title="勾选模型"`，**可访问名称完全相同**。
+- 改法：
+  - 结果消息拆成**两个常驻 live region**（`role="status"`+`aria-live="polite"` / `role="alert"`+`aria-live="assertive"`），只有当前色调的那个装文本，另一个为空。两处理由都是实测过的坑：**与文字同时插入的 region 不被部分读屏播报**（Kimi）；**角色随文字变化会被 AT 缓存**（GLM）。`aria-live` 显式写出是故意冗余（`role` 已隐含），已在注释里写明"不要清理"（MiniMax）。
+  - 失败用 `alert`、其余用 `status`，对齐系统（`ModelsSection.tsx:481/495`、`SettingsDocumentAction.tsx:42`、`AgentPresetSection.tsx:136`）。
+  - 复选框 `aria-label: \`${t('toggleModel')}: ${model.id}\``（`aria-labelledby` 不可用：`nameIsRedundant` 为真时可见名**根本不渲染**，会指向空节点）。
+  - 「未保存 / 只读」状态位**不加** live 语义（持续状态，逐键播报会盖掉事件消息；三家一致认可，GLM 并指出系统 `SettingsForm.tsx:59` 的场景是"整块表单不可写"，与本页不同）。
+- 断言：
+  ```
+  outcome is announced as a live status: true
+  failure is announced as an alert: true
+  both live regions exist before there is anything to say: true
+  every checkbox names its model: true (3 boxes)
+  ```
+  命名断言是**三个 id 分别被某个 aria-label 以它为结尾**，不是"包含冒号"这种弱条件。
+- 测试接缝第三次加固（本轮暴露的问题）：形状守卫对 `undefined` 初值不再约束类型（`note` 初值 `undefined`，面板后续赋任意值，守卫不该比被测代码更严），代价是"同类型布尔重排"逃逸，故补
+  - **hook 顺序指纹** `['loading','loading','function','object','boolean','boolean','undefined','string']`（插入/改型/异类重排都会红）；
+  - **行为判别**：只有刷新会把按钮文案改成 `fetching` → `in-flight render keeps the fetch label` / `refreshing render relabels the button`，专抓 saving↔refreshing 互换。
+- 反向验证（七条，退出码全 1）：删 `role` / 删 `aria-live` / 删 `aria-label` / 错误也用 status / live region 退回条件挂载 / 插 `useState` / 纯重排 saving↔refreshing。
+- 待确认清单新增（MiniMax 发现，P3）：`load()` 在 settings 身份变化时**无条件 `setNote(undefined)`**，任何外部写入都会静默抹掉正在显示的结果消息；`change()` 里的清除是有意的，`load()` 里这条不是必需，建议删掉让 `change`/`setStatus` 独占 note 生命周期。
+- verify：**6/6 → 7/7 ALL PASS**（新增 package shape，见下）。
+
+## P2-4 `package.json.files` 移除 `docs` —— 已通过（三家，含两轮阻断修正）
+
+- 缺陷：38 个文件、约 700 kB 的评审/设计材料随插件分发（`docs/` 全是内部材料，装好的用户打不开也用不上）。
+- 改法：`files` 去掉 `docs`。
+  打包结果：**48 文件 / 789.7 kB 解包 / 322 kB 压缩 → 10 文件 / 85.5 kB / 26.3 kB**。
+- 加了**门禁步骤** `package shape`（不是只改配置）：读 `npm pack --dry-run --json` 的**真实清单**，断言
+  - 无任何 `docs/` 条目；
+  - 必需件齐全：`client.js`、`cordis.patch.yml`、`icon.svg`、`package.json`，且存在 `lib/*.js` 与 `locale/*.json`。
+  ```
+  no internal material in the tarball: true (10 files, 26 kB)
+  ```
+- 反向验证：把 `docs` 加回 `files` → `false (48 files, 314 kB)` + 逐条列出 38 个文件、退出码 1；删掉 `files` 里的 `cordis.patch.yml` → `missing: cordis.patch.yml`、退出码 1。还原 → **7/7 ALL PASS**。
+- 选择读真实清单而非只查 `files` 字段：`files` 只声明意图，`.npmignore`、glob 与 npm 隐式规则都可能让意图落空。
+
+### P2-4 修正：`docs/DETAIL.md` 必须随包（GLM 命中，阻断）
+- 缺陷：`locale/en.json:5` 与 `locale/zh.json:5` 都写着 `"detail": "docs/DETAIL.md"`。把 `docs` 整个移出 `files` 后，**真实压缩包安装**的插件详情页会显示失败 + 重试按钮，且不回退 README（本包根本没有 README）。规范原文：`dsh-agent-preset/skills/dsh-doc/references/host-plugin.md:36`（`meta.detail` 文件缺失 → 显示 failure，不回退）与 `:38`（**把详情文档所在目录保留在 `files` 里**；本地链接安装不按 `files` 过滤，所以只有打包安装能暴露）。
+- 为什么本机看不见：profile 是**本地目录链接**安装，不走 `files` 过滤。这正是"本地看着好好的、用户装着是坏的"。
+- 改法：`files` 精确放行 `docs/DETAIL.md`（不是整个目录）。详情文档 4.7 kB、无相对链接/图片引用（已核 `docs/DETAIL.md` 无 `![]()` 与 `](...)`），远低于 `pluginManager.detailMaxBytes`（默认 1 MiB）。
+- 门禁升级为**允许清单 + 依赖可达性**（MiniMax 建议的允许清单形态）：
+  - 每个打包路径必须匹配 `lib/*.js`、`locale/*.json`、`client.js`、`cordis.patch.yml`、`icon.svg`、`package.json`、`docs/DETAIL.md`，或 npm 恒含的 `README*/LICENSE*/LICENCE*/CHANGELOG*`；
+  - 从 `locale/*.json` 读 `meta.detail`，断言其指向的文件**在真实清单里**；
+  - 断言 `npm pack` 退出码为 0（Kimi：npm 失败时 stdout 也有内容，不能照读）。
+  ```
+  shipped files are all accounted for: true (11 files, 27 kB)
+  meta.detail ships in the tarball: true (docs/DETAIL.md)
+  ```
+- 反向验证（三条，退出码全 1）：去掉 `docs/DETAIL.md` → `meta.detail points at a file the tarball lacks: docs/DETAIL.md`；`files` 加 `src` → `ships unlisted: src/adapter.ts, …`；`docs` 整目录加回 → `ships unlisted:` 38 条。还原 → **7/7 ALL PASS**。
+- 最终包体：11 文件 / 90.2 kB 解包 / 28.1 kB 压缩（原 48 / 789.7 kB / 322 kB）。
+
+## P2-5 细线改 DPR 感知令牌 —— 已通过（三家），含一次分歧收敛
+
+- 缺陷：`client.js` 6 处 `border: '0.5px solid …'` 硬编码。0.5px 只在 DPR 2 下恰好等于 1 设备像素，其它档位由引擎取整，布局宽度与实际绘制宽度不一致（分数 DPR 下边缘错位）。
+- 改法：抽成令牌表一项
+  ```js
+  hairline: 'var(--dsh-hairline-width, 0.5px)'
+  ```
+  6 处统一 `${T.hairline} solid ${…}`。令牌由主题插件发布：`max(1, floor(0.5*dpr))/dpr`，并在 `(resolution: Ndppx)` 变化时重算（`dsh-client-ui-theme/src/client/styles.ts:22-35`）。
+- 断言（先剥离注释，再剥掉令牌自身，最后查裸值）：
+  ```js
+  const hairlineCode = stripComments(src)                       // 注释解释取值，不参与检查
+  const withoutHairline = hairlineCode.replace(HAIRLINE_TOKEN_ALL, '')
+  const bareHairline = /\b0\.5px\b/.test(withoutHairline)
+  const numericHairline = /(?:border|borderTop|…|borderWidth|borderTopWidth|…)\s*:\s*['"`]?0\.5\b/.test(hairlineCode)
+  ```
+  两个正则按用途拆开（`g` 给 `replace`、无 `g` 给 `test`）：带 `g` 的 `test` 会推进 `lastIndex`，原本"能工作"依赖调用顺序。
+  `numericHairline` 是 MiniMax 指出的真盲区：React 会把数字 `0.5` 渲染成 `0.5px`，绕过字面量检查；只匹配宽度属性，`opacity: 0.5` 不误伤（已验证）。
+- 反向验证（五条，退出码全 1）：一处退回字面量 / 六处全退回 / 令牌表退回裸值 / 剥掉令牌后不再使用 / `borderWidth: 0.5` 数字形式。
+- **分歧收敛（0.5px vs 1px 兜底）**：GLM 主张 0.5px（系统仅有两处令牌用法都这么写），MiniMax 主张 1px（担心 DPR 1 下被抹成 0）。GLM 用本机 Chromium 159 无头模式实测：裸 `0.5px solid` 在 DPR 1 / 1.25 / 1.5 / 2 四档**均渲染为恰好 1 个设备像素**，不发虚也不消失（引擎对正边框保留一设备像素下限）；而 `1px` 在 DPR 2 下是 2 设备像素、粗一倍。**MiniMax 复核后撤回 1px**，并补了对照表：DPR 1 两者等价、DPR 2 只有 0.5px 正确。结论：兜底保持 0.5px，注释写明实测依据与系统一致性。
+- 记录一处**我此前的夸大**（GLM 指正）：系统里用该令牌的只有 2 个 CSS 文件，另有 146 个 CSS 文件仍硬编码 0.5px。所以这是改进，不是"与系统完全一致"。
+- verify：**7/7 ALL PASS**。
+
+### P2-4 追加修正：随包详情文档的事实错误（Kimi、GLM 同时命中，阻断）
+两位评审各自核出 `docs/DETAIL.md`（**唯一随包的用户可见文档**）与实现不符，合并去重后共 5 处，逐一核实并改写：
+
+| 原文 | 事实 | 依据 |
+|---|---|---|
+| "Quota surfaced from the CLI's account state" | 没有任何配额上报；只有逐轮 token 用量映射 | `src/adapter.ts:106-140`、`:265-268`、`:361`（`type:'usage'`） |
+| "Fetch available models re-reads the Host's catalogue snapshot … and after a save" | 实际是**先解除限制 → 写 `refreshToken` 触发重探 → 再写回选择**；"after a save" 不成立（保存不写 `refreshToken`） | `client.js:536-575`、`src/index.ts:128-133` |
+| "Thinking level … otherwise falls back to the model's own default" | **不支持的档位直接报错**，不回落 | `dsh-llm/src/index.ts:915-933` 抛 `UNSUPPORTED_REASONING_EFFORT` |
+| "The Plugins page form … DSH generates an editable form" | 本包自带设置分区且 `auto: false` 关闭自动表单 | `src/index.ts:106-111`、`client.js` 的 `settings.section` |
+| "Configuration lives on the Plugins page instead" | 配置在 Settings → Codex CLI | 同上 |
+
+改写后另补两条读者必须知道的事实：面板在文档不可写时**整块只读并禁用控件**；`codexBin` 与 `modelCacheTtlMinutes` **重新加载插件后生效**（面板已标注）。
+- 机械防线：`removed-name sweep` 现在把 `docs/DETAIL.md` 纳入扫描（并把扫描扩展名加 `.md`）。负向验证：往文档里写入一个已删配置名 → `docs/DETAIL.md: preferredEffort`、退出码 1。
+- 未做的：不解析散文、不做"文档声明 vs 代码"的自动核对——这类只能靠评审（MiniMax 的元规则：注释/文档若断言行为，必须指向可验证的 `file:line` 或一条断言）。本轮的 5 处修改都已按此标注依据。
+
+## P2-6 嵌套列表圆角 `radius-md` → `radius-lg` —— 已通过（GLM、MiniMax；Kimi 见 P2-5 一并通过）
+
+- 缺陷：模型列表外框用 `--dsw-radius-md`（12px），而它嵌在卡片内（卡片是 `radius-xl` 20px）。系统对同样的嵌套用**更小的半径**让两条曲率同心：`ModelsSection.module.css:685` `.modelEntry { border-radius: var(--dsw-radius-lg) }`。
+- 改法：令牌表新增 `radiusLg: 'var(--dsw-radius-lg, 16px)'`，`listBox.borderRadius` 改用 `T.radiusLg`；同时删除已无引用的 `radiusMd`（不留死令牌），半径兜底断言从 `sm/md/xl` 改为 `sm/lg/xl`。
+- 断言（新增，之前完全没覆盖）：
+  ```
+  model list frame uses the nested radius: true
+  ```
+  做法：`walk` 收集唯一带 `overflow:'hidden'` 的裁剪框（就是模型列表外框），断言其 `borderRadius` 字面量含 `--dsw-radius-lg`。
+- 反向验证：退回 `T.radiusMd`（已删除，渲染为 `undefined`）→ `false`；改成硬编码 `'12px'` → `false`；`radius-lg` 兜底写错 16→12 → `radius fallbacks mirror base.css: false`。退出码全 1。
+- verify：**7/7 ALL PASS**。
+
+### 记录两条边界（MiniMax）
+- `stripComments` 的两条正则：`/^\s*\/\/.*$/gm` **要求整行以 `//` 开头**，所以字符串里的 `//`（如 `client.js:934` 的 `xmlns: 'http://www.w3.org/2000/svg'`）不会被剥；残余风险只有 `/\/\*[\s\S]*?\*\//g` 无锚定——将来若有字符串含 `/* … */`，其中的真实缺陷会对该检查隐形。**决定记录不改**：换成 tokenizer 级解析成本远超收益。
+- `docs/DETAIL.md` 纳入 `removed-name sweep` 只覆盖「已删标识符在文档里复活」，**不覆盖散文事实漂移**——本轮查出的 5 处（配额、刷新机制、思考档位不回落、设置入口、配置位置）sweep 会全部放行。真正兜住它们的是「逐条标注依据」这条元规则的落地执行，不是自动化。这一点已写进记录，避免后人误以为有机械防线。
+
+### P2-4 第二轮修正：随包详情文档再查出 6 处（Kimi、GLM）
+第一轮改完 5 处后两位复审又各查出问题，合并去重 6 处，**全部核实后改写**：
+
+| 原文 | 事实 | 依据 |
+|---|---|---|
+| 「本插件不获取配额」写成"CLI 在该路径不暴露配额" | CLI 有 `account/rateLimits/read`、`RateLimitSnapshot` 含 credits/balance；不可对 CLI 能力下判断 | `probe/auth/codex.strings.raw`；Kimi 引 `RateLimitSnapshot.ts:10-14` |
+| "The CLI does not emit reasoning deltas" | 协议确有 `item/reasoning/text`、`item/reasoning/summary`；只是本路由不上浮 | `probe/auth/codex.strings.raw` |
+| "the plugin never writes configuration" | 主语混了：localStorage 缓存不是配置；但刷新确实经设置服务写入 | `client.js:598-599,623` |
+| "change routes" | 面板里 routes **只读展示** | `client.js:766-772` |
+| "arrives in a later version" / "later versions activate" | 对未来的承诺；工具路由是否投入尚未决定 | 规范 `host-plugin.md:36`（只写已实现已验证的行为） |
+| "always prepends `$CODEX_HOME/AGENTS.md`" | ① `always` 过强（文件不存在时无从注入）；② `prepends` 位置错——实为 **user 角色**指令块，排 developer 指令之后、请求之前 | `probe/REPORT-codex-protocol.md:224-242` |
+| 引号内的面板文案 "applies after a plugin reload" | 界面实际是 "Takes effect after the plugin reloads" | `client.js:107` |
+
+补写三条此前缺失但读者可见的行为：**关闭模型后已在用它的会话下一次请求报错**（`src/adapter.ts:210-216`）；**对话由 CLI 落盘**（`thread/start` 的 `ephemeral: options.sessionId === undefined`，`src/adapter.ts:391`，记录在 `~/.codex/sessions`、出现在 `codex resume`）；**`$CODEX_HOME/AGENTS.md` 注入**，并说明本包已传 `project_doc_max_bytes=0` 去掉工作目录里的仓库指令、但去不掉这一份（`src/appserver.ts:56`、`probe/REPORT-codex-protocol.md:242`）。
+另修一处自相矛盾：第 1 层设置说明里同时有 "change routes" 与 "routes are shown, not edited"。
+
+`docs/DETAIL.md` 4662 → 6878 字节（`detailMaxBytes` 默认 1 MiB）。三家终审：Kimi 通过、GLM 通过、MiniMax 通过（打包门禁部分）。
+
+## P2-7 人工视觉走查 —— 已交付可执行清单（`docs/P2-7-MANUAL-WALK.md`）
+
+自动化能做的部分已经做完，剩下八条**只有真机能验**，写成"怎么做 / 算什么算过 / 算不过怎么记"：
+
+1. 细线在三档缩放（DPR 2 / 125% 或 150% / 1× 外接屏）：一条、连续、不发虚、无缺线无双线；
+2. 嵌套圆角：列表外框 16px 比卡片 20px 更"方"，四角无白色直角缺口；
+3. 只读态：五个输入框、三个复选框、三个按钮全部不可用，状态位显示"只读"而非"未保存"（最坏的失败形态是"按钮可点但静默无反应"）；
+4. **打包产物安装后**详情页能完整打开（本地链接安装不按 `files` 过滤，本机永远看不出缺失——GLM 与 MiniMax 都点名过这个盲区）；
+5. 键盘 Tab 走查：每个控件都有 2px 焦点环，顺序与视觉一致；
+6. 明暗主题对照；
+7. **读屏播报**（MiniMax 补充）：成功/未变化走`status`礼貌排队、失败走`alert`打断、编辑字段**不**播报"未保存"、复选框念出模型 id——vm 沙箱无真实 DOM 事件语义，这条只能真机验；
+8. **刷新窗口内的勾选**（MiniMax 补充，对应待确认清单里的 P3）：外部窗口在刷新期间改动会被写回覆盖且无提示，需人工确认现象。
+另记一条已知观感瑕疵不入清单：保存中 <1s 字段短暂变淡。
+
+## T3 重试/生成会向 CLI 发出 `"."` —— 已通过（三家，共四轮修正）
+
+- 缺陷（两个机制，同一后果）：
+  1. `newestUserText` 用**已发送用户消息条数**做游标，且在 `turn/start` 之前就推进。请求被 CLI 拒绝时消息已被"消费"，而 `providerRetryPolicy` 恰好对 `SERVER`/`TIMEOUT`/`TRANSPORT` 重试 2 次、且用**同一份历史**重放 → 重放时没有新消息可发。
+  2. 历史里没有**新的**用户消息时（重试、重新生成、编辑后重发、压缩后变短），切出的文本为空 → `startTurn` 用 `text.length === 0 ? '.' : text` 兜成 `"."`，等于替用户问了一个他从没问过的问题。
+- 改法（`src/adapter.ts`）：
+  ```ts
+  private pendingUserText(options, state): { text: string; commit: () => void } {
+    const users = options.messages.filter(m => m.role === 'user')
+    const fresh = users.slice(state.sentUserMessages).map(textOf).filter(t => t.length > 0)
+    const last = users.length === 0 ? '' : textOf(users[users.length - 1])
+    return {
+      text: fresh.length > 0 ? fresh.join('\n\n') : last,   // 重试＝再问一次这个问题
+      commit: () => { state.sentUserMessages = users.length }, // 由调用方在 turn/start 成功后提交
+    }
+  }
+  ```
+  - **提交时机后移**：`pending?.commit()` 放在 `await startTurn(...)` 之后，被拒绝的请求不再消费消息；
+  - **空态回退到最后一条用户消息**，而不是 `"."`；`"."` 只保留给"整段历史里确实没有用户消息"这一种情况；
+  - `commit` 用赋值而非取大：压缩后历史变短，保留旧的较大数字会让之后每一轮都被当成重复。
+- 新增探针 `probe/scripts/f0-turn-input-check.mjs`（**假 app-server**，不碰真 CLI，56 ms）：
+  ```
+  PASS  first turn carries the transcript            -> "User: hello"
+  PASS  a retry resends the question                 -> "hello"
+  PASS  a retry never sends a lone dot               -> "hello"
+  PASS  only the fresh message is sent               -> "second question"
+  PASS  a rejected turn surfaces as a failure        -> threw
+  PASS  the retry still has the message              -> "third question"
+  PASS  a compacted history resends its last         -> "hello"
+  PASS  a compacted history is never empty           -> "hello"
+  PASS  every fresh message is sent                  -> "a\n\nb"
+  PASS  no user message falls back to the placeholder-> "."
+  PASS  a stateless turn carries the transcript      -> "User: hello\n\nUser: second question"
+  PASS  reasoning effort still forwarded             -> "high"
+  ALL PASS
+  ```
+- 探针自身带**lib 新鲜度守卫**：`src/adapter.ts` 比 `lib/adapter.js` 新就直接失败——探针驱动的是构建产物，否则会出现"源码改了、探针在读旧代码"的假通过（我第一轮就是这么被骗过一次）。
+- 反向验证（把 `src/adapter.ts` 退回修改前 + 重建）：
+  ```
+  FAIL  the retry still has the message       -> "."
+  FAIL  a compacted history resends its last  -> "."
+  FAIL  a compacted history is never empty    -> "."
+  ```
+  正是用户报告的现象。还原 → **8/8 ALL PASS**（verify 新增第 6 步 `turn input check`）。
+- 过程中我自己踩的两个坑（记录以免重犯）：① 假服务器最初用 `queueMicrotask` 发通知，而适配器要等第一次 `yield` 之后才订阅，通知发给了没人 → 挂到 idle 超时；改宏任务后正常，同时把探针的空闲窗口压到 2s，让错误在秒级暴露。② 首轮走的是 `flatten`（整段历史），不是"只发新消息"——这是既有设计，探针按现实断言并注明。
+
+### T3 重构：从"重发同一问题"改为"没有新消息就重建线程"（Kimi 反对后的第二轮）
+Kimi 指出第一版不闭合：`turn/start` 成功后才提交，但 turn **随后失败**（`turn/completed` 为 failed、空闲超时、传输错误）恰好属于可重试的 `SERVER/TIMEOUT/TRANSPORT`，`dsh-llm-retry` 会用**同一份持久历史**重跑——第一版这时"重发最后一条用户消息"，CLI 线程里就多出一个**会话日志里没有**的用户轮次，且已流出的半截回答会污染后续上下文。
+
+改为**线程与历史一致性**规则：
+
+| 情形 | 判定 | 动作 |
+|---|---|---|
+| 有新用户消息 | `fresh.length > 0` | 追加发送该消息 |
+| 没有新消息（重试 / 重新生成 / 编辑后重发 / 压缩变短 / turn 失败后重试） | `fresh.length === 0` | **丢弃旧线程，用 `flatten` 的整段 transcript 开新线程** |
+| 整段历史没有任何用户文本 | — | 抛 `INVALID_REQUEST`，绝不发 `"."` |
+
+- 新增 `emptyTurn(options)`：区分"没有用户消息"与"有用户消息但全是非文本（图片/文件）"，后者明确说"本路由只发文本"；`startTurn` 里的 `text.length === 0 ? '.' : text` 兜底**整段删除**。
+- **`catalog.project` 改为恒定 `inputModalities: ['text']`**（MiniMax 的 P0）：此前若 CLI 报告某模型支持图片，我们就跟着声明图片能力，但 `turn/start` 只发一个文本块——请求装配因此跳过"把图片替换成占位文本"这一步，图片被静默丢弃。声明 text-only 后装配会把图片换成 `textOnlyImageText(ref)` 的占位文本，模型至少知道有这么个附件。
+- **`openThread` 的计数归零**（MiniMax 的 P1）：`existing?.sentUserMessages ?? 0` 这个分支在唯一调用点不可达（只在 `state === undefined` 时调用），但语义是错的——新线程没有历史。改为常量 `0` 并注明不变量。
+- **提交改为查表**：重建会替换 map 表项，原先闭包捕获的旧对象会被写在一个已不在 map 里的对象上（我第一版就有这个 bug，探针把它暴露成"之后每轮都当成重试"）。
+- 探针 `probe/scripts/f0-turn-input-check.mjs` 重写为**线程维度**（15 条）：
+  ```
+  PASS  first turn carries the transcript            -> {"threadId":"thread-1","text":"User: hello"}
+  PASS  a retry rebuilds the thread                  -> {"threadId":"thread-2","text":"User: hello"}
+  PASS  only the fresh message is sent               -> {"threadId":"thread-2","text":"second"}
+  PASS  a rejected turn surfaces as a failure        -> threw
+  PASS  the retry still has the message              -> {"threadId":"thread-2","text":"third"}
+  PASS  a compacted history rebuilds the thread      -> {"threadId":"thread-3","text":"User: hello"}
+  PASS  every fresh message is sent                  -> {"threadId":"thread-3","text":"a\n\nb"}
+  PASS  a failed turn reports an error finish        -> error
+  PASS  the retry after a failed turn rebuilds       -> {"threadId":"thread-4", transcript…}
+  PASS  no thread receives the same turn twice       -> []
+  PASS  no turn ever carries a lone dot              -> 0 dots
+  PASS  no user message is refused                   -> INVALID_REQUEST
+  PASS  an attachment-only message is refused        -> INVALID_REQUEST
+  PASS  a stateless turn carries the transcript      -> "User: hello\n\nUser: second"
+  PASS  reasoning effort still forwarded              -> "high"
+  ```
+- **两条负向验证**：① 整体退回修改前 → 3 个 `"."`、线程内重复；② 保留修复但把"重建"换回"重发最后一条" → `no thread receives the same turn twice` 报 `["c","c"]`，正是 Kimi 指出的重复轮次。还原 → **8/8 ALL PASS**。
+- 已知偏离（记为待确认）：旧线程被丢弃而不是 `thread/revert`，它会留在 `~/.codex/sessions` 里；协议没有删除方法。真正干净的做法是用 `thread/revert` 撤掉失败 turn 后重发。
+
+### T3 第三轮：两位评审同时指出的"首轮被拒"缺口 + 一个挂死
+Kimi 与 GLM 各自独立复现同一个回归：**新线程的首轮（或重建后的首轮）被 `turn/start` 拒绝时**，计数没有推进，下一次调用看到 `fresh.length > 0` 就走追加路径，只发用户文本——历史里的 assistant 回答与 `User:` 前缀全部丢失，模型在缺上下文的情况下作答且不报错。GLM 的实测输出：`"what is 1+1?\n\nand 2+2?"`。
+
+- 修法：`ThreadState` 新增 `awaitingFirstTurn`。`openThread` 置真，**turn 真正开始后**置假；为真期间一律发 `flatten` 的整段历史（线程还没接受过任何东西，谈不上"已发送"）。
+- Kimi 的另一条：`state.lastTurnId`/`lastUsed` 仍写在**捕获的旧对象**上，重建后该对象已不在 map 里。已与计数一起改为**查表更新**。
+- **顺手挖出一个挂死**：`error` 通知（非 `willRetry`）被记为 `failure` 后，等待循环里只有 `terminal !== undefined` 会跳出，而空闲超时的分支特意忽略 `failure`——于是"收到错误帧但没等到 `turn/completed`"会让请求**无限等待**。注释本来写着"会在循环后结束这一步"，但循环根本出不来。已加 `if (failure !== undefined) break`。这是我的探针覆盖 `error` 路径时挂住才发现的（`timeout` 退出码 124）。
+- 探针扩到 **23 条**，新增：首轮被拒后重试带全历史、重建后被拒后重试带全历史、以及**三条失败路径分别验收**（`turn/completed failed` → SERVER、本地空闲超时 → TIMEOUT、`error` 通知 → TRANSPORT）都必须触发重建。verify 耗时从 57 ms 涨到 5.1 s（TIMEOUT 场景要等 5 s 的轮询窗口），可接受。
+- **四条负向验证**：① 去掉 `awaitingFirstTurn` → `"what is 1+1?\n\nand 2+2?"`（正是 GLM 的复现）；② 去掉 `failure` 跳出 → 探针挂住、退出码 124；③ 去掉并发守卫 → 拒绝断言失败；④ 去掉旧线程删除 → 删除断言失败。
+- 更正上一轮的一处错误结论：我说"协议没有删除线程的方法"是**错的**，`thread/delete` 存在（`probe/codex-schema/v2/ThreadDeleteParams.json`：`{threadId, savedSideChatIds?}`）。重建时已尽力调用并吞掉失败。
+- 并发：新增 per-session in-flight 集合，同一会话第二个 `stream()` 直接 `INVALID_REQUEST`（不排队）——因为新设计下并发会让**两个**流都判定"无新消息"从而各自重建，一次重叠孤儿化两个线程。
+
+### T3 第四轮：两处测试假阳性 + 一处删除顺序风险（Kimi 反对后的修正）
+1. **三条失败路径的探针是假阳性**（Kimi）：原来只比较 `server.threads > before`，而失败尝试本身就会 `thread/start` 一次，所以"完全没重建"也会通过。改为**真的重试一次**并断言：① 新 `threadId` 与失败那次不同；② 载荷是整段 transcript；③ 失败线程里没有重复输入。
+   ```
+   PASS  failed turn (SERVER) surfaces              -> reported
+   PASS  failed turn (SERVER) retry rebuilds        -> {"threadId":"thread-14","text":"User: one\n\nUser: two"}
+   PASS  failed turn (SERVER) leaves no duplicate   -> ["User: one\n\nUser: two"]
+   PASS  no activity (TIMEOUT) retry rebuilds       -> {"threadId":"thread-16", …}
+   PASS  error notice (TRANSPORT) retry rebuilds    -> {"threadId":"thread-18", …}
+   ```
+2. **`thread/delete` 曾在新 turn 被接受前发出**（Kimi）：若随后 `turn/start` 失败，旧 rollout 已被删除——破坏"非破坏性重建"。改为**新线程开好、新 turn 接受、map 更新之后**才尽力删除。
+   新增断言：`a rejected rebuild keeps the old rollout`（重建的 turn 被拒时旧 rollout 不得消失）与 `the next attempt rebuilds cleanly`。
+   负向验证：把删除挪回 `turn/start` 之前 → `deleted` 里出现 `thread-8` 两次、断言失败。
+3. **轮询窗口写死 5 s**（Kimi 指出这是生产语义问题，不是测试问题）：改为 `Math.min(5_000, this.idleTimeoutMs)`——短空闲预算必须能被及时察觉。顺带让探针的 TIMEOUT 场景从 5.1 s 降到 152 ms，**不需要**给生产加任何测试开关（也放弃了 MiniMax 提的"替换 globalThis.setTimeout"手法，因为生产改动本身就是正解）。
+   新增断言：`no activity (TIMEOUT) respects its idle deadline`（`< 2000 ms`）。负向验证：写回 `5_000` → `5003 ms`、断言失败。
+4. 探针现为 **30 条**，`turn input check` 用时 **57 ms → 239 ms**（此前 5.1 s 的版本已被这一轮的语义修正取代）。
+
+### T3 收尾（第四轮后）
+- Kimi 通过：「三条失败路径现在都真正执行了第二次调用……未再发现同类'断言在测、实际测不到'的问题。」
+- GLM 通过；MiniMax 通过，并补了一条守卫建议：**连续失败的重建次数上界**。已实现：
+  ```
+  PASS  each failed attempt rebuilds exactly once -> +3 threads, +3 deletes
+  PASS  the recovery rebuilds exactly once        -> +4 threads, +4 deletes
+  ```
+  负向验证：让一次重试重建两次 → `a retry rebuilds the thread` 等四条断言立即失败（线程号偏移）。
+- GLM 补的两条文档限制已写入 `docs/DETAIL.md`：① 「复用会话摊薄开销」只在线程存活期间成立——空闲超过 `idleRecycleMinutes`（默认 10）或同时打开的会话超过 `maxThreads`（默认 8）后，下一条消息会新建线程并重发历史；② 本路由只声明文本能力，图片/文件以**占位文字**到达模型，只有附件没有文字的消息会被拒绝。
+- Kimi 指出的过期注释已同步：`turnText` 的头注释仍写着"重发最后一条 / `.` 兜底"，已改为三种情形（未接受过 turn → 整段 transcript；落后于会话 → 追加新消息；与会话不一致 → 调用方重建）。
+- 探针终态 **32 条**，`turn input check` **248 ms**；verify **8/8 ALL PASS**。
+- **元教训（MiniMax）**：可疑的长测试时长常常是**生产 bug**，不是测试问题。本轮 `turn input check` 从 5.1 s 降到 152 ms，靠的是修好 `Math.min(5_000, idleTimeoutMs)` 这条真实语义，而不是给测试加开关。同类第二次（第一次是 `spanTexts` 读到另一棵树）。
+- 转为待办（P1 资源/配额，按 Kimi 的定级）：生成器被提前丢弃时（`terminal === undefined && currentTurn !== ''`）尽力发 `turn/interrupt`；验收点：`return()` 后只发一次、带当前 `turnId`、已有 terminal 时不发、会话锁仍释放。
+
+## T1 `codexBin` / `modelCacheTtlMinutes` 真正生效 —— 已通过（三家）
+
+- 缺陷：两者是 volatile 设置（保存后插件不重挂），却在激活期被捕获成常量——`const bin = config.codexBin.get()`、`cacheTtlMs`。面板只能挂个"重新加载插件后生效"的提示来遮住它（P1-7 加的那条），本质是**功能缺失**。
+- 改法：
+  1. **`catalog.ts`**：`ttlMs` 由数值改为取值函数；新增 `refreshIfStale()` 与私有 `fresh`，让 TTL 在下次判定时生效，而不必重建目录对象（适配器已持有它的引用，重建会断链）。
+  2. **`index.ts`**：`configuredBin()` 每次现读；`ensureServer` 每次用当前 bin 并记下 `runningBin`；`settings/document-updated` 里若 `runningBin !== configuredBin()` → 记警告、停掉旧子进程、清空 `server`/`runningBin`，下一次请求用新 bin 重启。定时器改为固定 15 s 节拍的 `ensureServer().then(() => catalog.refreshIfStale())`。
+  3. **`adapter.ts`**：`RouteRuntime` 新增 `ensureServer`，`stream()` 改为 `await this.runtime.ensureServer()`——**这同时补上一个既有缺口**：此前激活后没有任何路径能重启死掉/被停掉的子进程，请求只会得到"app-server is not running"直到重载插件。
+  4. **`appserver.ts`**：子进程加 `error` 监听并与 `initialize` 竞速。原先没有监听——**错误的 `codexBin` 会以未捕获 `error` 事件把整个 DSH 进程掀掉**（探针就是这么崩的）。
+  5. **`client.js`**：两个字段的"重新加载插件后生效"提示与 `needsReload` 词条一并删除（两种语言各一处）。
+  6. **`docs/DETAIL.md`**：改为"每个字段保存即生效"，并写明换 bin 会停掉子进程、下一次请求用新 bin 重启（线程随之重建）。
+- 断言（新探针 `probe/scripts/g0-settings-live-check.mjs`，接真实 `apply` + 真实子进程，约 0.5 s）：
+  ```
+  PASS  a fresh snapshot is not refreshed again        -> 1 model/list call(s)
+  PASS  a lowered TTL applies with no reload           -> 2 model/list call(s)
+  PASS  the snapshot survived the refresh              -> 1 entries
+  PASS  the catalog TTL is read from the setting       -> getter present
+  PASS  the child starts during activation             -> ready
+  PASS  one adapter is registered per route            -> 1
+  PASS  the plugin watches its settings document       -> function
+  PASS  a changed binary is noticed on save            -> warn: … "/nonexistent/codex-for-probe"; restarting the app-server
+  PASS  the next request uses the new binary           -> spawn /nonexistent/codex-for-probe ENOENT
+  ```
+  客户端侧断言翻转为**不得再声称需要重载**（渲染树 0 条，源码 0 处）。
+- 反向验证（五条）：① TTL 接线退回常量 → `captured constant`；② 设置变化不检查 bin → `no warning` + 请求复用旧子进程；③ 去掉子进程 `error` 监听 → 进程被未捕获事件掀掉；④ 客户端注回 `needsReload` → 渲染断言失败；⑤ 目录 TTL 退回固定值 → 探针的"lowered TTL"断言失败。
+- 已知未覆盖（如实记录）：`g0` 的 A 段验证的是**目录对象**遵守动态 TTL，B 段验证 bin 热切换；"`apply` 把 `modelCacheTtlMinutes` 传给目录"这一行用**构建产物文本断言**兜（`modelCacheTtlMinutes.get()` 必须出现），不是行为断言——因为 `apply` 内部的目录实例不可从外部观察。
+- 顺带记录一条技术债（既有，非本轮）：`probe/scripts/b1-smoke-turn.mjs` 仍用重构前的 `CodexChatAdapter` 构造签名，仅被 `docs/M0-PROGRESS.md` 引用，未接任何 npm 脚本；`npm run smoke`(b0) 正常。
+- verify：**9/9 ALL PASS**（新增第 7 步 `settings live check`）。
+
+### T1 收尾：错误分类与可归因（MiniMax 三条）
+1. **换 bin 不停手 —— 认可，理由比"可见"更硬**：MiniMax 指出"有回合在飞则延迟重启"会让设置看起来保存了、旧进程继续服务，面板就必须重新长出一条「当前回合结束后生效」的提示——**正是刚删掉的 `needsReload` 换皮复活**。
+2. **失败要可归因**：换 bin 时正在跑的回合原本只拿到一条光秃秃的 `TRANSPORT`，看不出因果。已加 `RouteRuntime.serverStopNotice`：换 bin 时记下 `the codex binary changed to "<bin>", so this turn was cancelled`，适配器在"有错误帧、无终态帧"的路径上把它附在错误信息里；下一次成功启动时清除。
+3. **spawn 失败要分类**（`appserver.ts`）：`ENOENT` / `EACCES` → `INVALID_CONFIG`（**不在** `retryableCodes` 里，否则一个拼错的路径会白发 5 次 spawn）；其余（`EMFILE`/`ENOMEM`…）→ `TRANSPORT`。文案改为 `codex-cli: cannot start "<bin>": ENOENT`——用户看到的是他在面板里填的值，而不是 Node 的栈。
+   ```
+   PASS  the next request uses the new binary -> INVALID_CONFIG: codex-cli: cannot start "/nonexistent/codex-for-probe": ENOENT
+   ```
+   负向验证：退回抛原始 `error` → `ENOENT: spawn /nonexistent/codex-for-probe ENOENT`（未分类、未包装）、断言失败。
+4. MiniMax 关于分层的判断已记录为有意取舍：`RouteRuntime` 里"纯配置 getter"与"有副作用的 `ensureServer`"混在一起，单开一个注入对象仪式成本大于收益。
+- verify **9/9 ALL PASS**。
+
+### T1 第六轮：两位评审指出的生命周期缺口（GLM 实测 + Kimi 复核）
+1. **死掉的子进程会被永久复用**（GLM 实测）：`ensureServer` 只要 `server` 有值就直接返回，不检查存活；子进程退出时只关了 transport，没人清 `server`。结果：崩溃后每一个回合都失败到重载插件为止，心跳也救不回来。
+   修法：`CodexAppServer` 新增 `running` 访问器（`alive && !disposed && child`），`ensureServer` 发现 `!server.running` 就丢弃并重启。
+   验证：`a killed child stops reporting running` + `a dead child is replaced, not reused`（构建产物断言）；负向：去掉守卫 → `guard missing`。
+2. **换 bin / 子进程崩溃时，跑着的回合要等满 180 秒**（GLM 实测）：`stop()` 直接 `handlers.clear()`，在场回合收不到任何通知，只能走到空闲超时。
+   修法：`stop()` 与 `exit` 前向订阅者发 `transport/closed`（带原因），适配器把它当成失败帧立即结束回合。
+   验证：`a stopped child ends the turn at once`（`< 1000 ms`，否则 180 s）+ `subscribers are told the child closed`。
+3. **`stop()` 自己也会挂住**（我在加第 1 条时踩到）：`child.exitCode !== null` 对**被信号杀死**的子进程仍为 `null`，于是 `stop()` 等一个已经过去的 `exit` 事件——永久等待。已补 `child.signalCode !== null`。负向验证：去掉 → g0 以退出码 13 挂住。
+4. **启动期间换 bin 的竞态**（Kimi）：`ensureServer` 启动完成后没有复核，会把旧 bin 的实例当成新的。已加：启动成功后若 `configuredBin() !== bin` 就立即 `retire`。
+5. **目录结果跨代覆盖**（Kimi）：旧子进程的 `refresh` 可能晚于新子进程返回并覆盖快照。已在赋值前比对 `this.server() !== current` 直接丢弃。
+6. **契约统一**（Kimi vs MiniMax 的不同意见）：
+   - MiniMax 主张 `serverStopNotice` **必填**（否则构造方可以静默不带这个修复）；
+   - Kimi 指出必填会让未更新的 runtime fixture 从 `LlmError(TIMEOUT)` 变成 `TypeError`。
+   - 最终：**类型上可选 + 调用处 `?.()`**，并由 `g0` 断言**生产确实接了这个成员**（`production passes the stop notice`），另加回归 `a runtime without a notice still times out cleanly`。两条断言合起来同时满足两人的担心。
+7. 死代码清理（Kimi）：`needsReload` 移除后，`client.js` 的 `fieldNote` 样式与 `Text`/`Num` 的 `note` 入参已无消费点，一并删除。
+8. 反事实注释（Kimi）：`index.ts` 原称"激活期捕获的值都会过期"，实际只有 `routes` 真的需要重载；其余都是 `Volatile#get()` 现读。已改写。
+
+verify **9/9 ALL PASS**；`g0` **14 条**、`f0` **33 条**全 PASS。
+
+### T1 第七轮：Kimi 复核的三条（两条是实现错误，不是测试缺口）
+1. **代际守卫写错了**：我把 `const current = this.server()` 放在**等待之后**，比较 `this.server() !== current` 永远相等——旧子进程的迟到结果照样提交。改为在请求起点捕获 `origin`，提交前比对；并处理"等旧 `inflight` 结束后服务已换"的情况：重新拉取，而不是把旧快照留到下一个 15 s 节拍。
+   新增断言（构造成"慢旧/快新"两个假服务）：
+   ```
+   PASS  a late answer from the old child is discarded -> []
+   PASS  the new child fills the catalog               -> ["new-model"]
+   ```
+   负向：把守卫写成 `this.server() !== this.server()`（即 Kimi 指出的错法）→ 旧数据 `["old-model"]` 泄漏、断言失败。
+2. **启动期间换 bin 仍会多一次无意义失败**：`retire` 之后 `ensureServer` 因 `server === undefined` 抛 `app-server failed to start`，本次调用白费。改为**两次尝试**（`for attempt < 2`）：清理后在同一次调用里用新的 `configuredBin()` 重来。
+   新增断言（在真实 `apply` 的启动窗口内切换 bin）：
+   ```
+   PASS  a binary swapped mid-start is retried on the new one -> restarted true, landed true
+   ```
+   负向：退回单次尝试 → `landed false`。
+3. **A2 改为行为断言**（采纳 Kimi 的写法，未改生产接口）：在 `apply` 前包装 `ModelCatalog.prototype.refresh` 捕获实例，之后读它自己的 `ttlMs()`：
+   ```
+   PASS  the catalog TTL is read from the setting -> 3600000 then 420000
+   ```
+   负向：接线退回常量 → 两次都是常量、断言失败。
+4. **无属主注释**：`client.js` 里 `/** Applies under a field that only takes effect after the plugin reloads. */` 已删。
+5. 文档按 GLM 的措辞写明"换 bin 时正在进行的回合会失败，DSH 重试后在新二进制上继续"。
+
+`g0` 现为 **17 条**、`f0` **33 条**；verify **9/9 ALL PASS**。T1 反向验证累计 **12 条**。
+
+### T1 第八轮：卸载与启动的竞态（Kimi）+ stdin 写错误（GLM 建议）
+1. **启动中卸载会漏掉子进程**（Kimi）：清理只看 `server`，若启动还没完成，`server` 仍是 `undefined`，清理跳过；随后启动成功又写入 `server`，留下无人管理的子进程。
+   修法：`disposed` 标记——卸载时置位；启动前、每次 attempt 前、`instance.start()` 成功后三处检查。已卸载则 `await instance.stop()` 并**不写入** `server`/`runningBin`，也不刷新目录。
+   **验收用进程表**（插件内部看不出来）：探针写一个 `sleep 0.6; exec codex "$@"` 的慢二进制，卸载发生在它 sleep 期间。**这条断言后来被我撤回**——见下方"撤回与更正"。
+   ```
+   PASS  unloading mid-start leaves no child behind -> 0 child process(es), stoppedByStart true
+   ```
+   负向：去掉启动后的清理 → `1 child process(es), stoppedByStart false`（真泄漏）。这条测试因慢二进制而**确定性**，不依赖机器速度。
+2. **`running` 增加退出码判断**（Kimi 的可选加固）：`child.exitCode === null && child.signalCode === null`，覆盖 `alive = true` 与 `initialize` 返回之间的极窄退出窗口。
+3. **`child.stdin` 的错误监听**（GLM）：向已死子进程写入会抛 `EPIPE`，底层传输只监听了输出流错误，宿主会被掀掉。已加：收到 stdin 错误 → `alive = false` + 关闭通告 + 关闭传输。
+   ```
+   PASS  a request to a dead child rejects -> JSON-RPC input closed
+   ```
+   **如实记录**：这条断言证明"死子进程上的请求会失败而不是崩溃"，但**不能证明 EPIPE 监听本身**——GLM 观察到的 EPIPE 是竞态，我九次尝试都未复现，去掉监听断言仍通过。监听保留为防御，测试覆盖的是它的下游行为。
+4. 文档补三条用户可见限制（GLM）：一个会话同时只有一个回合；`~/.codex/sessions` 的记录不会被 DSH 会话清理、会持续累积；不带会话标识的辅助调用每次新开线程并支付固定开销。
+
+`g0` **19 条**、`f0` **33 条**；verify **9/9 ALL PASS**（`settings live check` 因慢二进制升到约 3.8 s）。T1 反向验证累计 **14 条**。
+
+### T1 第九轮：EPIPE 守卫从"防御代码"变成"被覆盖的路径"（Kimi 给了手法）
+上一轮我把 stdin 守卫标注为"有代码、无有效断言"。Kimi 指出关键在于**不要 kill 后立即写**，而要构造确定性的 stdin 错误环境。最终写法：起一个干净的 `CodexAppServer`，订阅关闭通告，然后 `child.stdin.destroy(new Error('simulated EPIPE'))`：
+```
+PASS  a stdin error is caught, not fatal -> 1 closure(s)
+```
+负向：移除监听 → 探针**直接崩溃**（`throw er; // Unhandled 'error' event: simulated EPIPE from the probe`）。也就是说这条守卫现在是真被覆盖的路径，不再是"读了代码相信它"。
+（途中试过两种不成立的写法：kill 后再写小载荷——内核缓冲不掉；在已关闭的子进程上 `destroy`——transport 关闭时 stdin 已被销毁，不再发 `error`。）
+
+`g0` **20 条**；verify **9/9 ALL PASS**。T1 反向验证累计 **15 条**。
+
+### T1 第十轮（收尾）：飞行中的 RPC 遇到子进程消失（MiniMax）
+`disposed`/`running` 守卫覆盖的是 spawn 路径与 transport；适配器还有两个 await（`thread/start`、`turn/start`）在子进程消失后才返回，之后仍会写 `this.threads`、并对已死的 transport 发 `thread/delete`。
+- 新增 `CodexAppServer.running` 复检：`openThread` 与 `startTurn` 各自在**响应返回后**调用 `ensureAlive(server)`，不是存活就抛 `TRANSPORT`（带 `serverStopNotice` 的因果说明）；重建路径的 `thread/delete` 也加了 `server.running` 前置条件。
+- 断言（f0，假服务器 + 120 ms 的 `thread/start` 延迟 + 中途把 `running` 置假）：
+  ```
+  PASS  a reply after the child went away is refused -> TRANSPORT
+  PASS  no thread is recorded when the child vanished -> 0 entr(ies)
+  ```
+  负向：去掉 `openThread` 里的复检 → `1 entr(ies)`（线程被记进表）。
+- 过程记录：第一次写的断言只查错误码，负向无法区分"被 `openThread` 挡住"还是"被 `startTurn` 挡住"——两条路径都会给出同一个 `TRANSPORT`。改为直接查**线程表是否为空**才有区分力。这类"两个守卫都报同一个错、断言分不清是谁拦住的"是可测性陷阱，值得记一笔。
+
+verify **9/9 ALL PASS**；`f0` **45 条**、`g0` **20 条**。T1 反向验证累计 **16 条**。
+
+## T2 会话中途换模型 / 工作目录不生效 —— 已通过（MiniMax、GLM；Kimi 待复判 cwd 部分）
+
+- 缺陷：`startTurn` 只带 `effort` 不带 `model`，而模型只在 `openThread`（建线程）时指定。用户在同一路由把会话从 A 切到 B，回答仍来自 A，界面没有任何提示。
+- 依据：协议本身支持——`probe/codex-schema/v2/TurnStartParams.json` 的 `model`：*"Override the model for this turn and subsequent turns."*
+- 改法（一行）：`turn/start` 每次带上 `model: options.model`。**不采用"只在变化时才发"**：该覆盖是**粘性**的（协议原文"this turn and subsequent turns"），漏判一次就会让线程永久停在错模型上；无条件发送则切换与切回都自然成立。
+- 断言（`f0`，载荷级，不看错误码）：
+  ```
+  PASS  an unchanged model is still sent          -> {"model":"gpt-6.3-astra", …}
+  PASS  a new thread is opened with the model     -> 31 次 thread/start 全部带模型
+  PASS  a mid-conversation model switch takes effect -> ["model-a","model-b","model-a"]
+  PASS  the switch happens on the same thread     -> 同一 threadId ×3
+  ```
+- 反向验证：① 改成"只在变化时发"（`options.model === this.profile.provider` 那种写法）→ `an unchanged model is still sent` 失败 + 切换用例 `[null,null,null]`；② 去掉 `openThread` 的 `model`（模拟"为了统一只在 turn/start 传"的重构）→ `a new thread is opened with the model` 失败。
+- `docs/DETAIL.md`：补一句"中途换模型对下一条回答生效，切回同样立即生效"。
+- 相关但**不由本适配器负责**的一条（记录，供后续判断）：推理档位是**逐模型**的（`catalog.resolve` 会把 `efforts` 交给 DSH），所以切到一个不列出当前档位的模型时，DSH 的 `resolveCallWithInfo` 会抛 `UNSUPPORTED_REASONING_EFFORT`——**报错而不是静默发送**，符合"不能静默"的要求。
+- verify **9/9 ALL PASS**；`f0` **48 条**。
+
+### T2 扩展：`cwd` 是同类粘性缺陷（Kimi 命中）
+`probe/codex-schema/v2/TurnStartParams.json` 的 `cwd` 与 `model` 写法完全一致：*"Override the working directory for this turn and subsequent turns."* 而 `startTurn` 只带了 `model`（本轮刚加）与 `effort`——`runtime.cwd()` 因此只影响**新建**线程，已有线程沿用旧目录，与面板"保存即生效"的承诺不符。
+
+- 改法：`turn/start` 同时带 `cwd: this.runtime.cwd()`。
+- 断言（同线程 A→B→A）：
+  ```
+  PASS  a mid-conversation cwd change takes effect -> ["/tmp","/tmp/other","/tmp"]
+  ```
+  负向：只去掉 `turn/start` 的 `cwd`（注意 `openThread` 也有一处，第一次注入误删了建线程那处，断言仍绿——第二次精确定位后 → `[null,null,null]` 失败）。
+- `serviceTier` **不做**同样处理，两家一致：它来自激活期的 `RouteProfile`（`routes` 明确需要重载，面板不提供编辑），同一运行实例内不会变；若将来开放 live tier，再按同样方式逐回合覆盖。
+- 协议敏感点记录：当前依赖 `turn/start.model` / `turn/start.cwd` 的"本回合及后续回合"覆盖语义。若 CLI 将来限制切模次数或加校验，应改为按线程记录 `lastSentModel`/`lastSentCwd` 并只在变化时发送，**而不是**简单改成"仅变化时发送"（那会让一次漏判永久停住）。
+- 文档补两处：中途换模型对下一条回答生效；线程里的档位会延续到后续回合，切到不列出该档位的模型时由 DSH 抛 `UNSUPPORTED_REASONING_EFFORT`（报错而非静默丢弃）。
+- `f0` **50 条**；verify **9/9 ALL PASS**；本轮反向验证 3 条（模型只在变化时发 / 建线程不带 model / 回合不带 cwd）。
+
+## P3-1 被丢弃的回合继续消耗配额 + RPC 无上限等待 —— 已通过（MiniMax、GLM；Kimi 复判中）
+
+- 缺陷：消费者放弃迭代（DSH 的 `iterator.return()`）时，适配器的 `finally` 只退订通知，**不发 `turn/interrupt`**——那个回合会在 CLI 里跑到结束，产出没人阅读、也没人付费感知的输出；同时在线程里留下 DSH 日志里没有的 assistant 轮次（T3 的"不匹配就重建"会纠正，但在此之前模型持有 DSH 不知道的上下文）。
+- 改法：
+  1. 抽出 `interrupt()`，带 `interrupted` 标记，**同一回合只发一次**（中止路径与清理路径都会看到它）；
+  2. `finally` 里 `terminal === undefined` 时调用——消费者走了而回合没结束；
+  3. **把 `yield { block-start }` 移进 `try`**：它原在 `try` 之外，消费者在"第一帧就放弃"时 `finally` 根本不会执行（`yield*` 委托下的 `return()` 停在那个 yield 上）。这是我第一版实现不生效的真正原因——探针当时只记录到 `thread/start`、`turn/start`，没有 `turn/interrupt`。
+- 断言（f0，假服务器记录 `turn/interrupt`）：
+  ```
+  PASS  an abandoned turn is interrupted once        -> [{"threadId":"thread-34","turnId":"turn-41"}]
+  PASS  no second interrupt for one abandon          -> 1
+  PASS  a finished turn is not interrupted           -> 0
+  PASS  an abort interrupts exactly once             -> 1
+  ```
+  末条要注意顺序：必须先 `await` 第一帧让回合真正打开，再 `abort()`——先 abort 再 next 会停在 `startTurn` 之前的 await 上，看起来"没发中断"其实是还没开始。
+- 反向验证：① 去掉 `finally` 里的调用 → 放弃的回合 `[]`；② 把 `block-start` 移回 `try` 之外 → 同样是 `[]`（最早放弃点漏掉）。
+- 记录（MiniMax 的优先级判断）：他认为**刷新写回覆盖**（用户勾选被静默重置、不可复现）比本条更该先做；我同意他的排序理由，但本条已在进行中且修复面很小（一处抽取 + 一行移动），故先收口，紧接着做写回。
+- `f0` **52 条**；verify **9/9 ALL PASS**（`turn input check` 因中止场景的等待升到约 2.8 s）。
+
+### P3-1 追加：每个 await 都必须有界（MiniMax 点出，实测成立）
+MiniMax 指出这条的唯一失效形态：若 `thread/start` / `turn/start` 的 await 没有超时，`return()` 会排在它后面**永不结算**，`finally` 不执行、中断不发。
+- 核实：`@deepseek-ai/dsh-sdk-protocol` 的 `request` **没有任何超时**——只在响应、abort 或管道断开时结算。所以"子进程收下请求却不回答"会让回合与它的清理一起挂住，并且**会话锁一直占着**。
+- 改法（`adapter.ts`）：`withDeadline(pending, method)` 用 `Promise.race` 给两个控制调用加界，上界 = `Math.min(idleTimeoutMs, 30_000)`；超时抛 `LlmError(..., 'TIMEOUT')`。请求本身不取消（transport 之后自己结算，结果被忽略）。
+- **一条弯路（值得记）**：我先用 `AbortSignal.timeout` + `withDeadline(signal)` 把 deadline 传进 transport。在独立脚本里能正常 252 ms 触发，但在探针里**同样的代码不再触发**（`signal` 确实传到了、`aborted` 始终 false），排查成本很高。`Promise.race` 版本不依赖 transport 是否尊重 signal，行为确定且更简单——**选它**。
+- 断言（新探针 `h0-rpc-deadline-check.mjs`，接 verify 第 7 步）：
+  ```
+  PASS  an unanswered turn/start does not park the turn -> 252 ms, codex-cli: turn/start did not answer within 250ms
+  PASS  the session is usable after the deadline        -> ["block-start","text-delta","block-end","finish"]
+  ```
+  负向：去掉 `turn/start` 的 `withDeadline` → 探针挂住（退出码 13）。
+- 记录两条评审给的后续（未做）：① GLM 建议清理时**等待中断完成**（≤1 s）再释放会话锁，避免"新回合的 `turn/start` 先于中断被处理"的极端顺序；② MiniMax 指出被中断的回合仍留在 CLI 历史里（`thread/revert` 的存在即证据），干净修法是 revert 或重建，与 T3 同源。
+- `f0` **52 条**、`h0` **2 条**、`g0` **20 条**；verify **10/10 ALL PASS**。
+
+### P3-1 收尾：两个上界分开取 + 超时要中断并弃线程（MiniMax、GLM）
+- **上界分开**（MiniMax 的实测）：`turn/start` 正常 6 ms → `min(idleTimeoutMs, 10s)`；`thread/start` 冷启动实测 5.2–31 s（GLM 认为那段长等待发生在 `initialize`，不进这条时限）→ `min(idleTimeoutMs, 60s)`，比观测到的最坏值留出余量，避免在健康冷启动上误杀。
+- **超时要中断**（MiniMax 的反驳成立）：我原以为"超时说明子进程不健康，`running` 会在下次请求换掉它"——**只对崩溃成立**。挂住的子进程 `running` 仍为真，于是被复用，僵尸回合继续烧配额。已加：`turn/start` 超时后 fire-and-forget 发 `turn/interrupt`（CLI 不校验 turnId，只中断该线程的活动回合；实测无回合时返回 `no active turn to interrupt`）。
+- **超时要弃线程**（GLM 补充）：迟到的 `turn/start` 可能被 CLI 接受，下一次请求会被并进那个孤儿回合。已加 `this.threads.delete(sessionId)`，让下一次请求重建线程。
+- 断言（`h0`，现 4 条）：
+  ```
+  PASS  an unanswered turn/start does not park the turn -> 253 ms
+  PASS  the session is usable after the deadline        -> ["block-start","text-delta","block-end","finish"]
+  PASS  a timed-out turn forgets its thread             -> 2 thread/start call(s)
+  PASS  a timed-out turn is interrupted                 -> [{"threadId":"thread-1","turnId":""}]
+  ```
+  负向：不丢线程 → `1 thread/start call(s)`；不中断 → `[]`。
+- 待办（两家一致）：清理时等待中断完成（≤1 s）收益有限，不做。
+- verify **10/10 ALL PASS**。
+
+### P3-1 第十二轮：进程级统一上限 + 超时停子进程（Kimi 的复判）
+Kimi 指出两点：① `Promise.race` 只结束了**调用方**的等待，CLI 侧的迟到回合仍在跑——简化且可靠的做法是超时后 `await server.stop()`，借助既有的 `running`/`ensureServer` 重建；② 更大的缺口是 `CodexAppServer.start()` 的 `initialize` 同样无界，且 `starting` 被所有调用方共享——实测有 10.9/24.2/31.0 s 的样本。
+- **统一上限**：`CodexAppServer.request` 增加 `timeoutMs = 60_000` 的兜底（`Promise.race`），`initialize`、`model/list`、`thread/delete` 等**所有**请求一次性纳入同一条策略——再不会新增无界等待点。
+- **超时停子进程**（替换原来的"fire-and-forget 中断"）：`turn/start` 超时 → 丢弃该会话线程状态 + `void server.stop()`。理由：中断可能先于迟到回合被接受而落空；停进程则同时终结迟到回合与残留线程，`ensureServer` 在下次请求重建。`h0` 断言据此改为 `a timed-out control call stops the child -> 1 stop(s)`。
+- **断言缺口已补**（Kimi 给出的做法，不改生产接口）：用 `PassThrough` 直接装配私有 transport，`Object.assign(server, { transport })` 后调 `request('initialize', {}, undefined, 60)`：
+  ```
+  PASS  every request is bounded and named        -> 63 ms, TIMEOUT
+  PASS  a request timeout leaves no live instance -> running false
+  ```
+  负向：去掉 `request` 的 race → 探针挂住（退出码 13）。
+- **`initialize` 失败即停**（Kimi 指出）：握手超时后若迟到成功，旧实例会"复活"，而 `ensureServer` 已另起一个 → 双实例。现在 `start()` 捕获后先 `await this.stop()` 再抛出。
+- **一处自伤**：`expire` 最初用 `timer.unref()`，结果 h0 里它是唯一存活的 handle → 进程提前退出、deadline 永不触发（"unsettled top-level await"）。改为**可取消**（`{ promise, cancel }`，race 结算后 `clearTimeout`）。
+- verify **10/10 ALL PASS**；`f0` 52 / `h0` 4 / `g0` 20。
+
+### 撤回与更正：A6（卸载中启动的泄漏）**没有可区分力的测试**
+我一度报告"用进程表证明卸载中启动不泄漏"，并写下负向验证（去掉清理 → 1 个残留子进程）。后续改动（RPC deadline、`start()` 失败即停）改变了时序，**这条负向不再成立**：即使把两处 `disposed` 检查全部去掉，进程表仍为 0——说明在这个时序里子进程根本没被 spawn，断言测的是"没发生"，不是"防住了"。
+- 处理：**删除 A6 断言**，并在记录里明确——`disposed` 的三处检查（启动前 / 每次 attempt 前 / `start()` 成功后）**只有代码保证，没有测试覆盖**。
+- 教训（与前面几条同族）：负向验证一次成立**不代表永久成立**；时序一变，断言可能从"证明防住了"退化成"证明没发生"。**凡依赖时序的断言，都要在每次相关改动后重跑负向**，否则它会安静地变成形式主义。
+- 若要真正覆盖，需要一个可注入的"慢启动子进程"接缝（例如 `CodexAppServer` 接受自定义 `spawn`），我按本轮标准不为此改生产接口。
+
+## P3-2 刷新写回静默覆盖用户勾选 —— **已通过（MiniMax、GLM-Flash、DSV4.1 三家）**
+
+- 缺陷（MiniMax 在 R2 提出，我上一轮排在其后）：刷新会先把 `models` 置空以解除限制，重读目录后再把**开始时的选择**写回。窗口内若有别的写入方改了选择（另一个标签页、Models 页、脚本），写回会把它**静默覆盖**，且不可复现——用户只会看到自己的勾选"莫名其妙被重置"。
+- 关键坑（MiniMax 指出，我核实成立）：**不能用 `valuesRef.current.models` 作为写回源**——它在窗口内正是我们写进去的 `[]`，用它写回等于把"解除限制"持久化，比原缺陷更糟。
+- 改法（`client.js`）：
+  1. **抬起带 revision 围栏**：`settings.mutate(ns, [models: [], refreshToken], snapshot.revision)` —— 用**不重试**的原始调用。文档在我们看它之后被动过（`settings/conflict`）就**不刷新**，如实报告"刷新期间有其他改动"，而不是清掉别人的选择再重试。
+  2. **写回带 revision 围栏**：记录抬起成功返回的 `revision`；写回前 `describe()`，若当前 revision 已不是它 → **不写**，按冲突上报。
+  3. `syncReport(restored, observed, changed, conflict)` 增加**冲突结局**：冲突既不是"已同步"也不是"恢复失败"，硬套任一种都是撒谎。
+- 新文案（中/英各一条）：`syncConflict` ——「刷新期间有其他改动，未覆盖它们的模型选择」/「Another change landed during the refresh; its model selection was left alone」。
+- 断言（`d0` 客户端冒烟，新增两条场景 + 一条"是否写回"断言）：
+  ```
+  PASS  a document that moved before the lift is not cleared   (reads 0, 无 models 写回)
+  PASS  another writer during the refresh keeps its selection  (syncConflict, 无 models 写回)
+  ```
+  冲突场景的桩只让**第一次** mutate 冲突——这样"带围栏的抬起（停）"与"会重试的抬起（继续并清空）"才可区分。
+- 反向验证：① 去掉写回围栏 → `another writer …` 失败（写回发生了）；② 抬起改回会重试的 `mutate()` → `a document that moved before the lift` 失败（它继续清空并读取目录）。
+- 未做（记录）：用户**手动保存**路径的冲突由既有的 `mutate()` 重试处理（保存是用户意图，重试是对的）；本条的围栏只针对"刷新这种自动写入"。
+- verify **10/10 ALL PASS**。
+
+### P3-2 第二轮：冲突有两种，文案也必须有两种（MiniMax、GLM 各指出一半）
+两位评审都指出我第一版的同一个错误：**冲突时一律不写**，于是 `models` 停在空数组——用户的模型限制被**永久解除**，而提示却写着"未覆盖它们的模型选择"（被保留的根本不是任何人的选择，是我们自己抬起的状态）。
+- 判定改为**同时看 revision 与当前 `models` 的值**：
+  | revision | 当前 `models` | 含义 | 动作 | 文案 |
+  |---|---|---|---|---|
+  | 未变 | — | 没有别人动过 | 写回原选择 | `synced`/`syncUnchanged` |
+  | 变了 | 非空 | 别人设了新的选择 | **不写** | `syncKeptTheirs` |
+  | 变了 | 仍是空 | 只有我们的抬起生效 | **必须写回** | `syncRestoredAfterChange` |
+- 抬起阶段自己的冲突另有一条文案 `syncNotRefreshed`（"刷新未执行：设置有其他改动，请重新读取后再试"），与"刷新执行了但有冲突"分开——否则又是同一句文案描述两种不同结果。
+- 断言从"消息"扩展到"**是否真的写了 `models` 回**"（数提交的 ops），因为消息可能对而文档是错的。
+- 三条新场景 + 四条反向验证：
+  ```
+  PASS  a document that moved before the lift is not cleared   (reads 0，无写回)
+  PASS  another writer during the refresh keeps its selection  (syncKeptTheirs，无写回)
+  PASS  a lifted restriction is put back even after a conflict (syncRestoredAfterChange，有写回)
+  ```
+  负向：去掉写回围栏 / 抬起改回会重试的 `mutate()` / `if (!moved)`（冲突一律不写）/ `if (true)`（一律写）——四条各自打在不同断言上。
+- 评审阵容变更（用户要求）：Kimi、GLM 不再参与；此后由 **MiniMax-M4** 与新的 **GLM-5.3-Flash Max** 两位评审。
+- verify **10/10 ALL PASS**。
+
+### P3-2 第三轮：`models` 被 unset 不等于"我们的抬起"（MiniMax 抓到的漏洞）
+- 我的判据 `liveModels.length > 0` 把**被 unset 的 `models`**（`undefined`，语义上等于"全部启用"的合法选择）当成了自己的抬起 → 会把旧限制写回去，覆盖别人的 unset。MiniMax 同时给了更准的判据：**用 `refreshToken` 当抬起指纹**（它是我们那次写入里唯一别人不碰的键）。
+- 最终判定表：
+  | revision | `models` | `refreshToken` | 结论 | 动作 | 文案 |
+  |---|---|---|---|---|---|
+  | 未变 | — | — | 没人动过 | 写回 | `synced`/`syncUnchanged` |
+  | 变了 | 空数组 | 仍是我们的 | 只有我们的抬起 | **写回** | `syncRestoredAfterChange` |
+  | 变了 | 非空 | — | 别人的选择 | 不写 | `syncKeptTheirs` |
+  | 变了 | 被 unset | — | 别人的选择（"全部启用"） | 不写 | `syncKeptTheirs` |
+  | 变了 | 空数组 | 已不是我们的 | 无法证明是谁的 | 不写 | `syncKeptTheirs` |
+- 断言增至 **11 条场景**，新增两条正是上表的最后两行：
+  ```
+  PASS  a writer that unsets models keeps that choice            (unset ⇒ kept，不写)
+  PASS  an empty selection written by someone else stands        (token 他人 ⇒ kept，不写)
+  ```
+- 反向验证：把 unset 也算作我们的抬起 → 场景 9 失败；去掉 token 比较 → 场景 10 失败。
+- 顺带修了探针夹具的一个假象：`describeModels: 'unset'` 原先用"展开一个删掉键的副本"，但展开**不会删除**上面已存在键——夹具里 `models` 其实还在。改为显式 `{ models: undefined }`。**这是夹具骗了我**：修之前那两条断言都在测一个不存在的状态。
+- verify **10/10 ALL PASS**。
+
+### P3-2 第四轮：围栏的失效模式是"少一个字段就整个消失"（MiniMax）
+- 漏洞：原先 `liftedRevision` 取自**抬起那次 `mutate` 的响应**（`opened?.value?.revision ?? opened?.revision`）。若响应对象里没有 `revision`，`moved` 恒为 `false` ⇒ 走"没人动过"分支 ⇒ **无条件写回**，外部写入被覆盖且无任何提示。围栏不是"判据不够准"，而是"缺字段即整体消失"。
+- 改法：baseline 改为**从文档读**（抬起成功后 `describe()` 取 `revision`）；读不到就**盲写恢复**（把限制放回去）并如实报 `syncFailed · syncRestoredAfterChange`——比让限制永久留在解除状态好。
+- 断言增至 **12 条场景**，新增：
+  ```
+  PASS  an unreadable baseline still puts the selection back   (盲写恢复 + 报读失败)
+  ```
+  反向验证：`if (liftedRevision === undefined)` 改成 `if (false)`（不盲写）→ 该场景失败；退回"从 mutate 响应取 revision"→ 三条冲突场景失败。
+- **夹具又骗了我一次**（本轮第二次）：`runScenario` 的新参数 `baselineFails` 忘了加进解构，导致描述的 stub 抛 `ReferenceError` → baseline 恒为 `undefined` → 四条场景一起失败。教训：**新增夹具参数后先跑一遍基线**，否则"新场景失败"会被误读成产品逻辑错。
+- verify **10/10 ALL PASS**。
+
+### P3-2 第五轮（收尾）：盲写路径统一 + 两处新场景
+1. **`entry === undefined` 显式归入盲写路径**（MiniMax）：此前它靠 `undefined !== revision` 的巧合落到"恢复"，行为对但属偶然。现在与"baseline 读不到"走同一分支、同一文案。
+2. **盲写用"面板此刻的生效值"**而不是起点快照（MiniMax）：既然什么都验证不了，就该用最接近用户最新意图的值。**如实记录**：这条**没有可区分的断言**——刷新期间字段是锁的，草稿不可能变化，所以 `effective('models') === restore` 恒成立；负向验证（改回快照）不会失败。保留该写法是因为它在"将来解锁或并发输入"时才是对的。
+3. 新增两条场景：
+   ```
+   PASS  a failed catalogue read still restores the selection   (目录读失败不抑制写回，reads 5)
+   PASS  a document without our row restores the selection      (条目消失 ⇒ 盲写恢复)
+   ```
+4. **夹具第三次骗我**（本轮）：把 `describeModels: 'unset'` 用"展开删键"实现（删不掉）；随后 `entryMissing` 的判断写成 `describeCalls > 1`，而 `namespaces` 这个键在对象字面量里**先于** `revision` 求值，`describeCalls` 还没自增 → 条件恒 false。两次都是"夹具看起来对、断言恒真"。已把求值顺序写进注释。
+5. d0 场景 **14 条**全 PASS；`npm run verify` **10/10**。
+
+### P3-2 关闭（MiniMax 终审）
+- 「盲写用生效值」那条不可观测的写法，MiniMax 的判读我采纳并写进注释：**它不可观测的前提（刷新期间锁字段）本身已被 P2-1 的断言钉住**——不是"没人测"，而是"前置条件在别处被测"。注释里已写明：一旦刷新不再锁字段，这行就变成承重，必须补真断言。
+- 已知未覆盖（确认）：③ `CodexAppServer.request` 的 60 s 默认上限只剩即发即弃调用（`turn/interrupt`、`thread/delete`）走它，`thread/start`/`turn/start` 各有更紧的 `withDeadline`。
+- 待补（MiniMax 指出，非阻断）：`index.ts` 重试循环里的 `if (disposed) break` 只被"第一次 attempt"的进程表测试覆盖；若 dispose 落在第二次 attempt 中间而该 break 失效，会在 teardown 之后再 spawn 一个子进程。约 3 行断言，下一轮补。
+- 下一轮：`load()` 无条件 `setNote(undefined)` 抹掉结果消息（高频 + 用户可见，一行修复）。MiniMax 给了安全论证：`change()`/`setStatus()`/`revert` 三条路径各自清除或覆盖，去掉后不会留下永久陈旧的结果。
+
+### P3-2 重开：DeepSeek-V4.1-Flash Max 的两条 P0（附注入实测，我已复核代码路径成立）
+**P0-1 盲写失败仍报"已放回"。** `syncReport` 里 `conflict === 'restored'` 分支**抢先吃掉了 `restored`**：
+```js
+if (conflict === 'kept') keys.push('syncKeptTheirs')
+else if (conflict === 'restored') keys.push('syncRestoredAfterChange')   // ← 这里不再看 restored
+else if (restored !== true) keys.push('syncRestoreFailed')
+```
+于是盲写被拒（文档停在 `models: []`、限制永久解除）时，用户看到的仍是「刷新期间有其他改动，已把你的选择放回」。**这是 P3-2 要消灭的那种谎换了个分支。** 而且此时 `valuesRef.current.models` 已是 `[]`，客户端没有第二处可恢复。
+
+**P0-2 写回/盲写走的是会重试的 `mutate()`，围栏被绕过。** `mutate()` 第一次用 `snapshot.revision`（抬起后**必然**过期）→ 冲突 → `describe()` 取新 revision → **无条件再写一次**。判定用的 `entry.revision` 从未真正当围栏用。注入实测：让 baseline `describe` 抛一次错（纯故障、无竞态），第三方写下的 `["gpt-6.1-terra"]` 被覆盖。
+
+### 另一位评审给出的可执行判定条件（阻断项 A–H，下一轮照此实施）
+- **A** `syncReport` 在 `conflict === 'restored'` 时也要吃写结果：`restored !== true` ⇒ `syncRestoreFailed`（盲写再加"未核对"文案，**不许出现"已放回"**）；只有写成功才算 `syncRestoredAfterChange`。**— 已实施**，见下"A 已修"。
+- **B** 盲写/写回不得经 `mutate()` 的重试：直接用 `settings.mutate(ns, ops, liftedRevision)`，`settings/conflict` 单独分类上报。
+- **C** `d0` 的假 `settings.mutate` 改成 `(ns, ops, expected)` 并按 revision 判冲突（现在连形参都没有，围栏无法被测）。
+- **D** 每条有写回的场景都断言**写入的值**（现在只断言"有过一次非空 models 写"）。
+- **E** 断言 `tone` 四条结局；`kept` 一律 `info` 且文案补"你的选择未被写回"（现状：`kept` + 目录有变化 = **绿色**）。
+- **F** 文案与事实解耦：没读目录就不许用 `syncFailed`（新增"未探测"文案）；删掉 `syncRestoreFailed` 的"当前为全部启用"与 `syncFailed` 的"清单未更新"。
+- **G** 刷新不得把**未保存的草稿**落盘（现状 `restore = effective('models')` 取的是 draft，且按钮不禁 `dirty`）。
+- **H** 断言抬起是**一次** mutate，且同一 ops 同时含 `models: []` 与 `refreshToken`。
+- 建议（非阻断）：`refreshToken` 加真实往返断言；token 别用裸 `Date.now()`；注释里"proves the empty models is ours"属超出能力的断言需改口径；FIX-LOG 第一轮的旧结论需标注已被推翻。
+
+### P3-2 重开后第一步：A（写结果优先）已实施
+`syncReport` 的判定顺序改为**先看写结果**：
+```js
+if (restored !== true && conflict !== 'kept') keys.push('syncRestoreFailed')
+else if (conflict === 'kept') keys.push('syncKeptTheirs')
+else if (conflict === 'restored') keys.push('syncRestoredAfterChange')
+```
+并顺手修了 `kept` 的 tone：此前 `kept` + 目录有变化 = **绿色**（tone 取决于 `changed`，不是结局）；现在 `kept` 一律 `info`（灰，`T.tertiary`）——"读者没拿回自己的选择"既不是成功也不是错误。
+- 断言：`a failed write-back is reported alongside the read result` 场景改为走冲突分支（`describeModels: []` + 写回被拒），期望 `syncRestoreFailed` 且**不含** `syncRestoredAfterChange`。
+- 反向验证：把顺序改回"冲突优先"（即 P0-1 原形状）→ 该场景失败。
+- **仍未做**（下一轮，按评审给出的顺序）：B（写回改裸 fenced mutate，不经重试）、C（夹具 `mutate` 接 `(ns, ops, expected)` 并按 revision 判冲突）、D/E/H（写入值 / tone 四态 / 抬起原子性断言）、F（文案与事实解耦）、G（`dirty` 时禁用刷新 + 按钮原因提示，并据此删掉盲写里已不可达的 `effective` 取值）、I/J/K/L。
+- verify 10/10 ALL PASS。
+
+### P3-2 第六轮：评审交付的正式套件 + 我按 A/E9a/F 的落地
+DeepSeek-V4.1-Flash Max 把它自己的注入实验改写成 `d0` 的正式场景（**没有另建夹具**——本项目"夹具骗我"三次，问题就在第二套夹具），并新增 `probe/scripts/d0-inject-check.mjs`。我在此基础上落地了：
+- **A**（上一轮已做）：写结果优先于冲突分类；`kept` 一律灰。
+- **E9a/E9b**：`dirty` 时禁止刷新（按钮禁用 + 文案改为"先保存或撤销才能刷新" + 处理器早退），因此未保存的勾选再不会被刷新落盘；顺带删掉盲写里已不可达的"面板生效值"分支（MiniMax 指出）。
+- **F**：`syncRestoreFailed` 删掉"当前为全部启用"、`syncFailed` 删掉"清单未更新"——两者都在宣称一个写失败/未读时无法确定的文档状态。
+- **新结局 `syncRestoreUnchecked`**：无围栏路径（baseline 读不到 / 条目消失）现在**先分类再决定**：窗口内有别人的选择就**不写**并报"无法确认"，否则盲写；两者都不许宣称"已放回"。
+- 失效断言修正：P2-1 的 `in-flight render keeps the fetch label` 原要求标签等于 `fetchModels`，而"有未保存勾选"时标签已变成 `fetchUnsaved`；改为"只要不是 `fetching`"。
+- 结果：`D0_P32=1` **21/21 PASS**；`npm run verify` **10/10 全绿**（套件在门禁下仍跳过，避免半成品污染门禁）。
+- **未完成**：`d0-inject-check` 目前 **3/5 被抓**。两条失手的是"写回值换成别的模型"与"写回失败却自称已恢复"——注入形状写于我这一轮的 A/unchecked 改动之前，锚点已不对。需要把这两条注入改成针对**当前**代码形状（或由评审重写）。
+- 下一步（最后一里）：把两条注入改准 → `d0-inject-check` 5/5 → 删掉 `D0_P32` 开关让套件进门禁 → 交复判。
+
+### P3-2 第七轮：GLM-5.3-Flash Max 复审的两个**时序窗口**（均未修，已回滚到绿态）
+1. **窗口 C：写回仍走会重试的 `mutate()`**，重试链把围栏打穿——helper 第一次用 `snapshot.revision`（抬起后必然过期）→ 冲突 → 重读 → **不带围栏、不复查值**地再写一次。毒化实测：判定后第三方写入 → 重试覆盖 → 报 `synced · syncRestoredAfterChange`。**原缺陷经由重试仍然可达。**
+   判定条件：写回与盲写一律 `settings.mutate(ns, [set models], <classify 时的 entry.revision>)`，`settings/conflict` **禁止重试**，按 kept/unchecked 上报。验收需在夹具加 `thirdWriter:{when:'conflict'}` —— 现有套件**没有任何场景用 `when:'conflict'`**。
+2. **窗口 A：baseline 取自"抬起后 describe"**，会把窗口内第三方的写入**折叠进 baseline** → 写回时 revision 不再变 → `moved=false` → 无条件覆盖、报 `synced`。
+   判定条件：baseline 改回**抬起 mutate 响应里的 revision**（那是我们那次写入的权威结果），响应缺字段则 **fail-closed** 进 `withoutFence`（不是退回 `liftedRevision !== undefined &&` 的 fail-open）。验收需 `thirdWriter:{when:'after-lift'}`。
+- **我尝试实施了这两条，但在旧夹具（`runScenario` 的假 `mutate` 不接 `expected`）上全部场景转红**（`syncRestoreFailed`、写入值为 `[]`）。为保持门禁绿，**已回滚**到上一版（`client.js` 与夹具都回到绿态）。
+- 结论：**B 与 baseline 来源的修复必须与夹具升级（C）同时落地**——即使用评审新写的 `runDocument` 夹具（它已接 `(ns, ops, expected)` 并按 revision 判冲突），而不是继续给两套夹具各打补丁。这正是"第二套夹具害人"的同一条教训。
+- 当前状态：`npm run verify` 10/10 绿；`D0_P32=1` 21/21 绿（旧夹具上的旧语义）；`d0-inject-check` 3/5。
+
+### P3-2 第八轮：B/baseline 的实施尝试第二次失败，原因已定位（**夹具未跟随写入**）
+- 按 GLM-5.3-Flash Max 的判定条件改了两处：baseline 取抬起响应的 revision（缺字段 fail-closed 进 `withoutFence`）；写回与盲写改为**裸 `settings.mutate(ns, ops, <classify revision>)`、冲突即停、报 `unchecked`**。
+- 结果：旧 `runScenario` 的冲突场景集体转红（`syncRestoreFailed`、写入值 `[]`）。**根因不是产品逻辑**：旧夹具的假 `mutate` 不更新"文档"，于是 `describe` 永远返回抬起前的 models（非空）→ `withoutFence` 正确地判定"窗口内有别人的选择"→ 不写 → 报表失败。也就是说**新逻辑是对的，旧夹具在描述一个不存在的世界**。
+- 修夹具的正路（我已试、被自己的补丁脚本中途放弃）：让旧 `runScenario` 的假 `mutate` 把写入应用到文档，`describe` 返回文档当前值；更彻底的做法是**把冲突/写回场景整体迁到 `runDocument`**（它本来就会维护 `doc`、校验 `expected`、支持 `thirdWriter:{when:'conflict'|'after-lift'|'classify-fail'}`）。
+- 当前状态：`client.js` 回到上一版（绿）。`npm run verify` 10/10；`D0_P32=1` 21/21；注入器 3/5。
+- **下一轮唯一任务**：迁移而非打补丁——把旧 `runScenario` 里与刷新写回相关的 9 条场景改写到 `runDocument`（含 `thirdWriter` 两条毒化场景），删除旧 `runScenario` 中相应分支，再落地 B/baseline，最后跑 `D0_P32` + 注入器 5/5 + `verify`。
+
+### P3-2 第九轮：B/baseline 的**正确**落法已跑通 21/21，但被第三处耦合挡住（根因已定位到具体一句）
+本轮把三处夹具不一致逐一修好，证明 B+baseline 本身是可行的：
+1. 旧夹具的 `describe` 必须描述**抬起之后**的文档（`models: []` + 我们的 token）——否则 `withoutFence` 会正确地判定"窗口里有别人的选择"，看起来像产品错；
+2. baseline 改取抬起响应后，`runDocument` 的 `describe` 计划（`plan`）索引整体前移一位：E10 的 `['ok','throw']` 要变 `['throw']`，`classify-fail` 的 `handOver` 条件要变 `describeCalls >= 1`；
+3. 分类读失败 ⇒ **绝不写**（我加的 `readFailed` 标记），E10 从此有真正的区分力。
+修完这三处后 `D0_P32=1` **21/21 PASS**。
+
+**仍然卡住的一处**：最后退出码仍为 1，来源是**更早的 fetch 场景**——`fetch restores the selection` / `fetch reports a failed read honestly` 两行为 false。原因是那段场景复用 `ctx.remote.settings.mutate` 的**共享桩**，而分支场景会把它替换掉；换成裸 `settings.mutate` 写回后，这段的状态恰好落空。
+→ 落 B+baseline 时必须同时给 fetch 场景**自己的**桩（或把它也迁进 `runDocument`），这是本轮新发现的第三处耦合。
+
+- 当前已回滚到绿态：`npm run verify` 10/10；门禁 11 PASS；`D0_P32=1` 21 PASS（仍是旧语义）。
+- 下一轮：给 fetch 场景独立桩 → 落地 B+baseline → `D0_P32=1` 绿 + 注入器 5/5 → 删 `D0_P32` 开关进门禁。
+
+### P3-2 第十轮：B + baseline 落地成功，套件与注入器同时进门禁
+三个夹具耦合全部对齐后，一笔落地 GLM-5.3-Flash Max 的两条阻断条件：
+1. **baseline 取抬起 mutate 响应的 revision**（`opened?.value?.revision ?? opened?.revision`），缺字段走无围栏路径——关闭"窗口 A"（baseline 把窗口内第三方写入折叠进去）。
+2. **写回与盲写改为裸 `settings.mutate(ns, ops, <classify revision>)`，冲突即停**、报 `unchecked`——关闭"窗口 C"（重试链打穿围栏）。三分支：`!moved || ourLiftAlone` 才写；写冲突 ⇒ 判 `unchecked`；分类读失败 ⇒ **绝不写**（`readFailed`）。
+三处夹具对齐（本轮新发现）：
+- fetch 场景要有**自己的**桩（此前复用共享桩，写回改裸调用后落空）；且桩必须**跟随写入**维护文档，否则 describe 永远描述抬起前的世界；
+- 旧 `runScenario` 的 describe 默认值必须是**抬起之后**的 `models: []`；
+- `runDocument` 的 `describe` 计划索引整体前移一位（E10 `['ok','throw']` → `['throw']`；`classify-fail` 的 `handOver` 从 `> 1` 改 `>= 1`）。
+门禁变更：
+- **删掉 `D0_P32` 开关**，P3-2 套件现在无条件跑（d0 = **21 条**）；
+- **`d0-inject-check` 升级为门禁第 7 步**（36 s）：基线全绿 **且** 五条注入全被抓。两条失手的注入锚点已按当前代码形状修正（写回的多行 fenced 调用、`syncReport` 首条件）。
+- `npm run verify` **11/11 ALL PASS**（总时长约 60 s，其中注入检查 36 s，属刻意代价）。
+
+### P3-2 关闭（MiniMax 终审）+ 后续排序
+- **Q1 注入检查留门禁**：它验的是"测试本身"，成本应跟测试改动频率挂钩；60 s 总时长未到"人开始跳过门禁"的阈值，而一旦挪出去，这套断言会在无人察觉时烂掉（本轮已出现"断言通过但测的是不存在的状态"）。**可优化**：五个注入彼此独立，若能并行 36 s → 约 7 s（下一轮评估）。
+- **Q2 `when:'conflict'`/`when:'after-lift'` 不是补洞**：`runDocument` 已用**调用计数**建模窗口内变化（`describeCalls` 递增、第二次 describe 返回不同文档）。这两个 key 提供的是更精确的**时点**控制。建议在**下次改动 `refreshCatalogue` 之前**补上——因为 `load()` 的修复就会改到这条路径。
+- **Q3 下一轮做 `load()` 无条件清空结果消息**：产品缺陷 + 用户可见；且顺序更优——`load()` 被 `refreshCatalogue` 调用，先改它再补毒化场景，新场景能同时覆盖新代码。
+
+### P3-2 第十一轮：DSV4.1 复判的 P1 + 两条 P2（P0 全关）
+1. **P1 同一次挂载只能刷新一次**（真缺陷）：抬起与写回各推一次 revision，而 `snapshot.revision` 只在 `load()` 里更新，刷新自己没回写 → 第二次点必然 `settings/conflict`，文案还把它说成"设置有其他改动"（其实是我们自己那两笔）。
+   修法：写回后、`setStatus` **之前** `await load()`（顺序同 `save()`，否则 `load()` 的 `setNote(undefined)` 会吃掉状态行）。
+   **如实记录**：这条修复**没有断言覆盖**——平滑夹具的 `useState` 不重渲染，`setSnapshot` 之后 `snapshot` 仍是夹具常量，所以"第二次点击"在冒烟里必然冲突。要覆盖它需要一个会重渲染的宿主（真 React 或 CUA 走查）。
+2. **P2-1 `withoutFence` 把 unset 当成"没人选"**：`someoneChose` 改为 `readFailed || !(Array.isArray(current) && current.length === 0)`——只有字面上的空数组才是我们自己的抬起。
+3. **P2-2 `syncRestoreUnchecked` 落了绿色且零覆盖**：tone 改为与 `kept` 同档（`info`/灰）。覆盖仍缺（无场景发射它）。
+4. 夹具补齐：抬起响应**总是**回带 revision（否则每个分支都被推到无围栏路径），默认 describe 带上抬起 token。
+- `d0` **21 条**全绿；注入 **5/5**；`npm run verify` **11/11 ALL PASS**。
+- 未完成（记录）：S1/S2/S4a/S4b 四条场景（DSV4.1 已给 expect 表）、P1 与 `unchecked` 的断言覆盖、`liftToken` 换掉裸 `Date.now()`。
+
+### P3-2 第十二轮：GLM-Flash 指出的"B 修复无断言" + 复核结果
+GLM-Flash 判定"有条件通过"：窗口 A/C 均已关闭（他用保真桩独立验证），但**把重试重新注入后整包冒烟全绿**——B 的修复当时没有任何断言钉住。
+- 我补了 **classify→write 缝隙钩子**（`when:'classify-write'`）：第一个"非空 models 写"到达时，先让第三方落地再走 revision 过期判定——这是重试唯一能赢的那条缝。
+- **发现这条缝其实已被 S1 覆盖**：手动把写回换回 `mutate()` 重试 → `S1 a write that clashes with a newer selection does not land` 立刻红（`document ["gpt-6.1-terra"]` 变回 `["gpt-6.3-astra","gpt-6.2-sol"]`）。所以 GLM 的"零断言"结论对**当时的快照**成立，而 S1 在我上一轮补进来之后已经覆盖了它。
+- 因此我**删掉了自己新增的重复注入**（`the write-back goes back through the retrying helper`），保留新增的 `classify-write` 场景作为更直接的那条守卫。
+- 夹具新增参数：`clicks`（尝试覆盖"同一次挂载连点两次"，但夹具不重渲染 → 无法表达，已移除并记入"未覆盖"）、`classify-write` 钩子。
+- `d0` **22 条**、注入 **5/5**、`npm run verify` **11/11 ALL PASS**。
+- 仍未覆盖：P1（连点两次，需真渲染宿主）、`syncRestoreUnchecked` 的发射（无场景）、S4a/S4b、`liftToken` 换掉裸 `Date.now()`。
+
+### P3-2 第十三轮：文件撞车 + 三条修复缺反向验证（DSV4.1 复核，均为真问题）
+- **事故**：DSV4.1 用整份文件覆盖了 `d0`（他的 26 条版本），我后续的增量（`classify-write` 钩子与场景）从磁盘上消失；同一分钟内两人写同一文件。他承诺此后只交文档增量，并把补丁写进 `docs/P3-2-D0-ADDENDUM.md`（8522 B：四段 hunk + 五条场景 + 回退矩阵）。**教训**：并行评审不得整份覆盖共享夹具；增量必须走文档或补丁片段。
+- **真问题**：他逐条回退验证了三条修复——**B（写回不重试）、P2-1（unset 不算没人选）、P2-2（`unchecked` 灰）全部回退后 21/21 仍全绿**。按本项目纪律 #1，这三条目前"有代码、无断言"。补齐需要 S1/S4a/S4b 三条场景（各约 10 行），他给了原文。
+- **P1 的断言有解，不必引真 React**：不需要"再点同一个 handler"（其闭包握着点击前的 revision），而是把第一次点击产出的 snapshot（`load()` 写回的 `{status:'ready', revision}`）回放进下一次渲染——`renderWith({ snapshot })` 三行即可。反向验证会红在"刷新是否重读了文档"这条，测的是修复本身。
+- 夹具两个必须同时改的点（否则新场景会**保护**缺陷）：毒化写入要一次性（`fired`）；抬起响应的 revision 要在第三方写入**之前**冻结。
+- 已落地：`liftToken = Date.now() + Math.random()`（裸毫秒会让同毫秒的两个面板互认对方的抬起）。
+- 当前：`d0` 26 条全绿；`npm run verify` 11/11 ALL PASS。
+- 下一轮：把 `docs/P3-2-D0-ADDENDUM.md` 的增量贴回（S1/S4a/S4b/S2 + P1 的 snapshot 回放 + 第 6 条注入），跑 26+N 全绿 + 注入 6/6。
+
+### 门禁新增：fixture digests（撞车事故的直接对策）
+`verify` 现在打印三份共享文件的 sha256 前 12 位：
+```
+client.js                                  0d01129f0edf
+probe/scripts/d0-client-render-smoke.mjs   2f0446ea8a39
+probe/scripts/d0-inject-check.mjs          9cb43530a74f
+```
+理由：本轮发生过"两位评审同一分钟整份覆盖同一文件"，而项目无 git、无锁。把摘要打进门禁输出，**谁覆盖了谁一眼可见**，不必再做考古。**升级版（DSV4.1 建议，已采纳）**：摘要改为**运行前后对比**——门禁开始时取一次，结束时比对，变了就 FAIL 并列出哪几个文件。边界要清楚：它只抓"有人在你跑门禁的那 40 秒里写了文件"，抓不到"两次运行之间被整份覆盖"（本轮那次就是后者）。真正管用的是"一个文件一个写者"的约定；摘要的作用是让下一次事故留痕，不是加锁——不为它引入文件锁或抢占机制。
+
+### P3-2 第十四轮：补丁已贴齐，attention 项从"无断言"变成"有矩阵"
+- 撞车后 DSV4.1 把增量写成 `docs/P3-2-D0-ADDENDUM.md`。核对后发现磁盘上**大部分已随他那次整份覆盖落地**：`renderWith({snapshot})` 状态回放、`fired` 一次性毒化、`producedRevision` 冻结、`unsetModels`/`reclick` 选项、`judgeP32` 的四个新判定（`toneAny`/`reloaded`/`afterLacks`/`afterDoc`/`docUnset`）、以及 S1–S4b 五条场景。
+- 仍缺的只有**第 6 条注入**，已补。第一次跑它 `FAIL`，原因不是注入无效，而是 `mustFail` 指向的 label 在磁盘上不存在（磁盘上是 `S1 a write that clashes with a newer selection does not land`，与他文档里的 `a writer behind the classify fence…` 同名不同文）。改为指向现存 label 后 **6/6 被抓**。
+- 现状：`d0` **26 条**全绿；注入 **6/6**；`npm run verify` **12 步 ALL PASS**（注入 42 s）。
+- 回退矩阵（他实测，我复核了 label 对应关系）：B → S1；P1 → S3（`refresh re-read the document`）；P2-1 → S4b；P2-2 → S4a（`tone=info`）。**这三条修复此前"回退仍全绿"，现在各有断言钉住。**
+
+### P3-2 收口（DSV4.1 复判通过）+ 一条被点出的顺序空洞
+DSV4.1 用三个 digest 复跑：`d0` 26/26、注入 6/6，并在 `0d01129f` 上重做四条回退，各只打红一条、无连带——**B / P1 / P2-1 / P2-2 从"回退仍全绿"变成"各有一条守卫"**。
+他指出一处与下一轮直接相关的空洞：**写入顺序零断言**。把 `setStatus` 挪到 `await load()` 之前，26 条一条都不红（断言只看文本在不在 `writeStates` 里，不看它最后有没有被 `load()` 的 `setNote(undefined)` 抹掉）。
+- 已补（他的 §8，8 行）：`runDocument` 返回 `raw` 原始写入序列；`judgeP32` 在 tone 判定处加一条 **`status survives the re-read`**（`raw.at(-1) === false && raw.at(-2) === tone`）。
+- 反向验证：把 `setStatus` 挪到 `await load()` 之前 → **7 条红**；还原 → 全绿。这条一落，MiniMax 那条 `load()` 的改动不管落在哪个位置都会被抓住。
+- digest 输出按他的建议升级：**打印两端**（起始 → 结束），且 **`--quiet` 下也打印**（自动化时最需要这行）。
+- 现状：`d0` 26 条全绿、注入 **6/6**、`verify` **12 步 ALL PASS**（注入 42.5 s）。
+
+### 交接约定（本轮事故的对策）
+每次把三份共享文件的 digest 贴进记录一行，且**一个文件一个写者**：评审只交 `docs/` 下的 hunk，不再 `cp` 活跃文件。
+```
+client.js                                  0d01129f0edf
+probe/scripts/d0-client-render-smoke.mjs   9f81ff6c7754
+probe/scripts/d0-inject-check.mjs          fa036612f76d   （DSV4.1 改：区分"label 不存在"与"本来就在红"）
+```
+
+## P3-3 `load()` 无条件清空结果消息 —— **已通过（MiniMax、DSV4.1）**，note 生命周期这一类闭合
+
+- **缺陷的准确定性（DSV4.1 修正了我的叙述）**：客户端**没有订阅** `settings/document-updated`，`load()` 只有三个入口——挂载 effect、刷新后、保存后；而后两条都是 `await load()` 在前、`setStatus` 在后，**清除早被盖住**，挂载时又没有 note 可清。所以这是**一条潜伏缺陷的拆除**（note 的寿命此前依赖"每个调用方都把自己排在 `load()` 之后"——§8 顺序守卫之所以必须存在，就是这个依赖的代价），**不是读者真遇到过的现象**。这也解释了为什么两条源码断言都拿不出用户可见症状。
+- 改法：`load()` 不再清空。note 的生命周期只由三个地方拥有——`change()`（草稿变了，旧结论失效）、`setStatus()`（新结论覆盖旧的）、`revert`（撤销即清）。**一次后台重读不是其中之一。**
+- 断言（`d0`，两条源码级 + 反向验证）：
+  ```
+  PASS  P3-3 a background re-read leaves the message alone
+  PASS  P3-3 the note has exactly two clearing owners (2)
+  ```
+  第一条检查 `load()` 体内不得出现 `setNote(undefined)`；第二条数全文件的清除点必须恰好是 2（`change` 与 `revert`；`setStatus` 是覆盖不是清除）——**多一个就说明又有人开始管 note 了**。
+- **正则必须放宽（DSV4.1 实测的关键一条）**：裸 `setNote()` 与 `const quiet = () => setNote()` 两种写法都能清空 note，而只认 `setNote(undefined)` 的正则**两种都放行**（计数仍是 2、`load` 体内也没匹配）。已改为 `/setNote\(\s*(?:undefined)?\s*\)/g`——现在三种写法（`setNote(undefined)`、`setNote()`、经 helper 调用）里的前两种都被抓（各自两条红、计数 3）；第三种（helper）仍需 §10 的行为断言，见下。
+- 反向验证：把清除放回 `load()` → 两条同时红（`3` 个清除点）。
+- **覆盖边界（MiniMax 修正了我的措辞）**：`load()` 有两条可达调用路径（刷新 `client.js:760`、保存 `:843`），而门禁里的顺序守卫 `status survives the re-read` 走的正是**刷新 → `await load()` → note 存活**这条真实路径——所以**行为层已被覆盖**，只是没有一条专用场景。真正不可构造的是"**外部写入**这一具体触发"（夹具在刷新流程之外无法让文档变化并触发 `load()`）。源码级两条作为**结构兜底**：抓"`load()` 又长出清除"、且不依赖任何路由，并额外挡住第三个人开始管 note。
+- verify **12 步 ALL PASS**；`d0` **28 条**。
+
+### P3-3 收口（MiniMax）
+- **Q1**：覆盖边界按他的修正记录（行为已由刷新路径覆盖；"外部写入"这一触发不可构造；源码断言作结构兜底）。
+- **Q2**：两层合起来算闭合——源码级抓"清除长回来"且不依赖路由，行为级抓"note 在真实重读后确实存活"。
+- **Q3**：失败分支**不清 note**，理由是 note 描述"过去某次动作的结论"，后台重读失败不推翻它；且 `snapshot.status === 'failed'` 时表单根本不渲染，note 不可见，这条分支实际无影响。
+
+### P3-3 待补（DSV4.1 的 §10，下一轮）
+源码断言可被 helper 绕过（`const quiet = () => setNote()`），要闭合需要**行为断言**：夹具收集 `useEffect` 回调（`useEffect: fn => effectCalls.push(fn)`，每次渲染前清空、随 `bags` 导出），`renderWith({})` 后跑一遍 `bags.effects` 看它写了什么——6 行夹具 + 14 行场景，完整代码在 `docs/P3-2-D0-ADDENDUM.md` §10。三种"把清空放回去"的写法它全抓，而源码断言只抓其中一种。
+另记录（DSV4.1 指出的口径变化）：§8 的顺序守卫现在守的是**"状态行是 handler 最后一句话"**（因为 `load()` 已不写字，但仍写 `setSnapshot`/`setDraft`），而"状态行熬过清空"归 P3-3；两者合起来覆盖 ① 没有东西在状态行之后再写、② `load()` 从不清算。**剩下的缝**是"别处新增一个清算者"，那只有 §10 的行为断言或放宽后的白名单能抓。
+- 失败分支不清 note：同意，理由写成结构性的——`snapshot.status !== 'ready'` 时整个 section 被失败行替换，**note 根本不渲染**；恢复后旧消息是"历史结论"，失败行是"当前状态"，不在同一显示区域。
+
+### P3-3 收口：四个所有者各一条行为断言（DSV4.1 的 §10/§11 已贴）
+DSV4.1 用**交换**实验证明计数守卫不能当白名单：删掉 `change()` 的清算、在 catalogue effect 里补一句 → **计数仍是 2、两条源码断言全绿、整套 28/28**，而这次交换造出的是真缺陷（旧「已保存」停在脏表单上方）。计数抓"变多变少"，抓不到"搬走"。
+- 夹具：`useEffect: fn => effectCalls.push(fn)`，每次渲染前清空、随 `bags.effects` 导出——**状态回放解决"产出"（P1 连点），effect 收集解决"运行时替我触发"（P3-3）**。
+- 新增四条行为断言：
+  ```
+  PASS  P3-3b a background re-read writes no clearing of the note
+  PASS  P3-3b the effect under test really re-reads (1)      ← 防止测了个空 effect
+  PASS  P3-3c editing a field clears the outcome message
+  PASS  P3-3c reverting clears the outcome message
+  ```
+- 计数守卫的主张改为**唯一一条**：`no clearing site outside the owners`——只抓"出现第四个清算点"，不再冒充"`load()` 不清算"的证据（注释里写明"a swap keeps this at two"）。
+- 反向验证（三种清空写法 + 交换）：
+  | 注入 | 被抓 |
+  |---|---|
+  | `load()` 里 `setNote(undefined)` | 3 条红 |
+  | `load()` 里经 `const quiet = () => setNote()` | **3 条红**（源码正则放宽后终于抓到，此前假绿） |
+  | 交换：`change()` 删、effect 加 | 计数 1 + `P3-3c editing…` 红 |
+- `d0` **32 条**全绿；注入 **6/6**；`verify` **12 步 ALL PASS**。
+
+### P3-3 终审（DSV4.1）：五变异矩阵全红，三条残余已写进注释
+| 变异 | 抓它的断言 |
+|---|---|
+| v1 `load()` 里 `setNote(undefined)` | 3 条（计数 3 / `load` 体内 / §10 行为） |
+| v2 `load()` 里 `setNote()`（裸） | 3 条（正则放宽后） |
+| v3 经 `const quiet = () => setNote()` | **2 条**（计数 3 + §10 行为；`load` 体内那条看不见间接调用） |
+| v4 交换（`change()` 删、effect 加） | §10 行为 + §11 编辑 |
+| v5 只删 `change()` 的清算 | 计数 1 + §11 编辑 |
+没有一个是绿的，每个都被 ≥2 条独立断言覆盖。三条残余（已写入代码注释）：
+1. **`load` 体内那条源码断言从不唯一**：v3 缺席、v1/v2 与行为断言重复、v4 也不需要它——保留只为报错信息更精确，**不计入覆盖**（断言标签已加 `(diagnostic)`）。
+2. **计数是文本扫描而非解析器**：`setNote( /*c*/ )`、`setNote(...[undefined])` 都能绕过——**绊线，不是保证**（注释已写明）。
+3. **§10 的实际范围是"全部挂载 effect"**，比名字宽——这正是它能抓到"清算被塞进 catalogue effect"（v4）的原因；注释已点明范围，免得后人以为它只盖 `load`。
+另：他注意到我信里引的 `d0` digest 是贴之前那次的（盘上是 `7f148c6e`）——**digest 打印的意义就是防这个**，我引用了过期值，正好被它照出来。
+- `d0` **32 条**、注入 **6/6**、`verify` **12 步 ALL PASS**。
+
+## P3-4 「恢复原选择」的色调 —— 已通过（MiniMax；校验点已修正）
+
+- 缺陷（两家都提过，均未坚持为阻断）：`moved && ourLiftAlone → syncRestoredAfterChange` 在目录有变化时落 **`success`（绿）**，而这条路径的定性是**未证明的假设**——`refreshToken` 只证明"没人动过 token"，不证明那个空数组是我们写的（DSV4.1 的原始批评，我已接受并写进注释）。绿色与"假设"矛盾。
+- 改法：tone 改为**只有 `conflict === false` 且目录有变化才 `success`**；其余（`kept` / `unchecked` / `restored`）一律 `info`（灰）。语义：**只有"没人动过、读到新模型、原选择原样写回"才算成功**。
+- 断言：`TARGET['a lifted restriction is put back even after a conflict']` 的期望从 `success` 改成 `info`。
+- 反向验证：把 tone 改回 `changed ? 'success'` → 该场景立刻红（`tone: success` vs 期望 `info`）。
+- 顺带修了夹具一处**默认值假象**：旧 `runScenario` 的 describe 默认返回 `revision: 3`，而抬起响应回带 `REVISION_AFTER_LIFT = 4`，于是"无人干扰"的场景也被判成 `moved`——这正是 `a grown catalogue` 在改 tone 后转红的原因。默认 revision 已对齐成抬起后的值，只有显式建模第三方写入的场景才给不同的 revision。
+- `d0` **32 条**、注入 **6/6**、`verify` **12 步 ALL PASS**。
+
+### P3-4 收口（MiniMax）：我提问里有个空集，语义本身成立
+他核对代码后指出：`restored` **只在 `moved === true` 时产生**（`conflict = moved ? … : false`），所以**"无冲突的 restored"不存在**——无冲突走的是 `conflict = false` ⇒ `synced`/`syncUnchanged`，那条路径上 `entry.revision === liftedRevision` 意味着抬起之后**无人写过**，那个 `[]` 可证是我们的 ⇒ 绿色正确。冲突路径上的 `restored` 才是未证明的假设 ⇒ 灰色正确。**收敛句准确**：
+> 只有「没人动过 + 读到新模型 + 原选择原样写回」才算成功。
+
+## P3-5 `localStorage` 待恢复标记 —— 已实现 + 四条断言，待三家验收
+接住的是 P3-2 那类"限制被留在解除态"的**另一条触发路径**：不是冲突，而是**标签页关闭 / DSH 重启 / 导航打断**落在抬起与写回之间。后果同样**不可逆且无声**——文档永久停在 `models: []`，面板显示全部启用，没有任何东西说明这是意外。
+
+设计要点（MiniMax 给的三条，按重要性）：
+1. **标记必须在抬起之前写入**，内容是"待恢复的值"；写回成功后清除。**顺序反了窗口仍开着。**
+2. 必须用 **`localStorage` 而非 `sessionStorage`**——后者随标签页消失，正好接不住。
+3. **标记会过期**：崩溃后用户可能又合法改了 `models`。恢复时**不要无条件写回标记值**——要再验一次文档仍像我们的抬起（`models: []` **且** `refreshToken` 与标记里记的一致）；否则**只清标记、不写**。第 3 点是这条里唯一会引入**新**数据丢失风险的地方，值得单独一条断言。
+
+### P3-5 设计定稿（MiniMax 复核后的四条，下一轮照此实现）
+1. **顺序**：标记写在抬起 `mutate` **之前**；内容是"待恢复的选择 + 这次的 `liftToken`"。
+2. **清除规则三分支**（他精确化了我的提法）：
+   - 抬起**确认失败**（拿到 `ok !== true` 的响应，`settings/conflict` 属此类）→ **立即清标记**（文档未被改动，两 op 是一次原子写，标记留着也没意义）；
+   - 抬起**成功** → 保留，等写回；
+   - **抛异常 / 结局未知** → **保留**（此时可能已经抬起，不能赌）。
+   分支落在"拿到明确的非 ok 响应"上，**不是 `catch` 里**。
+3. **key 带 `ns`**：`dsh-codexcli.pending.<ns>`。`ns` 是 loader row id，能分开同一 composition 里的多个插件实例；多 DSH 实例由 origin 天然隔离。**跨标签页共享同一 key 是正确的**——文档本来就共享：A 抬起后崩溃、B 看到标记去恢复，语义对。
+4. **写回成功后立刻清**（不等下一次 `load()`）：写回成功即"抬起已了结"，等下去只会留一个"标记在、状态已解决"的窗口。
+5. **新增安全网**（他补的，我没提）：`localStorage.setItem` 会抛（配额满、隐私模式）。**标记写失败 ⇒ 不抬起**，退回普通重读（看不到新模型但安全），并如实报"无法安全刷新"。理由：抬起是危险操作，标记是它的安全网，**没网就不该抬**。
+6. **恢复动作**：挂在挂载 effect（`bags.effects` 可做行为断言）；恢复前**再验一次**文档仍像我们的抬起（`models` 为空数组 **且** `refreshToken === marker.token`），否则**只清标记、不写**——这是本条唯一会引入**新**数据丢失风险的地方，单独一条断言。
+
+### P3-5 实现（按定稿的四条）
+- **标记写在抬起之前**：`writePending(ns, { at, models: restore, token: liftToken })`。**写失败 ⇒ 不抬起**，报 `refreshUnsafe`「无法安全刷新：浏览器不允许写入恢复标记，已改为只重新读取」——没网就不抬。
+- **清除三分支**：抬起**确认失败**（`ok !== true`）→ 立即清；**成功** → 保留等写回；**抛异常/未知** → 保留（外层 catch 不动它）。
+- **key 带 ns**：`dsh-codexcli.pending.<ns>`；跨标签页共享（文档本就共享）。
+- **写回成功后立刻清**。
+- **恢复**：`load()` 拿到 ready 快照后调用 `recoverPending(ns, revision, value)`——**再验一次**文档仍像我们的抬起（`models` 为空数组 **且** `refreshToken === marker.token`）才写回，否则**只清标记、不写**；写入带 revision 围栏。
+- **一处必须的限制（本轮踩到）**：恢复**每次挂载只跑一次**（`recoveryAttempted` ref）。否则 `load()` 在"写回失败"之后也会跑恢复，同一次尝试被播报两次——E7 的注入因此从"被抓"退化成了"绿进绿出"。加上限制后注入重新被抓。
+- 顺带修了顺序断言的口径：它原先要求 `raw.at(-1) === false && raw.at(-2) === tone`，而恢复允许在最后再写一条消息；改为「**最后一条消息必须是该 tone，且其后不得出现清除**」——既容忍合法的第二条消息，又不放过"说完又清"。
+- 文案：`refreshUnsafe`、`syncRecovered`（中英各一条）。
+- `d0` **32 条**、注入 **6/6**、`verify` **12 步 ALL PASS**。
+- **未覆盖**：恢复路径本身**还没有行为断言**（需要预置 localStorage 标记 + 跑挂载 effect 的场景），下一轮补；这也是本条唯一会**引入新数据丢失风险**的地方（"只清不写"那一支）。
+
+### P3-5 复审（MiniMax）：断言形状与一处**夹具失真**（重要）
+- **恢复路径的断言形状**（打在**提交的 ops** 上，不是消息）：
+  1. 预置 key 必须是 `dsh-codexcli.pending.<夹具实际 ns>`，marker 带 `token`；
+  2. ① 分支：文档 `models: []` 且 `refreshToken === marker.token` ⇒ **有一条 `models` 写** + 标记被清；② 分支：`models` 非空 **或** token 不符 ⇒ **零条 `models` 写** + 标记仍被清（两条路径都清）；
+  3. 变体：① 的条件成立，但 revision 在 `load()` 与恢复写之间被移动 ⇒ 围栏拒绝 ⇒ 零条写。
+- **「标记写失败 ⇒ 不抬起」必须有断言**：让存根 `setItem` 抛 ⇒ **零条 `models` 写**（不是只看文案）。该分支当前**完全无覆盖**，删掉守卫刷新会照常抬起。
+- **夹具失真（他本轮最重要的发现）**：`d0` 的假 `useRef: initial => ({ current: initial })` **每次调用返回新对象**，而真实 React 跨渲染返回同一对象。于是任何依赖"第二次渲染仍看到 `recoveryAttempted === true`"的断言都会**假性失败**——E7 那次"注入从被抓退化成绿"可能被这个失真掩盖了一部分。**必须先让假 `useRef` 按 slot 记忆**，ref 类守卫才可信。
+- **已知限制**：恢复只在挂载跑一次，所以**本次会话内**崩溃留下的标记要等**下一次挂载**才恢复，限制在此期间保持解除。修法方向：写回失败后允许一次**静默**恢复（不 `setStatus`），既不重复播报又能立刻收口。
+- Q3：用 ref 而非 state 的选择被认可（不触发重渲染；"恢复属于挂载"正是 ref 的语义）。
+
+### P3-5 收尾：假 `useRef` 修好 + 四条断言落地
+- **夹具失真已修（MiniMax 指出，本轮最重要）**：`useRef: initial => ({ current: initial })` **每次调用返回新对象**，而真实 React 跨渲染返回同一对象。任何 ref 守卫在这套夹具里都会**假性失败**。改为按 slot 记忆（`refStore` + `refIndex`），并在**每个场景开始时清空** `refStore`（新场景 = 新挂载）。修完之后 S3/S4a 曾短暂转红——正是"恢复只跑一次"的 ref 以前被失真掩盖的证据。
+- **四条断言（全部打在提交的 ops 上，不看消息）**：
+  ```
+  PASS  P3-5 no restore marker, no lift (did not lift)                      ← 守卫：存储拒绝写标记 ⇒ 不抬起
+  PASS  P3-5 recovery restores the lift it recognises (1 write, marker cleared)
+  PASS  P3-5 recovery never overwrites a newer selection (0 write)
+  PASS  P3-5 recovery ignores a marker that no longer matches (0 write)
+  ```
+- 反向验证：① 去掉"再验一次"（`if (!looksLikeOurLift) return` → `if (false)`）→ 后两条同时红（各 1 条写）；② 去掉"没网就不抬"的守卫 → 第一条红（`lifted`）。
+- `d0` **36 条**、注入 **6/6**、`verify` **12 步 ALL PASS**。
+- 仍记（MiniMax）：恢复只在挂载跑一次 ⇒ 本次会话内崩溃留下的标记要等**下次挂载**；修法方向是"写回失败后允许一次**静默**恢复（不 `setStatus`）"。
+
+## P3-6 写回失败后的静默重试 —— **已通过（MiniMax）**
+
+- 缺陷（MiniMax 在 P3-5 复审时提的已知限制）：写回失败后标记会留下，而恢复**只在挂载跑一次**——于是**本次会话内**限制一直保持解除状态，直到用户关掉标签或重开面板。窗口从"几秒"变成"整个会话"。
+- 改法：把恢复的核心抽成 `finishPending(ns, silent)`（内部自己 `describe()` 判定，避免调用方传旧快照），两个调用方两种语气：
+  - **挂载恢复** → `silent = false`，如实播报（`syncRecovered` / `syncRestoreFailed`）；
+  - **写回失败后** → `silent = true`，**只做事不播报**——失败已经报过一次，同一次尝试说两遍是噪音。
+- 断言（`d0`，打在文档的最终值上）：
+  ```
+  PASS  P3-6 a failed write-back is retried once, silently (["gpt-6.3-astra","gpt-6.2-sol"])
+  ```
+- 反向验证：去掉那行 `else await finishPending(snapshot.ns, true)` → 文档停在 `[]`、断言红。
+- `d0` **37 条**、注入 **6/6**、`verify` **12 步 ALL PASS**。
+- 附带记录：`finishPending` 内部若 `describe()` 失败则**保留标记**（不静默丢弃），留给下一次挂载——这样"读不到"不会被误当成"已了结"。
+
+### P3-6 修正（MiniMax 复审判定"有条件通过"）：标记必须在**写成功之后**才清
+- **真缺陷**：`finishPending` 原本 `clearPending(ns)` → 判定 → 写。**若那次写失败，标记已经没了** ⇒ 文档停在 `models: []`、限制永久解除、**再没有东西会恢复它**——正是 P3-5 要关的不可逆窗口，被这条顺序重新打开。原注释"a marker that cannot be acted on must not be acted on later either"只对 `!looksLikeOurLift` 分支成立（文档已不是我们的），对**写失败**不成立。
+- **修法**：`!looksLikeOurLift` 分支照旧立刻清；**写成功才清**；写失败/抛异常 → **保留**给下一次挂载。
+- **Q1 也按他的判断改了**：静默恢复**成功**时仍然播报 `syncRecovered`——理由是成功的静默恢复会留下"面板 `snapshot` 仍是全部启用、消息仍说恢复失败"的双重陈旧，比"消息说一遍"更麻烦。`silent` 现在只抑制**失败**的重复播报，不抑制**成功**的更正。（他给的更干净做法是"把失败消息推迟到恢复尝试结束后只报最终事实一次"，那要动流程，留作后续。）
+- 断言：
+  ```
+  PASS  P3-6b a refused recovery keeps the marker (kept)
+  ```
+  反向验证：把 `clearPending` 挪回写入之前（原形状）→ 立刻红（`cleared`）。
+- `d0` **38 条**、注入 **6/6**、`verify` **12 步 ALL PASS**。
+- Q2/Q3 他认可：`describe()` 读不到时保留标记（"读不到"≠"已了结"）；不需要第三条调用方——`token` 校验本身就是"无需第三条"的安全依据（用户主动设 `[]` 时 token 不符，不会被误恢复）。
+
+### P3-6 关闭（MiniMax）+ 两条小残留
+他按"顺序决定可恢复性"扫了同类形状，其余都安全：
+- 抬起响应丢失 / 抬起抛异常 → 标记保留，恢复时由 `looksLikeOurLift` 判定；
+- **两个标签页并发刷新** → 两者抬起前读到同一个 `models`，`restore` 相同，标记互相覆盖**无害**，写回由 revision 围栏挡住（已在代码注释里写明）。
+处理的两条残留：
+1. **marker 的 `at` 字段从未被读** → 已删（"没人读的字段会烂"），并在注释里说明为什么并发覆盖是无害的；
+2. 若将来 key 格式变更，旧标记永不被清（挂载时可扫一次未知后缀的 key）——**记为技术债，不排期**。
+不排期的一条：把失败消息推迟到恢复结束后"只报最终事实一次"。他判定为**观感优化而非正确性修复**（现在两条消息各自在发出时刻都是真的，反而更能说明发生了什么），而代价是把本轮钉在"最终文档 + 最终消息"上的十来个场景全部复核一遍。**建议不排期，除非将来有别的原因要动 `syncReport` 的结算时机。**
+- `d0` **38 条**、注入 **6/6**、`verify` **12 步 ALL PASS**。
+
+## P3-7 用户文档补两条用户可见行为 —— **已通过（MiniMax）**
+
+- `docs/DETAIL.md` 的「The model list」一节补了两段，覆盖这三轮新增的、用户**看得见**的行为：
+  1. **刷新有围栏，且可能拒绝执行**：抬起与写回之间有数秒窗口，别的写入方（第二个标签页、Models 页、脚本）可能落进来；面板按读到的 revision 写，文档动过就保留新的选择，并在消息里说清是哪一种结局；建立不了基线的刷新**如实说**而不是猜。另外**编辑字段会禁用按钮**，因为刷新写的是整个选择，否则会把未保存的勾选提交上去。
+  2. **被中断的刷新会在之后自己收尾**：抬起是持久化写入，刷新中途关标签会把路由对所有模型开放且无人复原；面板在抬起**之前**把待恢复的选择记在本浏览器，选择回来后清除，并在**下次挂载**或**写回失败后立即**自行收尾；只在文档仍像它自己的抬起（选择为空且携带那次刷新的记号）时才动手，期间别人改过的选择绝不会被覆盖；浏览器拒绝存这条记录时**根本不抬起**，消息会说明，只重新读取目录。
+- 两条都写成"用户看到什么"，不写机制名（`localStorage`、`revision` 这类只在必要处出现一次）；包体检查（`removed-name sweep` / `package shape`）仍全绿。
+- `verify` **12 步 ALL PASS**；`d0` 38 条、注入 6/6。
+
+### P3-7 修正（MiniMax 有条件通过）：三句"用户需要知道的事实"
+1. **静默重试也可能失败** → 补"if that attempt fails too, the record stays until the panel is opened again"（原句读起来像"必然完成"）。
+2. **空档期本身要说明** → **"Until then the route really is open to every model — reopening the panel is what puts the restriction back."** 这是**可操作**的信息：用户看到"怎么全开了"时，知道重开面板能修。此前文档只说了"关标签会开放给所有模型"然后说"稍后收尾"，容易读成"已经没事了"。
+3. **结局去哪看** → 在刷新条目的开头补"Every outcome of a refresh appears in the status line at the top of the settings panel."
+- 文案字符串本身仍**不列进文档**（会变、会过期，与"注释/文档漂移"同族风险）；文档只按**用户语义**描述三种结局。
+- `verify` **12 步 ALL PASS**（`removed-name sweep` / `package shape` 仍绿，文档改动未引入包体问题）。
+
+### P3-7 收口：第四种结局单列（MiniMax 核代码后要求）
+他核了代码，指出文档里「cannot establish that baseline says so instead of guessing」**只覆盖了"读不到"那一支**，而两支行为**根本不同**：
+- **基线读不到** → 直接 `return`，**不写**（文档可能停在 `[]`）；
+- **`unchecked`** → 仍然**盲写**（带 `liveRevision`），报"未核对"。
+所以后者必须让读者知道「**确实发生了一次写入**，可能覆盖了别人的改动」。已改成两句分开：
+> A refresh that cannot read the document does not write at all and says so. When it can read the document but cannot tell whose the empty selection is, it says so and puts the selection back **without having checked** — that write may have replaced a change somebody made in the meantime.
+
+另：我原本问"要不要给'编辑字段禁用按钮'补理由"——他指出现状**已有**该理由（`because a refresh writes the whole selection and would otherwise commit an unsaved tick`），我的提问前提是旧的。
+- `verify` **12 步 ALL PASS**。
+
+### 总复核（DSV4.1）：1 条 P1 + 1 处文档矛盾，均已修
+- **P1（真缺陷，我方）**：静默重试**成功了**，最终播报却是"未能恢复"。`report` 由**已被后续步骤作废的输入**（第一次写回失败）算出，随后那句 `setStatus(report)` 又把重试成功时播出的 `syncRecovered` 覆盖掉。实测播报序列：`syncRecovered/info` → `synced · syncRestoreFailed/error`。
+  **修法**：`finishPending` 返回结局（`'restored' | 'failed' | 'none'`），**静默路径不再自己播报**；调用方把重试结局合成进结算：`syncReport(recovered || restored?.ok === true, …)`，成功时补一个 `syncRecovered`。
+  新断言 **`P3-6c the final word reflects the retry`**：最终一条消息不得含 `syncRestoreFailed`、tone 非 `error`、文档等于已存选择。反向验证：把结算输入改回 `restored?.ok === true` → 立刻红（`synced · syncRestoreFailed · syncRecovered`, error）。
+- **文档矛盾（P1 级）**：`DETAIL.md` 第二段曾写"a selection somebody changed in the meantime is **never** overwritten"——代码支持不了（判据是"空数组 + token 匹配"，任何不动 token 的写入方都能满足）。已改成与第一段同强度：**以列表形式设置的选择**绝不会被覆盖；**把选择设为空且不动标记**的写入无法与自己的抬起区分，会被替换。判据是"这句话能不能被一条断言钉住"。
+- **矩阵复核（他实跑 7 变体）**：v1–v5 与我预期一致；**变体 a（去掉"再验一次"）红了 9 条而不是我预期的 2 条**——因为每次抬起都会留标记，去掉再验后 `load()` 里的恢复会拿标记盲写，把目录场景的文档一起改掉。**"再验一次"是这些分支的共同承重墙**，我低估了它的覆盖面；变体 b 精确只红 `P3-6b`。
+- **他也抓到一次撕裂读**：拷 `client.js` 做矩阵时拿到写入中的中间态（`d36e284a`），靠比对拷贝前后 sha256 发现。**读侧也需要 digest**——与写侧的 digest 打印是同一件事的两半。
+- 他确认的三点：`finishPending` 自己 `describe()` 该保留（不变式是"围栏的 revision 必须来自做判定那次读"，不是 RPC 数）；静默路径播报方向对**但当时根本播不出来**（P1 已证），所以"推迟到结算只报一次"要等 P1 修好后才退化为观感优化；文档第二段需同强度。
+- 现状：`d0` **39 条**、注入 **6/6**、`verify` **12 步 ALL PASS**。
+
+### 收口确认：MiniMax + DSV4.1 均"可收口"，两条加固已落地
+- **MiniMax**：digests 与握手 hash 完全一致；`d0` 38→（现 39）PASS、注入 6/6；回退矩阵四条各只打红自己的断言（R4 `P3-6b` 是"外科手术级"的单点）。他确认 P3-3 × P3-6 交界的收法、标记 × 围栏**不互相拆台**（标记记值、围栏记 revision，职责正交；两标签页共用 key 也安全）、文档口径与代码一致。
+  → 他提的"计数守卫只认一种拼写"已在代码注释里写明：**拼写级，行为由 `P3-3b` 兜底**。
+- **DSV4.1**：九变体矩阵在 `e329a805` 上重跑，`base` 0 FAIL、每个变异只红该红的；**P1 回退（`c-report-stale`）只红 `P3-6c` 一条**，独立复现了我的反向验证。
+  → 两条加固已采纳：① `P3-6c` 里加 `TONES.has(lastTone)`，防止"裸字符串写进流里"导致配对读错而悄悄变绿（`TONES` 已定义为 `toneOf` 复用的集合）；② 在 P3-5 那两条"0 次写"的断言旁加注释，说明去掉再验会连带红掉七条刷新分支是**同一根承重墙的合法扩散**，免得后人误读成七个 bug。
+- 他给的下次开工提示：**读侧也要 digest**（他拷 `client.js` 时拿到过写入中的撕裂读 `d36e284a`，靠比对拷贝前后 sha256 才发现）。我已有写侧打印；读侧我将采用"拷贝后立刻回打 sha256 并与源比对"。已写入记录。
+- 现状：`d0` **39 条**、注入 **6/6**、`verify` **12 步 ALL PASS**。
+
+## 收口（三家一致：可收口）
+
+最终稳定版 hash（GLM-5.3-Flash Max 复核时点的同一组，我最后一次门禁输出与之逐位一致）：
+```
+client.js                                  e329a805dedf
+probe/scripts/d0-client-render-smoke.mjs   1f3e125e8bb7
+probe/scripts/d0-inject-check.mjs          fa036612f76d
+```
+最终门禁：`npm run verify` **12 步 ALL PASS**；`d0` **39 PASS / 0 FAIL**；注入 **6/6**。
+
+三位评审的结论与各自的回退矩阵：
+- **MiniMax-M4**：`可收口`。回退 R1–R4 各只打红自己的断言（R4 是单点）。确认 P3-3 × P3-6 交界收法正确、标记 × 围栏**职责正交不互相拆台**、文档口径与代码一致。
+- **DeepSeek-V4.1-Flash Max**：`可收口`。九变体矩阵 `base` 0 FAIL；**P1 回退只红 `P3-6c` 一条**（独立复现我的负向）；确认 `finishPending` 自己 `describe()` 该保留（不变式：围栏的 revision 必须来自做判定那次读）。
+- **GLM-5.3-Flash Max**：`可收口`。B / 窗口 A / P2-1 / P2-2 / P3-6 五条回退分别打红 1 / 8 / 6 / 1 / 1 条，**无“回退后全绿”的死断言**；并确认 S1/S2/S3/S4a/S4b **足以替代**他最初要求的 `when:'conflict'` / `when:'after-lift'` 两个 key（"我找不到第五个能落第三方写的时点"）。
+
+三条非阻断备注（已处理或记录）：
+1. GLM 指出 `syncRecovered` / `refreshUnsafe` 两条新文案在 `DETAIL.md` 里没点名 → **已补两句用户语义**；
+2. 三人都提到"发信时引用了演进而非最终的 hash"→ 已把"以门禁输出的 digest 为准再发信"写进流程；
+3. DSV4.1 的读侧 digest 提示（他拷文件时拿到过撕裂读）→ 记录为下次开工的第一条纪律。
+
+### 本轮全程的教训（写给下一次）
+- **夹具会骗人，五次**：展开删键删不掉、判据依赖对象字面量求值顺序、假 `useRef` 每次返回新对象、新参数忘进解构、锚点字符串漂移让负向静默 no-op。共同症状都是"断言通过，但测的是不存在的状态"。
+- **顺序决定可恢复性**：`clearPending` 挪到写入之前，一次失败的恢复就把不可逆窗口重新打开；`report` 用首次失败结算，重试成功了却告诉用户"没能恢复"。两处都只是一个语句的位置。
+- **计数类断言只能当绊线**：它抓"变多变少"，抓不到"搬走"；真正承重的是每个所有者的行为断言。
+- **一个文件一个写者**：并行评审整份覆盖共享夹具时，增量会无声消失；digest 打印是这一条的止损。
+
+### 收口登记（round 15）
+最终证据（本轮重新跑，非引用旧值）：
+```
+npm run verify            12 步 ALL PASS
+d0-client-render-smoke    39 PASS / 0 FAIL
+d0-inject-check           6/6 注入被抓
+client.js e329a805dedf / d0 1f3e125e8bb7 / injector fa036612f76d
+```
+三位评审（MiniMax-M4、GLM-5.3-Flash Max、DeepSeek-V4.1-Flash Max）均给出"可收口"。
+本 goal 到此完成；未做的仅剩两条两家都建议不排期的技术债（`localStorage` key 后缀清理、失败消息结算时机）与已被两家判定不做的 `serviceTier` 逐回合覆盖。
+
+## P4 会话在 Codex 应用里逐个出现 —— 已实现自动分组
+
+- 根因：这里每一轮对话都跑在真实的 codex 线程上，而线程就是 Codex 应用会列出的会话。`thread/start` 只给了 `cwd` 和 `ephemeral`，没有任何归属信息，于是每个 DSH 会话都落在应用的主列表里。
+- 实测三条可行路径（隔离 `CODEX_HOME` 里验证，未触碰用户真实状态）：
+  | 手段 | 结果 |
+  |---|---|
+  | `thread/archive` | `archived=1` 写入成功，但 CLI 先卸载线程再回包，返回 `thread not found`，触发 SDK 的重复 reject（进程级 unhandled）→ **不采用** |
+  | `threadSection/create` + `thread/section/move` | `threads.thread_section_id` 写入，重启后仍在 → **采用** |
+  | 独立 `CODEX_HOME` | rollout 落独立目录，默认 home 0 污染，软链 `auth.json` 仍可登录 → 备选，未实现（`CodexAppServer.start` 硬编码 `process.env`，要用得先加 env 支持） |
+- 实现：新增 `threadSection` 设置（默认 `DSH`，空字符串=不归组）。`openThread` 在 `thread/start` 后 **await** `fileThread`：`threadSection/list` 查重（`create` 同名**不幂等**，实测会造出两个 DSH 组）→ 缺失才 `create` → `thread/section/move`；组 id 按名字缓存。失败只记 debug，不影响 turn。
+- 断言（`probe/scripts/9a-thread-filing-check.mjs`，读的是 CLI 自己的 `state_5.sqlite`，不是 RPC 回包）：
+  ```
+  PASS  one thread reached the state DB
+  PASS  exactly one DSH group exists
+  PASS  the thread carries a section id
+  PASS  an unarchived route leaves the flag alone
+  PASS  a second thread reached the state DB
+  PASS  the group is reused, not duplicated
+  PASS  both threads share one section id
+  PASS  an empty section name files nothing
+  ```
+  负向验证：不调 `thread/section/move` → 3 条红。已作为第 7 步进门禁（约 5–17 s，取决于是否等完整回答；探针在首个 chunk 即退出）。
+- 历史会话：`scripts/file-existing-threads.mjs`（默认 dry run，`--apply` 才动，按 `originator` 与可选 `--cwd` 筛选）。真实库里 `originator='codex_exec'` 未归档 49 条，其中约 39 条是本仓库探针留下的（`/private/tmp/dsh-hold-probe`、`probe/scratch` 等），不是读者的对话。
+- 未覆盖/待确认：如果读者是在 **chatgpt.com 的 Codex 界面**而不是桌面应用里看到这些会话，那是账号级同步，本地分组与 `CODEX_HOME` 都影响不到，需要另想办法。
+
+## P4 收尾：桌面应用已解决 + 开发期会话已清理
+
+- 读者确认看到的是**桌面应用**，所以本地分组即可解决（网页/账号级同步的情况不在范围内）。
+- 清理开发期探针留下的会话：`scripts/purge-probe-threads.mjs`（默认 dry run）。
+  判据刻意窄：只认探针专用目录（`/private/tmp/dsh-hold-probe`、`dsh-review-longhold`、仓库 `probe/`）与 `/private/tmp` 下探针形状的标题；`User: …`、`你是独立…` 这类对话**一律不动**，哪怕它在探针目录里。
+  实现要点：**rollout 文件与库行一起删**——CLI 会用 `sessions/` 下的文件重建索引，只删行会被扫回来，只删文件会留下空行。
+  结果（实测）：
+  ```
+  codex_exec 线程  49 → 12（删 37）
+  全库 threads     1364 → 1327
+  探针目录残留     0
+  保留的 12 条对话  rollout 文件全部在位（其中 4 条是 .jsonl.zst 压缩态）
+  ```
+- 两个维护脚本都进了包体允许清单：`file-existing-threads`（把历史线程归入分组）、`purge-probe-threads`（清探针会话）。`verify` **12 步 ALL PASS**。
+
+## 升级兼容性检查（codex-cli 0.177.3 → 0.177.4）
+
+- **版本**：`codex-cli 0.177.4`；`version guard` 报 `codex 0.177.4 at codex` / ok。插件不 import `@openai/codex` 的类型包（devDependencies 里没有），所以升级不会让类型与二进制脱节——它是纯 JSON-RPC 协议驱动，`clientInfo.version` 由 `codex --version` 运行时读出。
+- **真实链路**（`probe/scripts/9b-upgrade-compat-check.mjs`，跑在真实 `$CODEX_HOME` 上）：
+  ```
+  PASS  app-server started  codex_exec/0.177.4 (Mac OS 27.2.1; arm64) dumb (codex_exec; 0.177.4)
+  PASS  the turn reached a terminal frame  {"kind":"stop"}
+  PASS  the turn ended normally  stop
+  PASS  the answer arrived as a stream  3 chunk(s)
+  PASS  the answer carried text  "COMPAT_OK"
+  ```
+- **归组落库**（读 `state_5.sqlite`，不看 RPC 回包）：
+  ```
+  PASS  the store gained exactly one thread
+  PASS  the thread carries a section id  01a272a4-8ee4-…
+  PASS  it is the DSH group, not another one
+  PASS  the DSH group was not duplicated
+  PASS  its rollout file exists
+  ```
+  查重 → 缺失才创建 → `thread/section/move` 的链路照旧，组没有重复。
+- **RPC 存在性**：插件实际用到的 8 个方法在 0.177.4 的二进制里全部存在（`initialize`、`model/list`、`thread/start`、`thread/delete`、`thread/section/move`、`threadSection/create`、`turn/start`、`turn/interrupt`）。其中除 `turn/interrupt` 外都已真实调用过；`turn/interrupt` 另做了一次真实中断验证，返回 `{"ok":true,"r":{}}`。
+- **门禁**：`npm run verify` **12 步 ALL PASS**（typecheck 384 / build 362 / version guard 55 / client render smoke 6072 / model policy 6141 / turn input 2856 / thread filing 5348 / client injection 42689 / rpc deadline 380 / settings live 2502 / removed-name sweep 20 / package shape 274 / digests 0）。
+- **没有改动真实会话数据**：检查前 1327 条线程，检查后仍是 1327；本轮创建的 3 条测试线程逐条用 `--cleanup` 删掉（文件与库行一起），`thread_sections` 里只多了一个 `DSH` 组（首轮归组检查时创建，属正常配置状态）。
+- 记录一处 API 细节：`CodexAppServer.request(method, params, signal, timeoutMs)` 的**第三参是 signal**，把毫秒数放第三位会在 `signal.addEventListener` 处抛 `TypeError`。探针踩过一次，已修正。
+
+## 探针会话清理的真实障碍（第二轮，读者截图反馈"还能看到"）
+
+第一轮清理报告"删了 37 条"，但读者在 Codex 应用里仍能看到。原因有三层，逐层查清：
+
+1. **`thread/delete` 被 writer 锁挡住**：返回 `thread X already has an active writer`。锁来自正在运行的 codex 进程——DSH 插件的 app-server，以及 Codex 应用打开某个会话时建立的 `thread-writer-locks/<id>.lock`。我的删除脚本把这个错误 `catch` 掉了，只看"剩余行数"，于是**失败被读成成功**。
+2. **"rows left: 0" 是假证据**：按一个不存在的 id 删除，计数同样是 0。清理分支必须先确认这一行存在，再删，再确认消失。
+3. **应用显示的是自己的缓存**：`dsh_a` / `ZEBRA` / `Say your word` 那些线程在库里和 `sessions/`、`archived_sessions/` 里都已经是 0，应用仍列着它们——需要重启应用才会刷新。
+
+最终处理：
+- 6 条真残留（`User: hello` ×4、`Remember the number 41` ×2）先删 rollout 文件、再用 SQL 直接删行（RPC 被锁挡住时唯一可行），并清 `thread_read_receipts` 里的关联引用与残留 `.lock` 文件。备份在 `/tmp/state_5.backup.*.sqlite`。
+- 结果：总线程 1331 → 1325，`codex_exec` 15 → 9，剩下 9 条全是读者的真实会话（归档审查 4、Operator-Squadron 1、DSH 里的 hi/guardian 4）。
+- 工具修正：`9b --cleanup` 现在先校验行存在、并把 `thread/delete` 的拒绝原样打印；这是被"假成功"骗过一次之后加的。
+
+### 教训
+- **删除类操作的验证必须建立在"删前存在、删后消失"两侧**，只报"剩余 0"会在 id 打错或调用被拒时给出假绿。
+- 判断一个线程是探针还是对话，不能只看标题前缀：真正的 DSH 会话带 `<system-reminder>`，探针没有；`User: hello` 这种裸标题正是探针（codex 自己读了 AGENTS.md）。
+
+## P5 一个 DSH 会话在 Codex 里变成两个 thread —— 已修（resume 绑定）
+
+- **现象**：读者一个 DSH 会话在 Codex 桌面应用里显示成两个会话（`01a272c2` 12:15、`01a27307` 13:30，间隔 75 分钟）。
+- **根因**：`recycle()` 在空闲超过 `idleRecycleMinutes`（默认 10）时**删掉绑定**，下次 `state === undefined` → `openThread()` 新建。上下文不丢（`turnText` 在无绑定时发全量 transcript），但新线程首轮是冷的，**丢掉一次 prompt 前缀缓存**，且 Codex 里多一个会话。
+- **实现**（读者批准的 A+B）：
+  - `runTurn` 重构为**先绑定、后算载荷**：`emptyTurn` 前置（无话可说不得留下/恢复线程）→ `bindThread()` → `turnText(state)`。载荷永远对着"解析后的绑定"算，不靠失败分支手工重算。
+  - `bindThread()`：绑定空闲超过 `idleRecycleMinutes` 时先 `thread/resume`（带 `excludeTurns: true`，不拉回历史）；成功则复用（`sentUserMessages`/`awaitingFirstTurn` **原样保留**）；失败记 warn 并 `openThread()` 回退，**不删旧线程**（那是读者在应用里的会话）。
+  - `recycle()` 改为**纯内存上限**：只按 `maxThreads` 淘汰最久未用，且**跳过正在跑的会话**（`lastUsed` 只在 turn 开始时写，长 turn 期间它一直旧，否则会被别的会话的请求回收——这是评审指出、我原先没意识到的既有缺陷）。
+  - 默认值 `idleRecycleMinutes` 10 → 60（`src/index.ts` 与读者 profile 两处）。
+- **一度写错又改掉的设计**：最初用 `detached: boolean` 标记空闲条目。实测发现 `recycle()` 跳过 `running`，而**当前会话在 turn 开始时就在 `running` 里**，所以它永远不会被标记 → `thread/resume` 一次都不触发。改为直接用"空闲时长"判断，**删掉该字段**：少一个状态就少一类不一致。
+- **断言**（`probe/scripts/9c-resume-binding-check.mjs`，19 条，全部读 `turn/start` 实际发出的 `input` 与 Map 状态）：
+  ```
+  PASS  one thread for the whole session  1 thread/start
+  PASS  the idle binding was resumed  1 thread/resume
+  PASS  resume does not pull the history back
+  PASS  every turn used the same thread  thread-1
+  PASS  the resumed turn carried only the new question
+  PASS  a resume was attempted first  1
+  PASS  the fallback started a second thread  2 thread/start
+  PASS  the fresh thread received the whole transcript
+  PASS  the old thread was not deleted — it is the reader's conversation
+  PASS  the binding map never exceeds maxThreads  2
+  PASS  the evicted binding did not resume  0 resume(s)
+  PASS  a session mid-turn keeps its binding
+  ```
+- **负向验证**：① 永不 resume → 3 条红；② 回退时沿用旧计数（`awaitingFirstTurn` 强制 false）→ `the fresh thread received the whole transcript` 红，输入退化成 `"first question\n\nsecond question"`（正是丢掉 assistant 回答的那个缺陷）。
+- `9c` 已进门禁（第 8 步）；`verify` **13 步 ALL PASS**。
+- **未做（评审建议、需读者定）**：`maxThreads` 8 → 32（B 让绑定活得更久，8 更早触发淘汰）；把 `sessionId→threadId` 落盘以跨进程重启复用；`thread/turns/list` 核对 resume 后的消息数。
+
+## P6 绑定持久化 + maxThreads 32 —— 已实现
+
+读者批准三项：`maxThreads` 8→32（无负面影响）、绑定落盘、以及"恢复的计数要不要核对"。
+
+### 1. `maxThreads` 8 → 32
+只约束内存里的绑定表（每条约 200 字节，32 条 ≈ 6.4 KB），不约束并发（并发由 per-session 锁管）。CLI 侧线程本来就躺在 rollout 文件里，绑不绑都不占进程资源 —— **无负面影响**。`src/index.ts` 默认值与读者 profile 两处同时改。
+
+### 2. 绑定落盘（`src/bindings.ts`）
+- 文件：`~/.dsh/codex-cli-bindings.json`（插件状态放 harness home，不写 CLI 的目录）；`DSH_CODEXCLI_BINDINGS` 可覆盖（测试用）。
+- 内容：`threadId` + `sentUserMessages` + `awaitingFirstTurn` + `lastUsed`，**不含任何对话内容**。
+- 写入：临时文件 + `rename`（读者要么看到旧文件要么看到新文件）；每个 turn 结束后节流 1 秒合并写；插件卸载时再写一次。
+- 读取：启动时 `loadBindings()` → `adapter.importBindings()`；**7 天未动的记录丢弃**；文件损坏/缺失一律当作"没有记录"（降级路径本来就正确）。
+- 并发：两个 DSH 实例同时写，后者整体覆盖前者——代价是对方那些会话下次新建线程，与"文件不存在"同一条降级路径。
+- **不引隐式依赖**：`@deepseek-ai/dsh-atomic-write` 只是传递依赖，没有加进 `package.json`，自己写了 20 行原子替换。
+
+### 3. 恢复的计数要核对（读者问的第 3 点，我的建议：加，但只对恢复的绑定）
+- 同进程内的 resume：计数是本进程记的，可靠，不核对。
+- 从磁盘恢复的绑定：计数来自上一个进程，可能已不符 → 首次使用时调一次 `thread/turns/list`，数 `items[].type === 'userMessage'`。
+- **不符时以线程为准修正计数，不重建线程**——比重建省一次冷启动。修正后 `awaitingFirstTurn` 在 `actual > 0` 时清掉。
+- 实测形状：`thread/turns/list` 返回 `{ data: [{ items: [...] }] }`，`userMessage` 项即用户消息。
+
+### 断言
+`probe/scripts/9d-binding-persistence-check.mjs`（13 条）：
+```
+PASS  the binding reached the file  1 record(s)
+PASS  it names the thread that was used  thread-1
+PASS  a restart does not start a second thread  0 thread/start
+PASS  it resumes the stored thread  1
+PASS  and sends only the new question  "q2"
+PASS  the restored count was checked once  1
+PASS  the turn carried what the thread had not seen  "q4"
+PASS  the thread was kept, not replaced
+PASS  a month-old binding is dropped
+PASS  a corrupt file is ignored, not thrown
+PASS  a dead thread is replaced  1
+PASS  and the replacement gets the whole transcript
+PASS  the old thread is left alone
+```
+- **负向验证**：不核对恢复的计数 → 2 条红，且发送内容变成 `"q2\n\nq3\n\nq4"`——**重复了历史**，正是要防的缺陷。
+- `9c`/`9d` 均进门禁（第 7、8 步）；`verify` **15 步 ALL PASS**。
+
+### 未做
+- 跨实例的绑定合并（现在后者覆盖前者）。
+- `sentUserMessages` 与 `thread/turns/list` 的核对只在恢复时做，同进程内不重复核对。
+
+### 遗留（读者已确认暂不处理）
+- **跨实例绑定合并**：两个 DSH 实例（如 Desktop + `dsh web`）同时运行时，各自把整份绑定写进同一个文件，后者整体覆盖前者；被覆盖的会话下次新建线程（降级行为正确，不丢对话内容）。读者确认当前只开一个实例，**暂不处理**。要做的话是"读-改-写 + `<file>.lock` 独占创建，冲突时重读合并"，不是整体覆盖。
+- 同进程内的计数核对（只在恢复时做一次）。
+
+### P5/P6 三家验收（GLM-5.3-Flash 通过；DSV4.1 抓到分页缺陷；MiniMax 有条件通过）
+
+**DSV4.1 抓到的真缺陷（已修）**：`countUserMessages` 只读**一页**，而 `thread/turns/list` 是分页的，且默认 `itemsView: 'summary'` 会裁剪 items。线程有 3 条用户消息、只数到 2 条 → 修正后下一轮把 q3 **重发**，读者可见的重复历史。
+- 修法：`itemsView: 'full'` + 按 `nextCursor` 循环（50 页上限，无终界则返回 `undefined` 而**不覆盖**已记录的计数）。
+- 夹具改为分页（3 条、每页 2 条、字符串 cursor），并断言 `每页都读了` 与 `每页都要了 full 视图`。
+- 负向：只读一页 → `"q3\n\nq4"`（重复历史）；去掉 `itemsView` → 断言红。
+- 实测形状：`limit` 不一定按预期切分（3 个 turn 可能合成 1 条），`itemsView: 'full'` 才拿到完整 items。
+
+**GLM-Flash 抓到的测试缺陷（已修）**：9c 场景 4 是**恒真装饰**——`maxThreads: 1` 时只有两次查找，`recycle` 根本没进到 victim 选择循环，基线也 FAIL。改成**三会话压力形状**（slow mid-turn + other + third），负向（去掉 `running` 跳过）现在打红 `a session mid-turn keeps its binding: false`。断言同时放宽为"软上限"（`size <= 2`），因为 `recycle` 在 `openThread` 之前跑，第三个会话还没进 Map。
+
+**MiniMax 的两条前提（已做）**：
+- `FORMAT_VERSION = 1`：版本不匹配视为无记录（形状校验证明不了语义没变）。
+- dispose 的 flush 标注 **best-effort**（异步 `saveBindings` 不保证落盘；代价只是一次多余对话）。
+
+**DSV4.1 的其余三条（已做）**：
+- **启动竞态**：`loadBindings()` 做成 promise，`bindThread` 开头 `await`，避免第一轮在恢复落地前就建新线程。
+- **持久化上界**：`persist()` 写"载入记录 ∪ 实时 Map"——否则 Map 被 `maxThreads` 裁剪后，文件也被裁成同样条数，重启一次就永久丢掉 N−32 个绑定。
+- **计数核对失败**：记一行 debug，保留已记录的计数而不是猜。
+
+**GLM 注记 A（已做）**：`thread/resume` 返回的 id 与绑定的不同 → 抛错落入既有 catch（warn + 新建），不静默接受外来 id。
+
+**语义对齐（GLM 指出）**：`idleRecycleMinutes` 现在**不回收任何东西**，只表示"空闲多久后重新挂载"。设置项标签改为「空闲后重新挂载（分钟）」/「Re-attach after idle (minutes)」，`DETAIL.md` 里两处陈旧值（10/8）与 yaml 示例（10/8）同步改为 60/32。
+
+- `9c` 19 条、`9d` 15 条、`verify` **15 步 ALL PASS**。
+
+## P7 权限与工作目录没有跟随会话 —— 已修
+
+读者指示："按原始 motivation 驱动，设置为 danger-full-access 就给 codex 完全的权限，不用设置其他边界。"
+
+### 两个实测出来的缺陷
+| 缺陷 | 证据 | 后果 |
+|---|---|---|
+| `sandbox` 硬编码 `read-only` | `openThread` 里的字面量 | 读者在 DSH 里选的三档**全部无效**；模型却从 runtime-context 读到 `Current DSH file policy: workspace-write`，**被告知能写、实际不能写** |
+| `cwd` 落到 `process.cwd()` | 数据库实测：真实 DSH 会话的 codex cwd = `/Users/zbw/.dsh/profiles/desktop` | codex 被钉在 DSH 的**配置目录**，看不到用户项目；`workspace-write` 下还能改 `cordis.patch.yml`——**能改坏 DSH 自己** |
+
+### 实现
+- `runtime.sessionSurface(sessionId)` 一次返回 `{ mode, cwd }`，来源是 DSH 的 `ctx.sandboxPolicy.resolve({ session })`：`.mode` 与 **`.workspaceRoot`**。后者就是会话自己的工作目录——DSH 自己的实现是 `workingDirectory?.get(session) ?? session.header.cwd`，**与它同源**。
+- `thread/start` 与 `turn/start` **两处**都用它（per-turn cwd 会持久接管线程目录，worktree 跟随因此顺带修好）。
+- **绑定记 `cwd` 与 `mode`**；两者任一变化 → **`thread/resume` 带上新的 `cwd`/`sandbox`**（协议里 `ThreadResumeParams` 有这两个字段）。选 resume 而不是新建：`thread/start` 把写根和策略钉死在线程创建时，只改 `turn/start.cwd` 会变成"模型看着新目录、沙箱只放行旧目录"；而每变一次就新建，会在 Codex 应用里留下多个会话（正是 P5 要修的）。
+- `approvalPolicy` 保持 `never`：codex 的审批弹窗在 DSH 界面里**没有表面可答**，`on-request` 会挂到 deadline。
+
+### 一处实现被评审纠正
+我最初在 mode/cwd 变化时**直接重建线程**（立即生效，但多一个会话）。GLM-Flash 指出正确形状是 `resume` 带 `sandbox`——保留线程且立即生效。已改。
+
+### 断言
+`probe/scripts/9e-session-surface-check.mjs`（14 条，读 `thread/start` / `turn/start` / `thread/resume` 的实际参数）：
+```
+PASS  the thread starts in the session directory
+PASS  and every turn repeats it, so a moved directory follows
+PASS  a moved session keeps its thread  1 thread/start
+PASS  and reattaches it in the new directory  /work/two
+PASS  the new turn names that directory  /work/two
+PASS  without a session directory the deployment one is used
+PASS  the "read-only" / "workspace-write" / "danger-full-access" policy reaches the wire unchanged
+PASS  a session whose policy cannot be read gets the narrowest surface  read-only
+PASS  the tightened session reattached  1
+PASS  and the new policy went with it, so a tightened mode cannot linger  read-only
+PASS  the directory went with it too  /work
+PASS  every mode never asks for approval this surface cannot answer
+```
+- **负向**：① cwd 回退到部署目录 → 红；② sandbox 硬编码 read-only → 2 红；③ 不做 cwd/mode 比对 → 3 红。
+- **夹具骗过两次**（已记）：① `cwd: directory` 在创建时捕获快照，改外部变量不生效；② 第二次 turn 只带 1 条消息，`sentUserMessages` 使增量为空 → 走 `rebuild` 分支新建线程，导致"2 次 thread/start"是 rebuild 造成的、与 cwd 比对无关。
+- `9e` 已进门禁（第 9 步）；`verify` **16 步 ALL PASS**。
+
+### 评审复核后补的两条断言（GLM-Flash）
+- **放宽方向**（`read-only` → `workspace-write`）：它的失败模式与收紧不同——resume 被忽略时读者以为权限已开、模型仍报只读，正是本轮要消灭的"说的和做的不一致"的镜像。
+- **目录与档位同轮双变**：钉住两个 override 参数共存于同一次 resume。
+- 补后 `9e` **18 条**；负向（resume 只带 cwd 不带 sandbox）→ 收紧/放宽/双变**三条全红**。
+
+### DETAIL 写入的六条语义
+三档跟随会话 / codex 工具在 DSH 之外执行与记录（含"完全权限可读 `~/.codex/auth.json` 且内容随对话出网"）/ `workspace-write` 含 `/tmp` 与 `$TMPDIR` / 切档在下次重连生效（含"中断再发以立即生效"的可操作动作）/ 策略不可读时降为只读 / 无会话调用工作在部署目录。
+
+### 真实链路验证（读者在 DSH 里实测）
+选「完全权限」后发一条 prompt，模型实际执行：
+
+| 检查项 | 结果 |
+|---|---|
+| 工作目录 | `pwd` = `/Users/zbw/Developer/dsh-provider-codexcli` ✅（修复前是 `~/.dsh/profiles/desktop`） |
+| 工作区内写 | `codex-perm-probe.txt` 落盘，`cat` 回读一致 ✅ |
+| 越界写（完全权限的判据） | `/tmp/codex-perm-probe.txt` 落盘成功 ✅ |
+| 磁盘核实 | 两个文件由我独立 `ls`/`cat` 确认，**不是采信模型的自述** ✅ |
+| 是否多出会话 | 总线程数仍为 9，未出现"一个会话变多个" ✅ |
+
+数据库里可见修复前后的分界：新 thread `01a273b8-a098` 的 `cwd` 是项目目录，此前三条都是 `~/.dsh/profiles/desktop`。**P7 收口。**
+
+### 已由读者决定
+- **`workspace-write` 保留 `/tmp` 与 `$TMPDIR`**：读者确认"符合权限要求"。理由记录在案——只能写会话目录、连临时文件都写不了的写档用处有限；且 DSH 自己的文案也预留了"临时区可能可写"。这不是遗漏，是该档位的语义。
+
+### 仍待确认（评审给出、未实施）
+- 切档后的**当前 turn** 仍用旧档（收紧滞后最长 = `idleRecycleMinutes`）。
+- 服务类型缺失：`dsh-sandbox-policy` 与 `dsh-working-directory` 的 `package.json` 都声明 `types: lib/types/index.d.ts`，但**文件不存在**。两个都用 `ctx.get()` + 本地最小接口读取。
+
+## P8 设置面板精简 + 状态文案 —— 已实现
+
+读者要求："文案直接说能干什么，不说不能干什么"；路由卡片改为「Codex CLI 能力已接入」；无实际作用的配置项隐藏；`codexBin` 补非标准安装提示；**功能没打通时显示「未生效」**。
+
+### 面板现在只剩两项可操作的东西
+`codexBin`（+ 提示"用 nvm、Homebrew 或 pnpm 安装时，填 `which codex` 的完整路径"）与模型勾选。
+
+**隐藏四项**（面板不渲染，配置文件仍可配）：`cwd`、`modelCacheTtlMinutes`、`idleRecycleMinutes`、`maxThreads`。理由：
+- `cwd` 已被会话目录取代，正常会话里改它**完全无效**——一个 99% 不生效的控件比没有更糟（改了没反应会被当 bug）
+- 其余三项是调参，默认值够用
+
+路由卡片下一行脚注指向配置文件，配合已有的"打开配置文件"按钮。
+
+### 标题四态（不是三态）
+| 状态 | 标题 |
+|---|---|
+| 加载中 | 正在检测 Codex CLI… |
+| 目录读取失败或 CLI 报 0 个模型，且**非刷新中**、**models 面存在** | Codex CLI 能力未生效 |
+| 目录读取失败但**正在刷新**，或 **models 面缺失** | 暂时无法确认 Codex CLI 状态 |
+| 有模型 | Codex CLI 能力已接入 |
+
+第四档来自 DSV4.1：**把 `failed` 一律读成"未生效"是用弱证据下强结论**——刷新过程中的瞬时失败、或 DSH 侧 models 服务缺失（与这条路由无关），都不该算路由故障。
+
+`routeIdsKey === ''`（没有任何路由）也判为"未生效"，否则目录加载器会提前返回，标题永远停在"正在检测"。
+
+### intro 保留一句定位
+「这是一条聊天路由：OpenAI 模型作答，不调用 Codex 自带的工具。」
+MiniMax 指出：新标题「能力已接入」字面读起来更像"CLI 的能力接进来了"，读者可能据此以为 Codex 的工具可用。这句放在面板 intro（我们自己的元素），不算"卡片上的其他说明"。
+
+### 断言
+- 删除因隐藏而变成死代码的 `Num` 组件
+- 控件数 8 → **4**（三处硬编码同步）；新增「隐藏字段必须真的消失」
+- 新增 `catalogue` 注入 seam + **六个标题 fixture**：pending / failed / ready-空 / ready-有 / failed-但刷新中 / 无 routes
+- 新增「空选择不是故障」：`models: []` ≠ 未生效（`[]` 的语义是"全部可用"）
+- **负向**：① `failed` 一律读成 broken（不分 refreshing）→ `routesUnknown` 那条红；② 忽略空 routes → `routesBroken` 那条红
+- **夹具骗了两次**（累计第 8 次）：① `headingFor` 直接调组件、绕过 `hookOverrides`，注入无效；② `routes`/`models` 放在 snapshot 顶层而非 `value` 下，"空选择"那条 PASS 是巧合
+- `verify` **16 步 ALL PASS**
+
+### 评审指出的、尚未处理的一项
+`models: []` 的语义是"全部可用"（`adapter.ts` 里 `enabled.length === 0` 即不过滤）。所以**用户想"暂时关掉所有模型"时，取消全部勾选会塌回全开**，且没有提示。这是行为问题不是文案问题，列为后续。
+
+### P8 追加：一个被推翻的既有设计决定（评审指出、已改）
+
+GLM-Flash 发现一个**漏报**：`listModels` 里有一条 fallback——CLI 报不出模型时，用设置里勾选的 id 顶上，**永不抛错**。后果是 CLI 全坏、而用户勾了模型时，面板仍显示"已接入"，实际每轮都失败。
+
+原设计（本轮之前我自己写的）的理由写在注释里："零模型的 group 会被选择器丢掉，读者就看不到原因了"。这个理由**部分成立**（路由消失确实降低可发现性），但它换来的代价更糟：**显示可用的坏路由**。
+
+改动：`catalog.current().length === 0`（CLI 从未成功）时抛 `LlmError`，让 DSH 的 `failures` 通道接住；路由从选择器消失，而**设置面板仍会打开并显示"未生效"**——可发现性并没有丢，只是换了地方。
+
+`e0-model-policy-check` 里两条断言编码了旧设计（"a dead child still lists the configured ids"、"an empty answer is the honest one"），已改为断言抛错，理由写进注释。
+
+### P8 追加：`codexBin` 的长提示挪出 placeholder
+
+原提示 68 字符，而输入框单行 32px 高——placeholder 会被截断，而且**一旦填过内容就永久消失**。改为：placeholder 只留"留空则使用 PATH 上的 codex"，完整指引（nvm/Homebrew/pnpm → `which codex` 的完整路径）放在 label 下方的常驻小字。
+
+### P8 追加：死键清理
+
+面板撤下 `tools`/`tier`/`on`/`off`/`routesNote` 后，这五个文案键零引用，已删除（`removed-name sweep` 会拿残留开刀，提前清掉）。
+
+### P8 追加：模型行与选择器同名
+
+读者指出：设置面板显示 `gpt-6.3-astra`，而对话框的模型选择器显示 `GPT-6.3-Astra`。
+
+查明：CLI 的 `model/list` 报 `{ id: 'gpt-6.3-astra', displayName: 'GPT-6.3-Astra' }`，`catalog.ts` 也正确地把 `displayName` 存成 `name`——**数据一直是对的**，问题在面板：它把 `model.id` 放在前面（代码字体），而 `name` 因为 `nameIsRedundant`（归一化后相同）被判为冗余隐藏了。
+
+改动：主显示改成 `model.name`，与选择器一致；`id` 只在它说出了 name 没说出的东西时才作为次要信息跟在后面（代码字体、弱色）。`aria-label` 仍用 id，无障碍名称不变。
+
+连带：`d0` 里"每个模型的 id 都出现"改判"name 或 id 任一出现"——原意是"每个模型有且只有一行"，绑定具体字段会让正确渲染失败。

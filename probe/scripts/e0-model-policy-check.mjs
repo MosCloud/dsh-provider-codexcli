@@ -1,0 +1,127 @@
+// Verify the route's model policy end to end: real app-server, real catalogue,
+// real adapter. No inference happens — only `model/list` is read.
+import { CodexAppServer } from '../../lib/appserver.js'
+import { ModelCatalog } from '../../lib/catalog.js'
+import { CodexChatAdapter } from '../../lib/adapter.js'
+
+const logger = { debug: () => {}, warn: message => console.log('[warn]', message) }
+const server = new CodexAppServer({ bin: 'codex', cwd: '/tmp', logger, clientVersion: '0.177.3' })
+
+await server.start()
+const catalog = new ModelCatalog(() => server, () => 60_000)
+await catalog.refresh()
+
+const all = catalog.current().map(entry => entry.info.id)
+console.log('catalogue    :', all.length, 'models ->', all.join(', '))
+
+function adapter(enabledModels) {
+  return new CodexChatAdapter(
+    { provider: 'codex-cli-chat', displayName: 'probe', serviceTier: 'default' },
+    () => server,
+    catalog,
+    {
+      cwd: () => '/tmp',
+      idleRecycleMs: () => 600_000,
+      maxThreads: () => 8,
+      enabledModels: () => enabledModels,
+      ensureServer: async () => server,
+      serverStopNotice: () => undefined,
+    },
+    180_000,
+    logger,
+  )
+}
+
+let failed = 0
+const check = (ok, label, detail) => {
+  if (!ok) failed += 1
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${label.padEnd(22)} ${detail}`)
+}
+
+// The catalogue advertises exactly what the route serves, so a switched-off
+// model is absent from a selector instead of badged.
+const restricted = await adapter([all[0]]).listModels('codex-cli-chat')
+check(restricted.length === 1 && restricted[0].id === all[0], 'catalogue narrowed', `-> ${restricted.length} (expected 1)`)
+check(restricted.every(model => model.badge === undefined), 'no badge needed', '-> absent entries are simply absent')
+
+// An empty catalogue must not be served while the CLI still has models: a
+// zero-model group disappears from a selector entirely.
+const cold = new CodexChatAdapter(
+  { provider: 'codex-cli-chat', displayName: 'probe', serviceTier: 'default' },
+  () => server, new ModelCatalog(() => server, () => 60_000),
+  { cwd: () => '/tmp', idleRecycleMs: () => 600000, maxThreads: () => 8,
+    enabledModels: () => [], serverStopNotice: () => undefined },
+  180_000, logger,
+)
+const filled = await cold.listModels('codex-cli-chat')
+check(filled.length === all.length, 'cold call self-fills', `-> ${filled.length} (expected ${all.length})`)
+
+// A child that has never answered is a broken route, and saying so is worth more than
+// staying visible: standing in the configured ids kept the selector green — and this route
+// offered every one of them — while every turn would have failed. The settings panel reads
+// the resulting empty group as "not answering", so the reason is still visible there, which
+// is where a reader goes when a model is missing.
+const orphaned = new CodexChatAdapter(
+  { provider: 'codex-cli-chat', displayName: 'probe', serviceTier: 'default' },
+  () => undefined, new ModelCatalog(() => undefined, () => 60_000),
+  { cwd: () => '/tmp', idleRecycleMs: () => 600000, maxThreads: () => 8,
+    enabledModels: () => [all[0], all[1]], serverStopNotice: () => undefined },
+  180_000, logger,
+)
+check(await rejectsListModels(() => orphaned.listModels('codex-cli-chat')),
+  'a child that never answered fails instead of standing in', '-> expected a server error')
+
+// The same holds when nothing is configured: "every model" cannot be enumerated without a
+// catalogue, so there is no honest stand-in either way.
+const unconfigured = new CodexChatAdapter(
+  { provider: 'codex-cli-chat', displayName: 'probe', serviceTier: 'default' },
+  () => undefined, new ModelCatalog(() => undefined, () => 60_000),
+  { cwd: () => '/tmp', idleRecycleMs: () => 600000, maxThreads: () => 8,
+    enabledModels: () => [], serverStopNotice: () => undefined },
+  180_000, logger,
+)
+check(await rejectsListModels(() => unconfigured.listModels('codex-cli-chat')),
+  'an unrestricted route fails the same way', '-> expected a server error')
+
+/** True when listing models fails for the reason a dead child gives. */
+async function rejectsListModels(run) {
+  try {
+    await run()
+    return false
+  } catch (error) {
+    return error?.code === 'SERVER'
+  }
+}
+
+// Request validation is the adapter's job, not the catalogue's.
+check(await rejects(() => collect(adapter([all[0]]).stream({ model: all[1] }))), 'disabled model refused', `-> ${all[1]}`)
+// Any id outside the enabled set is refused before the child is touched, which
+// also keeps this assertion from spending a request.
+check(await rejects(() => collect(adapter([all[0]]).stream({ model: 'nope' }))), 'unknown id refused too', '-> outside the enabled set')
+
+/** Drain a stream far enough to observe the first failure. */
+async function collect(iterable) {
+  for await (const _chunk of iterable) { return }
+}
+
+/** True when the call fails with the route's unsupported-model code. */
+async function rejects(run) {
+  try {
+    await run()
+    return false
+  } catch (error) {
+    return error instanceof Error && /MODEL_UNSUPPORTED|switched off/.test(String(error.message))
+  }
+}
+
+// No route-wide level override exists: the catalogue's own default is reported.
+// The catalog value must exist first — comparing two `undefined`s would pass
+// without proving anything.
+const firstResolved = await adapter([]).resolveModel('codex-cli-chat', all[0])
+const catalogueDefault = catalog.resolve('codex-cli-chat', all[0])?.reasoning?.defaultEffort
+check(catalogueDefault !== undefined, 'catalog reports a default level', `-> ${String(catalogueDefault)}`)
+check(firstResolved.reasoning?.defaultEffort === catalogueDefault, 'level comes from the CLI', `-> ${String(firstResolved.reasoning?.defaultEffort)}`)
+
+await server.stop()
+console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)
+process.exitCode = failed === 0 ? 0 : 1

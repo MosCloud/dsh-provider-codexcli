@@ -1,0 +1,22 @@
+# dsh-provider-codexcli bundle patch.
+#
+# v1.0 registers the tool-free chat route only. The tool route (`codex-cli`)
+# ships in v1.1 after E1/E5 pass; `codex-cli-fast` stays dormant until the
+# service-tier semantics are verified. Each route must be its own adapter
+# instance: LlmRuntime hands replayState across routes only when both are
+# served by the exact same instance, and sharing one would leak a tool-free
+# threadId into a tool-bearing route.
+- insert:
+    - id: llm-codex-cli
+      name: dsh-provider-codexcli
+      config:
+        routes:
+          codex-cli-chat:
+            displayName: OpenAI (Codex CLI) · Chat
+            tools: false
+            serviceTier: default
+        codexBin: null
+        cwd: null
+        modelCacheTtlMinutes: 60
+        idleRecycleMinutes: 10
+        maxThreads: 8
