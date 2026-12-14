@@ -437,6 +437,10 @@ export class CodexChatAdapter extends LlmAdapter {
       if (typeof turn === 'string' && currentTurn !== '' && turn !== currentTurn) return
       switch (method) {
         case 'item/agentMessage/delta': {
+          // One agentMessage item per chat turn is what this route has only ever seen, so
+          // every delta belongs to the same block. If a turn ever carries more than one,
+          // they would run together here; `item/completed` carries the whole text and is
+          // the place to replace the accumulation rather than append to it.
           if (finished) return
           const delta = params['delta']
           if (typeof delta === 'string' && delta.length > 0) {
