@@ -33,6 +33,7 @@
     "docs/DETAIL.md",
     "docs/CHANGELOG.md",
     "README.md",
+    "README.en.md",
     "icon.svg",
     "scripts/file-existing-threads.mjs",
     "scripts/purge-probe-threads.mjs"

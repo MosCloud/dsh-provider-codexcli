@@ -1,0 +1,137 @@
+[简体中文](README.md) | **English**
+
+# OpenAI models in DeepSeek Harness, through the codex CLI
+
+A model route for DeepSeek Harness that serves OpenAI models over the locally signed-in
+`codex` CLI. It reuses the login the CLI already holds: no second credential, no OAuth
+screen, no API key.
+
+## Three things to know before installing
+
+**This is a model, not an agent.** It has no harness tools. It does have Codex's own
+command tool, which runs under Codex's sandbox at whatever file policy the conversation is
+set to. If you want a model that drives DSH's tools, use a provider route; this one answers,
+and runs commands when the task needs it.
+
+**Its work happens outside the harness.** Whatever it runs is executed by Codex's own system
+sandbox. It does not pass through harness approvals, and DSH's log records the answer rather
+than what ran. What the model reads travels to the model provider with the conversation.
+
+**It does not add quota.** It connects the Codex subscription you already pay for: a second
+way to spend it, not a second allowance.
+
+The three file policies in the conversation are mapped to explicit Codex sandbox policies
+on every turn, and Codex enforces them with its own sandbox. Workspace-write keeps the
+session directory, `/tmp` and the app-server-inherited `$TMPDIR`, with network off and no
+configured extra roots; read-only closes network too. Full access is literal: Codex can
+read and write any file this process can, `~/.codex/auth.json` included.
+
+## Install
+
+DSH runs a linked directory as shipped, so `lib/` is committed and the gate keeps it equal
+to the sources — you still have to build after a fresh checkout:
+
+```bash
+git clone <this repository> dsh-provider-codexcli
+cd dsh-provider-codexcli
+npm ci --include=peer --no-audit --no-fund
+npm run build
+```
+
+The loader resolves a bundle's name from the profile, so the checkout has to be reachable
+from there:
+
+```bash
+mkdir -p ~/.dsh/profiles/<profile>/node_modules
+ln -sfn "$PWD" ~/.dsh/profiles/<profile>/node_modules/dsh-provider-codexcli
+```
+
+Not every profile has a `node_modules` yet, and `-sfn` makes the step repeatable when a
+checkout moves.
+
+Then enable it, one of two ways — **not both**:
+
+- **Bundle path.** Enable the bundle in DSH's plugin manager. It applies the patch the
+  package already carries, so nothing has to be written by hand — and it links the checkout
+  itself, which makes the symlink above redundant (harmless, but only the manual path needs
+  it).
+- **Manual path.** Add the row to `~/.dsh/profiles/<profile>/cordis.patch.yml`. **Keep the
+  `id` exactly as written**: the settings panel finds its namespace by that id, and a
+  renamed row leaves the plugin loaded but its settings claiming nothing was found.
+
+  ```yaml
+  - insert:
+      - id: llm-codex-cli
+        name: dsh-provider-codexcli
+        config:
+          routes:
+            codex-cli-chat:
+              displayName: OpenAI (Codex CLI) · Chat
+  ```
+
+  `routes` has to be spelled out: its default is empty, and a route that is not declared is
+  not served.
+
+The package carries its own insertion of the same row. Doing both registers the route twice,
+which the patch file itself warns is how one route's state leaks into another. If the bundle
+already shows as enabled once the symlink is in place, the bundle path was taken — do not add
+the row. After a restart, the row should appear exactly once:
+
+```bash
+grep -c llm-codex-cli ~/.dsh/profiles/<profile>/cordis.patch.yml   # 1 by hand, 0 via the bundle
+```
+
+(`grep -c` exits 1 when nothing matches, which is the successful bundle case — read the
+number, do not script the exit code.)
+
+Open the plugin's settings: it should say **Codex CLI is connected**. If it says **not
+answering**, the CLI is the thing to look at, not the plugin.
+
+## First run
+
+1. **`codex` must be on `PATH`** — or give its full path in the settings. With nvm, Homebrew
+   or pnpm the binary often is not on the `PATH` a GUI app inherits; `which codex` prints the
+   path to paste.
+2. **The CLI must be signed in.** `codex login status` should report an account. This route
+   never signs in on its own.
+3. **The session's directory is where the model works.** It follows the conversation,
+   including into and out of a worktree.
+
+## Settings the panel shows
+
+`codexBin` and the model ticks. The working directory, the catalogue cache, the idle
+re-attach window and the thread pool ceiling live in the configuration file, because a
+reader would not want to change any of them.
+
+**Ticking nothing means every model is available**, not none — the same convention the
+harness uses elsewhere.
+
+## Behaviour, limits, and internals
+
+The full account — prompt cost, thread reuse across restarts, how a policy change reaches an
+existing thread, what happens when the CLI dies — is in [`docs/DETAIL.md`](docs/DETAIL.md),
+which is also the page DSH shows in the plugin details.
+
+## Development
+
+```bash
+npm run verify     # 22 steps: typecheck, build, gates, package shape, fixture digests
+npm run smoke      # starts a real codex child and takes one turn
+```
+
+`npm run verify` is the contract. It runs the probes under `probe/scripts/`; what it cannot
+see — real rendering, real DPR, a packed install — is a short manual walk in
+[`docs/P2-7-MANUAL-WALK.md`](docs/P2-7-MANUAL-WALK.md), run before a release.
+[`probe/README.md`](probe/README.md) explains which probes are gates and which are snapshots
+of an investigation.
+
+Two rules this repository keeps:
+
+- **`lib/` is tracked and must match the sources** — see Install for why, and the gate for
+  how it is enforced.
+- **A behaviour change carries its assertion.** Every fix in `docs/FIX-LOG.md` records the
+  assertion that would fail without it, and the probes were shown to fail before the fix.
+
+What changed between versions is in [`docs/CHANGELOG.md`](docs/CHANGELOG.md). Internal
+history — review rounds, acceptance records, the reasoning behind each protocol decision —
+is in [`docs/FIX-LOG.md`](docs/FIX-LOG.md) and [`docs/archive/`](docs/archive/).
