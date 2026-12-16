@@ -115,8 +115,10 @@ which is also the page DSH shows in the plugin details.
 ## Development
 
 ```bash
-npm run verify     # 22 steps: typecheck, build, gates, package shape, fixture digests
-npm run smoke      # starts a real codex child and takes one turn
+npm run verify            # 23 steps: typecheck, build, gates, upgrade-tool self-test, package shape, fixture digests
+npm run smoke             # starts a real codex child and reads its model catalogue (no model inference)
+npm run upgrade:audit     # static candidate protocol audit (no repo writes, no model calls)
+npm run upgrade:check     # static audit + real handshake; add -- --live for one isolated model turn (uses quota)
 ```
 
 `npm run verify` is the contract. It runs the probes under `probe/scripts/`; what it cannot
@@ -124,6 +126,8 @@ see — real rendering, real DPR, a packed install — is a short manual walk in
 [`docs/P2-7-MANUAL-WALK.md`](docs/P2-7-MANUAL-WALK.md), run before a release.
 [`probe/README.md`](probe/README.md) explains which probes are gates and which are snapshots
 of an investigation.
+For a Codex CLI update, follow the `audit → review → promote` workflow and risk matrix in
+[`docs/CODEX-UPGRADE.md`](docs/CODEX-UPGRADE.md).
 
 DSH versions, local declarations and reviewed distribution tarballs are hard gates. An
 installed runtime file that differs from your local copy of the reviewed upstream baseline

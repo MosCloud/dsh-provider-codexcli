@@ -123,9 +123,9 @@ const readBindings = file => JSON.parse(readFileSync(file, 'utf8'))
 let active
 
 try {
-  if (cliVersion === undefined || cliVersion !== anchor.codexVersion) {
+  if (cliVersion === undefined) {
     failed += 1
-    if (!jsonMode) console.log(`FAIL  CLI version ${JSON.stringify(versionText)} does not match anchor ${anchor.codexVersion}`)
+    if (!jsonMode) console.log(`FAIL  cannot read an exact codex-cli version from ${JSON.stringify(versionText)}`)
   } else {
     // --- 1. recycle before any debounce flush keeps dormant A --------------------
     const file1 = join(root, 'bindings-1.json')

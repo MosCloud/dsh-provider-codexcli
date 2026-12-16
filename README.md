@@ -99,13 +99,17 @@ grep -c llm-codex-cli ~/.dsh/profiles/<profile>/cordis.patch.yml   # 手动路�
 ## 开发
 
 ```bash
-npm run verify     # 22 步：typecheck、build、门禁、包形态、fixture 摘要
-npm run smoke      # 启动真实的 codex 子进程并执行一轮
+npm run verify            # 23 步：typecheck、build、门禁、升级工具自检、包形态、fixture 摘要
+npm run smoke             # 启动真实的 codex 子进程并读取模型目录（不调用模型）
+npm run upgrade:audit     # 候选 CLI 静态协议审计（不改仓库、不调用模型）
+npm run upgrade:check     # 静态审计 + 真实握手；加 -- --live 才跑一个真实隔离回合并消耗额度
 ```
 
 `npm run verify` 是验收标准。它运行 `probe/scripts/` 下的探针；覆盖不到的部分——真实渲染、真实
 DPR、打包安装——要在发布前按 [`docs/P2-7-MANUAL-WALK.md`](docs/P2-7-MANUAL-WALK.md) 做一次
 简短的手动走查。[`probe/README.md`](probe/README.md) 说明了哪些探针是门禁、哪些只是调查快照。
+Codex CLI 更新时先按 [`docs/CODEX-UPGRADE.md`](docs/CODEX-UPGRADE.md) 的 `audit → review →
+promote` 流程和风险矩阵操作。
 
 DSH 版本、本地声明和已审核的发行 tarball 是硬门禁；安装运行时文件与你本地安装的上游基线不同只会
 作为信息性诊断列出，因为本地修补宿主是正常用法。需要确认纳入审核基线的运行时文件字节与上游一致时，再运行

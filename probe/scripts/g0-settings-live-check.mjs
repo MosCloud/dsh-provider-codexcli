@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url'
 import { ModelCatalog } from '../../lib/catalog.js'
 import { CodexAppServer } from '../../lib/appserver.js'
 import { apply } from '../../lib/index.js'
-import { codexBin } from '../../scripts/lib/codex-bin.mjs'
+import { codexBin, codexCliVersion } from '../../scripts/lib/codex-bin.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 for (const [source, built] of [['src/index.ts', 'lib/index.js'], ['src/catalog.ts', 'lib/catalog.js']]) {
@@ -37,6 +37,7 @@ const check = (ok, label, detail) => {
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${label.padEnd(48)} ${detail}`)
 }
 const BIN = codexBin()
+const CLI_VERSION = codexCliVersion(BIN)
 const BIN_PATH = BIN.includes('/') ? resolve(BIN) : execFileSync('which', [BIN], { encoding: 'utf8' }).trim()
 // A whitespace-only config resolves the literal name `codex` through PATH.
 // Point that name at the same resolved binary as every other check instead of
@@ -99,7 +100,7 @@ process.env.PATH = `${PATH_BIN_DIR}:${process.env.PATH ?? ''}`
     bin: BIN,
     cwd: '/tmp',
     logger: quiet,
-    clientVersion: '0.177.3',
+    clientVersion: CLI_VERSION,
   })
   await victim.start()
   check(victim.running === true, 'a started child reports running', `-> ${victim.running}`)
@@ -118,7 +119,7 @@ process.env.PATH = `${PATH_BIN_DIR}:${process.env.PATH ?? ''}`
     bin: BIN,
     cwd: '/tmp',
     logger: quiet,
-    clientVersion: '0.177.3',
+    clientVersion: CLI_VERSION,
   })
   await guarded.start()
   const inputClosures = []

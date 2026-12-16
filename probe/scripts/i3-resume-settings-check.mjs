@@ -40,9 +40,9 @@ const check = (ok, label, detail = '') => {
   if (!ok) failed += 1
   if (!jsonMode) console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}${detail === '' ? '' : `  ${detail}`}`)
 }
-if (cliVersion === undefined || cliVersion !== anchor.codexVersion) {
+if (cliVersion === undefined) {
   failed += 1
-  if (!jsonMode) console.log(`FAIL  CLI version ${JSON.stringify(versionText)} does not match anchor ${anchor.codexVersion}`)
+  if (!jsonMode) console.log(`FAIL  cannot read an exact codex-cli version from ${JSON.stringify(versionText)}`)
   rmSync(root, { recursive: true, force: true })
   if (oldHome === undefined) delete process.env.CODEX_HOME
   else process.env.CODEX_HOME = oldHome
@@ -64,7 +64,7 @@ function makeServer() {
   const server = new CodexAppServer({
     bin: codexBin(), cwd: A,
     logger: { debug: () => {}, warn: message => { if (!jsonMode) console.log('[warn]', message) } },
-    clientVersion: anchor.codexVersion,
+    clientVersion: cliVersion,
   })
   const completed = []
   const settingsUpdated = []

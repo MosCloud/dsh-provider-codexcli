@@ -45,15 +45,15 @@ const check = (ok, label, detail = '') => {
 
 let serial = 0
 async function main() {
-  if (cliVersion === undefined || cliVersion !== anchor.codexVersion) {
+  if (cliVersion === undefined) {
     failed += 1
-    if (!jsonMode) console.log(`FAIL  CLI version ${JSON.stringify(versionText)} does not match anchor ${anchor.codexVersion}`)
+    if (!jsonMode) console.log(`FAIL  cannot read an exact codex-cli version from ${JSON.stringify(versionText)}`)
     return
   }
   server = new CodexAppServer({
     bin: codexBin(), cwd: A,
     logger: { debug: () => {}, warn: message => { if (!jsonMode) console.log('[warn]', message) } },
-    clientVersion: anchor.codexVersion,
+    clientVersion: cliVersion,
   })
   const completed = []
   const commandItems = []

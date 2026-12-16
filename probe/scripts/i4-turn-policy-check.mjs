@@ -33,9 +33,9 @@ const check = (ok, label, detail = '') => {
   if (!jsonMode) console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}${detail === '' ? '' : `  ${detail}`}`)
 }
 
-if (cliVersion === undefined || cliVersion !== anchor.codexVersion) {
+if (cliVersion === undefined) {
   failed += 1
-  if (!jsonMode) console.log(`FAIL  CLI version ${JSON.stringify(versionText)} does not match anchor ${anchor.codexVersion}`)
+  if (!jsonMode) console.log(`FAIL  cannot read an exact codex-cli version from ${JSON.stringify(versionText)}`)
 }
 
 const work = join(root, 'work')
@@ -69,7 +69,7 @@ async function withServer({ home, tmpdir }, fn) {
   const server = new CodexAppServer({
     bin: codexBin(), cwd: work,
     logger: { debug: () => {}, warn: message => { if (!jsonMode) console.log('[warn]', message) } },
-    clientVersion: anchor.codexVersion,
+    clientVersion: cliVersion,
   })
   const evidence = { completed: [], commandItems: [] }
   server.onNotification((method, params) => {

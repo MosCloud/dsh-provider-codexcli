@@ -1,6 +1,10 @@
 /**
- * Validation against the committed, self-contained Codex v2 schema named by the
- * protocol anchor.
+ * Validation against a self-contained Codex v2 protocol schema.
+ *
+ * The default validator reads the committed schema named by the protocol
+ * anchor. Upgrade audits can pass a freshly generated candidate schema to
+ * `createProtocolValidator` and replay the same mappings and checks without
+ * touching the repository baseline.
  *
  * Ajv handles structural validation. The generated schemas intentionally allow
  * unknown properties in many places, so a top-level allowed-key check catches a
@@ -13,12 +17,6 @@ import { fileURLToPath } from 'node:url'
 
 const require = createRequire(import.meta.url)
 const Ajv = require('ajv')
-const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
-const schema = JSON.parse(readFileSync(
-  join(root, 'probe/codex-schema/codex_app_server_protocol.v2.schemas.json'), 'utf8',
-))
-const ajv = new Ajv({ strict: false, allErrors: true, validateFormats: false })
-ajv.addSchema(schema, 'codex-v2')
 
 export const REQUEST_SCHEMAS = Object.freeze({
   initialize: 'InitializeParams',
@@ -70,68 +68,88 @@ const SANDBOX_KEYS = Object.freeze({
   workspaceWrite: ['type', 'writableRoots', 'networkAccess', 'excludeTmpdirEnvVar', 'excludeSlashTmp'],
 })
 
-function validateDefinition(name, value) {
-  if (!Object.hasOwn(schema.definitions, name)) return [`schema definition ${name} is missing`]
-  const def = schema.definitions[name]
-  const validator = ajv.getSchema(`codex-v2#/definitions/${name}`)
-  if (validator === undefined) return [`schema definition ${name} did not compile`]
-  const errors = []
-  if (!validator(value)) {
-    for (const error of validator.errors ?? []) {
-      errors.push(`${name}${error.instancePath || '/'} ${error.message ?? 'is invalid'}`)
-    }
+/** Build a validator bound to one protocol schema object. */
+export function createProtocolValidator(schema) {
+  if (schema === null || typeof schema !== 'object'
+    || schema.definitions === null || typeof schema.definitions !== 'object') {
+    throw new TypeError('protocol schema must be an object with definitions')
   }
-  if (value !== null && typeof value === 'object' && !Array.isArray(value)
-    && def.properties !== undefined && def.additionalProperties !== true) {
-    for (const key of Object.keys(value)) {
-      if (!Object.hasOwn(def.properties, key)) errors.push(`${name}: unknown field "${key}"`)
-    }
-  }
-  if (name === 'SandboxPolicy' && value !== null && typeof value === 'object' && !Array.isArray(value)) {
-    const allowed = SANDBOX_KEYS[value.type]
-    if (allowed === undefined) errors.push(`SandboxPolicy: unknown policy type "${String(value.type)}"`)
-    else {
-      for (const key of Object.keys(value)) {
-        if (!allowed.includes(key)) errors.push(`SandboxPolicy(${value.type}): unknown field "${key}"`)
+  const ajv = new Ajv({ strict: false, allErrors: true, validateFormats: false })
+  ajv.addSchema(schema, 'codex-v2')
+
+  function validateNamed(name, value) {
+    if (!Object.hasOwn(schema.definitions, name)) return [`schema definition ${name} is missing`]
+    const def = schema.definitions[name]
+    const validator = ajv.getSchema(`codex-v2#/definitions/${name}`)
+    if (validator === undefined) return [`schema definition ${name} did not compile`]
+    const errors = []
+    if (!validator(value)) {
+      for (const error of validator.errors ?? []) {
+        errors.push(`${name}${error.instancePath || '/'} ${error.message ?? 'is invalid'}`)
       }
     }
-  }
-  return errors
-}
-
-export function validateRequest(method, params) {
-  const name = REQUEST_SCHEMAS[method]
-  if (name === undefined) return [`unknown request method "${method}"`]
-  const errors = validateDefinition(name, params)
-  if (params !== null && typeof params === 'object' && params.permissions !== null && params.permissions !== undefined
-    && ((params.sandbox !== null && params.sandbox !== undefined)
-      || (params.sandboxPolicy !== null && params.sandboxPolicy !== undefined))) {
-    errors.push(`${name}: permissions cannot be combined with sandbox/sandboxPolicy`)
-  }
-  if (params !== null && typeof params === 'object' && params.sandboxPolicy !== null && params.sandboxPolicy !== undefined) {
-    for (const error of validateNamed('SandboxPolicy', params.sandboxPolicy)) {
-      errors.push(`request.sandboxPolicy: ${error}`)
+    if (value !== null && typeof value === 'object' && !Array.isArray(value)
+      && def.properties !== undefined && def.additionalProperties !== true) {
+      for (const key of Object.keys(value)) {
+        if (!Object.hasOwn(def.properties, key)) errors.push(`${name}: unknown field "${key}"`)
+      }
     }
+    if (name === 'SandboxPolicy' && value !== null && typeof value === 'object' && !Array.isArray(value)) {
+      const allowed = SANDBOX_KEYS[value.type]
+      if (allowed === undefined) errors.push(`SandboxPolicy: unknown policy type "${String(value.type)}"`)
+      else {
+        for (const key of Object.keys(value)) {
+          if (!allowed.includes(key)) errors.push(`SandboxPolicy(${value.type}): unknown field "${key}"`)
+        }
+      }
+    }
+    return errors
   }
-  return errors
+
+  function validateRequest(method, params) {
+    const name = REQUEST_SCHEMAS[method]
+    if (name === undefined) return [`unknown request method "${method}"`]
+    const errors = validateNamed(name, params)
+    if (params !== null && typeof params === 'object' && params.permissions !== null && params.permissions !== undefined
+      && ((params.sandbox !== null && params.sandbox !== undefined)
+        || (params.sandboxPolicy !== null && params.sandboxPolicy !== undefined))) {
+      errors.push(`${name}: permissions cannot be combined with sandbox/sandboxPolicy`)
+    }
+    if (params !== null && typeof params === 'object' && params.sandboxPolicy !== null && params.sandboxPolicy !== undefined) {
+      for (const error of validateNamed('SandboxPolicy', params.sandboxPolicy)) {
+        errors.push(`request.sandboxPolicy: ${error}`)
+      }
+    }
+    return errors
+  }
+
+  function validateNotification(method, params) {
+    const name = NOTIFICATION_SCHEMAS[method]
+    if (name !== undefined) return validateNamed(name, params)
+    if (EXEMPT_NOTIFICATIONS.has(method)) return []
+    return [`unknown notification method "${method}"`]
+  }
+
+  function validateResponse(method, result) {
+    const name = RESPONSE_SCHEMAS[method]
+    return name === undefined ? [`unknown response method "${method}"`] : validateNamed(name, result)
+  }
+
+  function hasSchemaDefinition(name) {
+    return Object.hasOwn(schema.definitions, name)
+  }
+
+  return { validateRequest, validateNotification, validateResponse, validateNamed, hasSchemaDefinition }
 }
 
-export function validateNotification(method, params) {
-  const name = NOTIFICATION_SCHEMAS[method]
-  if (name !== undefined) return validateDefinition(name, params)
-  if (EXEMPT_NOTIFICATIONS.has(method)) return []
-  return [`unknown notification method "${method}"`]
-}
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
+const defaultSchema = JSON.parse(readFileSync(
+  join(root, 'probe/codex-schema/codex_app_server_protocol.v2.schemas.json'), 'utf8',
+))
+const defaultValidator = createProtocolValidator(defaultSchema)
 
-export function validateResponse(method, result) {
-  const name = RESPONSE_SCHEMAS[method]
-  return name === undefined ? [`unknown response method "${method}"`] : validateDefinition(name, result)
-}
-
-export function validateNamed(name, value) {
-  return validateDefinition(name, value)
-}
-
-export function hasSchemaDefinition(name) {
-  return Object.hasOwn(schema.definitions, name)
-}
+export const validateRequest = (method, params) => defaultValidator.validateRequest(method, params)
+export const validateNotification = (method, params) => defaultValidator.validateNotification(method, params)
+export const validateResponse = (method, result) => defaultValidator.validateResponse(method, result)
+export const validateNamed = (name, value) => defaultValidator.validateNamed(name, value)
+export const hasSchemaDefinition = name => defaultValidator.hasSchemaDefinition(name)
