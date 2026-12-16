@@ -31,6 +31,11 @@ signed-in `codex` CLI.
 - The DSH compatibility guard now keeps version, declaration and reviewed-tarball checks
   strict while reporting local runtime-file differences as informational. Pass
   `--strict-runtime` to enforce pristine upstream host bytes in CI.
+- Added a repeatable Codex CLI upgrade workflow: `npm run upgrade:audit` statically
+  compares a candidate against the committed anchor without writing the repo or calling a
+  model; `npm run upgrade:check` adds the real handshake, and `-- --live` adds one isolated
+  real turn. The maintained 9b and new i7 probes use temporary homes and explicit live
+  flags; see `docs/CODEX-UPGRADE.md` for the runbook and risk matrix.
 
 Not in this release: tool calls (the model answers, it does not drive DSH's tools), image
 input, sampling parameters (the CLI protocol has none), and reasoning pass-through.

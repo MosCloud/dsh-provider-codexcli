@@ -1,0 +1,212 @@
+# Codex CLI 升级操作手册
+
+本仓库通过本地 `codex app-server` 的 JSON-RPC 提供模型路由，不导入 `@openai/codex`
+的类型包。因此 CLI 升级时要做的是：**保护插件已经承诺的协议和真实行为，而不是追逐
+CLI 每次新增的功能。**
+
+核心原则：
+
+1. **先审计候选版本，再更新基线。** `audit → review → promote`。提交的 anchor 是审核
+   结果的记录，不是审核通过的依据；不要先覆盖生成物再证明新版正确。
+2. **协议结构、真实执行行为、宿主环境分别取证、分别判定。** 探针自身失效也要单列，
+   “升级探针失败”不等于“插件不兼容”。
+3. **新入口默认不花推理额度。** `upgrade:check` 与受维护的 9b/i7 探针只有显式
+   `--live` 才运行真实模型回合，并且只写入临时 `CODEX_HOME`。旧的专项快照（如
+   i1/i3/i4/i5/i6）没有统一的 `--live` 开关，直接手动运行可能消耗额度，按需选择前先确认。
+
+## 30 秒快速路径
+
+```bash
+# 候选 CLI 不在 PATH 时指定它；不指定则使用 codex
+CODEX_BIN=/path/to/codex npm run upgrade:audit
+
+# L0 静态审计 + L1 真实握手、model/list（不调用模型）
+CODEX_BIN=/path/to/codex npm run upgrade:check
+
+# 再显式运行一个真实小回合（消耗少量额度，隔离 CODEX_HOME）
+CODEX_BIN=/path/to/codex npm run upgrade:check -- --live
+```
+
+先看 `upgrade:audit` 的 `STATIC RESULT`：
+
+| 结果 | 含义 |
+|---|---|
+| `PASS` | 现有映射、现有正负控无失败项，插件使用的协议定义也没有变化 |
+| `PASS_WITH_REVIEW` | 方法/夹具检查没有失败，但插件使用的定义发生了传递变化，需要人工看变化并跑真实探针 |
+| `FAIL` | 使用的方法缺失、现有请求/响应/通知检查失败等，静态上已发现需要定位的问题 |
+| `ERROR` | 无法完成审计：候选二进制/版本/生成失败，或旧基线本身损坏；先修环境或基线 |
+
+**`PASS_WITH_REVIEW` 不是“无需适配”的结论，`PASS` 也不替代真实行为验证。** 审计输出末尾会
+列出因本次变化而可能需要真实探针的方向，按风险矩阵选择即可。
+
+## 验证分级与预算
+
+| 层级 | 入口 | 实际证明 | 模型推理 |
+|---|---|---|---|
+| L0 静态协议 | `npm run upgrade:audit` | 生成候选 schema 到临时目录；对比文件集/definitions；共享的协议正负控和候选方法存在性；实际消费的定义传递变化 | 否 |
+| L1 真实握手 | `npm run upgrade:check` | 真实候选二进制可执行、启动参数与 initialize 可用、`model/list` 非空、catalog 投影与解析正常 | 否 |
+| L2 核心真实回合 | `npm run upgrade:check -- --live`；或 `node probe/scripts/9b-upgrade-compat-check.mjs --live` | 临时 home 内真实流式回答、正常终态、线程落盘、归入 DSH 组、rollout 存在 | 是，1 个小回合 |
+| L3 针对性真实行为 | 下表手工调用 | 按变化面验证恢复、沙箱、取消、设置、持久化等语义 | 视探针而定 |
+
+没有运行的层级在报告里写 `NOT RUN`，不能计作 PASS。`upgrade:audit` 不覆盖运行语义；
+`i2` 不调用模型但会真实执行命令；真实回合探针使用账号额度。
+
+### 什么时候可以判定“无需修改运行代码”
+
+需要同时满足：
+
+1. 现有支持的方法仍存在，现有合法请求能通过候选 schema。
+2. 插件实际消费的响应字段/类型/必填性/枚举仍符合预期；`PASS_WITH_REVIEW` 中的变化已逐项
+   看过，确认只是新增可选能力、未消费字段、文档描述或等价的类型改名。
+3. L1 真实启动参数、初始化、模型目录正常。
+4. 至少一次隔离真实回合成功（L2）。
+5. 发生变化的关键路径通过对应的专项真实探针（L3）。
+6. 没有无法解释的执行语义变化，也没有被误判为 CLI 回归而实际属于本机环境的异常。
+
+满足后，结论应是：**已验证的现有功能无需修改运行代码，只更新协议快照、版本锚点、测试与
+文档。** 不需要因为 CLI 新增图片、账号、队列等能力而扩展插件。
+
+## 风险 → 真实探针
+
+| 变化面 | 优先验证 | 说明 |
+|---|---|---|
+| 启动参数、initialize、模型目录 | `npm run smoke`、e0 | b0 现在是带真实成功断言的 L1；失败先查启动参数和 catalog |
+| thread/start、线程落盘、分组 | `node probe/scripts/9b-upgrade-compat-check.mjs --live` | 只需 1 个真实回合；只有设置分组后才验证分组 |
+| thread/resume、turns/list、恢复协议 | `node probe/scripts/i7-idle-resume-check.mjs --live` | 2 个真实回合；校验真实 idle 恢复路径，不依赖 stub |
+| SandboxPolicy、cwd、runtime roots | `node probe/scripts/i2-policy-matrix-check.mjs --json`、`node probe/scripts/i5-adapter-switch-check.mjs --json` | i2 是真实 CLI 命令执行/策略矩阵，不调用模型；i5 覆盖真实 adapter 的 A→B 工作目录切换与旧根拒绝 |
+| interrupt、取消、终帧 | p0、h0、必要时 i1 | p0/h0 是确定性门禁；i1 是真实取消清理探针 |
+| 消息编码、历史恢复 | f0、9d、真实多轮/i7/i5 | f0/9d 覆盖适配器输入与持久化；真实探针确认执行语义 |
+| 持久化、线程回收 | 9d、i6 | 9d 是确定性门禁；i6 是真实 apply 生命周期证据 |
+| DSH 设置与生命周期 | g0、d0，必要时真实宿主集成 | 插件门禁不等于完整 DSH 桌面集成测试 |
+| DSH 安装运行时字节不同 | `node scripts/check-versions.mjs` | 默认信息诊断，不是 Codex 兼容性问题；具体见 DECISIONS D1 |
+
+**不能只看 schema diff 决定全部测试覆盖。** 协议没变也可能有行为变化；反过来，本次没有
+涉及的沙箱变化不需要机械地重跑所有昂贵实验。探针成本及前提以脚本头注释和
+`probe/README.md` 为准。
+
+注意：上表里 i1/i3/i4/i5/i6 等旧专项快照没有统一 `--live` 门禁，直接执行可能真实调用
+模型并消耗额度；只在风险面确实相关时手动运行并先确认费用/环境。`i2` 使用真实 CLI
+`command/exec` 做策略矩阵，不调用模型，但会执行本地命令。9b/i7 是受维护的新入口，默认
+无参数或 `--self-test` 不会调用模型。
+
+## 定位问题：先分类，再修复
+
+| 现象 | 优先判断 | 下一步 |
+|---|---|---|
+| `upgrade:audit` 报 `ERROR` / 生成失败 | 候选二进制、版本字符串、生成命令或环境；或旧基线自身不一致 | 确认 `codex --version` 精确为 `codex-cli X.Y.Z`；检查旧 anchor；不要改 runtime |
+| `FAIL`：missing request/notification method 或 used schema missing | 候选可能移除了插件依赖的方法/类型 | 看失败项与 schema diff；大概率需要适配 adapter 与检查映射，先写失败断言 |
+| `FAIL`：现有正负控失败 | 可能是真实 breaking change，也可能是合法新增字段让旧样例/严格负控过期 | 读具体错误：候选新增必填/改类型通常要改 runtime；旧夹具含过时字段则更新测试并确认实际 wire |
+| `PASS_WITH_REVIEW` | 使用到的定义发生传递变化 | 逐项确认 optional/required、类型、枚举、默认语义；重点路径跑 L3 |
+| L1 启动/握手/model/list 失败 | 启动 flags、initialize/capabilities、账号或网络；也可能是 L1 探针失效 | 先看 stderr，再比较 b0 输出与真实命令；不要把所有失败都改到 schema 上 |
+| L2 真实回合失败，但 audit/L1 通过 | 流式通知、终态、`turn/start` 语义或测试环境 | 用 `--live` 的隔离证据定位；区分模型服务故障、策略拒绝、探针自身问题与协议变化 |
+| 线程/归组/rollout 检查失败 | 以实际 threadId 查询 state DB；可能是文件策略、section 调用或环境 | 先确认不是把其他线程查进来；不要用 RPC `{}` 当落库成功 |
+| 9b 自身报 runtime shape/语法/空回答判断错误 | 探针已腐化 | 修 `probe/scripts/9b...` 及其 self-test；这是工具问题，不是 CLI breaking change |
+| DSH 版本守卫仅报 `runtime baseline differs` | 本地宿主补丁或不同构建 | 这是信息项；除非在验证原厂字节，不要把它算成 Codex 不兼容 |
+
+### 受维护探针约定（适用于 9b 与 i7）
+
+- 新维护的 9b/i7 真实升级探针必须有明确的 `--live` 门槛；无参数/`--self-test` 不启动真实模型、不消耗额度。
+- 9b/i7 的认证只从源 `CODEX_HOME/auth.json` 或 `~/.codex/auth.json` 复制到临时 home（权限 0600），
+  用完停止 child 并删除临时目录；不打印认证内容，不把原始日志或 token 写入仓库。历史快照不在此
+  约定覆盖范围，不要把它们当作隔离的升级入口直接运行。
+- 证据中区分**自动断言**和**实际观察值**；例如“脚本断言文本非空，实际观察为 COMPAT_OK”。
+- 原 9b 的 `--cleanup <id>` 已移除：隔离 home 自动清理后，它只会保留误操作真实线程库的
+  风险。不要恢复按全局最新线程查询或清理真实 home 的路径。
+
+## 审计细节与边界
+
+`scripts/codex-upgrade-audit.mjs`：
+
+1. 读取当前提交的 `probe/codex-schema.anchor.json` 并校验旧生成物摘要；旧基线损坏时报
+   `ERROR`，不会覆盖它。
+2. 解析候选 `CODEX_BIN` 和精确版本；在系统临时目录生成
+   `codex app-server generate-json-schema --experimental` 与
+   `codex app-server generate-ts` 两套候选。
+3. 对比文件集、JSON definitions 数量/增删改；检查候选 `ClientRequest` / `ServerNotification`
+   中已用方法是否仍存在，并比较这些方法分支是否变化；沿方法分支实际 `params.$ref`
+   （请求/通知）及现有 `RESPONSE_SCHEMAS` 映射追踪 `$ref` 可达定义，计算实际消费定义的传递
+   变化。方法名仍存在但 params 引用改变也会进入 review。
+4. 把与 `scripts/check-codex-schema.mjs` 共用的请求/响应/通知样例及正负控在候选 schema 上
+   重放。样例对应 adapter 的实际 wire（含 `runtimeWorkspaceRoots`、完整 `sandboxPolicy`、
+   `approvalPolicy` 等），不再维护第二份完整 surface manifest。
+5. 任何步骤都不写仓库生成物、不更新 anchor、不修改 runtime、不调用模型。临时目录在结束时删除。
+
+第一版只做结构对照和共享正负控；对复杂 `anyOf/oneOf`、递归 `$ref` 或仅描述变化，保守
+输出 `PASS_WITH_REVIEW` 交人工判断，不假装自动证明语义兼容。
+
+## 适配 / 发布流程
+
+### A. 候选审计与验证
+
+1. 保持工作树干净，记录旧提交（如当前 `git rev-parse --short HEAD`）。
+2. 运行 `CODEX_BIN=... npm run upgrade:audit` 和 `npm run upgrade:check`。
+3. 按审计的 review 提示与风险矩阵跑需要的专项真实探针。9b/i7 必须显式 `--live`；旧专项
+   快照（i1/i3/i4/i5/i6 等）没有统一门禁，运行前先确认脚本是否会调用模型及额度预期。
+4. 给结论。若需要改 `src/`：先补一条在旧行为下会失败的断言，再做最小改动；不要同时顺手
+   接入与本次兼容无关的新功能。
+
+### B. 只有确认后才 promote anchor
+
+无需改运行代码时，典型步骤：
+
+```bash
+set -e
+# 在确认候选版本通过所需验证后，固定使用本轮已审计的同一个候选二进制，
+# 并生成到全新的临时目录；下面路径/版本只是示例，不要复用未清理的固定目录。
+CANDIDATE_CODEX=/path/to/codex
+"$CANDIDATE_CODEX" --version   # 确认仍是本轮审计的精确版本
+WORK_DIR=$(mktemp -d)
+"$CANDIDATE_CODEX" app-server generate-json-schema --experimental --out "$WORK_DIR/codex-schema"
+"$CANDIDATE_CODEX" app-server generate-ts --out "$WORK_DIR/app-server-ts"
+rm -rf probe/codex-schema probe/app-server-ts
+mv "$WORK_DIR/codex-schema" probe/codex-schema
+mv "$WORK_DIR/app-server-ts" probe/app-server-ts
+rm -rf "$WORK_DIR"
+# 更新 probe/codex-schema.anchor.json：codexVersion 与新目录的文件数/摘要
+```
+
+- anchor 的目录摘要是对按相对路径排序的 `relativePath + NUL + sha256(fileBytes) + newline`
+  计算的 SHA-256；可复用 `scripts/lib/codex-anchor.mjs` 的 `digestDirectory()` 计算，不要手填。
+- 更新当前证据/文档中的版本引用。活跃探针应从 anchor 或实际 CLI 版本读取，不在多处写死旧版本；
+  夹具 `scripts/lib/codex-fixtures.mjs` 的 `cliVersion` 与测试夹具同步到候选。
+- 若候选有 breaking change：更新 adapter/检查映射/负控和相应探针，运行完整 `npm run verify`
+  与相关真实探针，按惯例记录证据和 FIX-LOG。
+- 不要把 DSH 本地运行时补丁重新写进 `verified-compat.json` 来“让门禁绿”；默认 DSH 门禁只
+  信息报告运行时字节差异，`--strict-runtime` 留给明确需要原厂字节一致性的场景。
+
+### C. 提交前清单 / 报告模板
+
+报告中至少写明：候选 CLI 版本与路径、基线版本、Git revision、生成命令、执行的命令、每层
+状态（`PASS` / `FAIL` / `NOT RUN` / `BLOCKED`）、变化面与人工复核结论、实际断言与观察值、
+未测试范围、是否需要改 runtime、证据文件与已知残余风险。不要声称“全部本地定制已兼容”；
+默认验证只证明已钉住的协议和已运行的行为路径。
+
+PR 报告示例骨架：
+
+```text
+Baseline: codex-cli X.Y.Z (anchor OK, revision <hash>)
+Candidate: codex-cli A.B.C at <path>
+
+L0 audit: PASS | PASS_WITH_REVIEW | FAIL | ERROR
+  JSON files: ...; TS files: ...; definitions: ...
+  used methods removed: ...
+  consumed definition changes: ...
+L1 real handshake: PASS | FAIL | NOT RUN
+L2 real turn (9b --live): PASS | FAIL | NOT RUN
+L3 targeted: <probe> PASS/FAIL/NOT RUN ...
+Review: <changed surfaces and semantic conclusion>
+Runtime source changed: no | yes (why)
+Residual / untested: <environment or budget limits>
+```
+
+## 本仓库相关脚本速查
+
+- `scripts/codex-upgrade-audit.mjs` — L0 候选静态审计，临时目录，不改仓库/不调模型。
+- `scripts/codex-upgrade-check.mjs` — 最小编排：默认 L0+L1；`--live` 追加 9b 的一个真实回合。
+- `scripts/lib/codex-schema.mjs` — `createProtocolValidator(schema)` 可绑定任意 schema；默认导出仍绑定已提交基线。
+- `scripts/lib/codex-protocol-checks.mjs` — adapter 实际样例与负控的单一真源，供日常门禁与候选审计共用。
+- `scripts/lib/codex-bin.mjs` — `codexBin()` 与 `codexCliVersion()`；探针报告的是实际运行二进制的版本。
+- `probe/scripts/9b-upgrade-compat-check.mjs` — 受维护的真实流式回合/落盘/归组探针；`--self-test` 无副作用，`--live` 才调用模型。
+- `probe/scripts/i7-idle-resume-check.mjs` — 受维护的真实 idle 恢复探针；只接受 `--live`，2 个小回合。
+- `scripts/check-upgrade-tools.mjs` — `verify` 中的无推理维护检查：检查 smoke 语法、导入帮助入口并跑 9b self-test，防止脚本再次悄悄失效。
+- `docs/DECISIONS-round2.md` / `docs/FIX-LOG.md` / `docs/CHANGELOG.md` — 规则、历史决策与版本变更记录；操作步骤以本手册为准。

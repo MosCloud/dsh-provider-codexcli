@@ -37,9 +37,9 @@ const check = (ok, label, detail = '') => {
   if (!ok) failed += 1
   if (!jsonMode) console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}${detail === '' ? '' : `  ${detail}`}`)
 }
-if (cliVersion === undefined || cliVersion !== anchor.codexVersion) {
+if (cliVersion === undefined) {
   failed += 1
-  if (!jsonMode) console.log(`FAIL  CLI version ${JSON.stringify(versionText)} does not match anchor ${anchor.codexVersion}`)
+  if (!jsonMode) console.log(`FAIL  cannot read an exact codex-cli version from ${JSON.stringify(versionText)}`)
   rmSync(root, { recursive: true, force: true })
   if (jsonMode) console.log(JSON.stringify({
     codexVersion: cliVersion, anchorCodexVersion: anchor.codexVersion,
@@ -63,7 +63,7 @@ async function withServer({ home, cwd, tmpdir }, fn) {
   if (tmpdir !== undefined) process.env.TMPDIR = tmpdir
   const server = new CodexAppServer({
     bin: codexBin(), cwd, logger: { debug: () => {}, warn: message => { if (!jsonMode) console.log('[warn]', message) } },
-    clientVersion: anchor.codexVersion,
+    clientVersion: cliVersion,
   })
   await server.start()
   process.env.CODEX_HOME = previousHome

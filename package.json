@@ -42,6 +42,8 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "check:versions": "node scripts/check-versions.mjs",
+    "upgrade:audit": "node scripts/codex-upgrade-audit.mjs",
+    "upgrade:check": "node scripts/codex-upgrade-check.mjs",
     "smoke": "node probe/scripts/b0-smoke-m0.mjs",
     "smoke:client": "node probe/scripts/d0-client-render-smoke.mjs",
     "smoke:policy": "node probe/scripts/e0-model-policy-check.mjs",

@@ -93,6 +93,14 @@ const steps = [
     args: ['scripts/check-codex-schema.mjs'],
   },
   {
+    // Upgrade tooling is only useful if it still runs. These checks import the
+    // entry points and exercise 9b's synthetic self-test without starting a real
+    // CLI or consuming model quota.
+    name: 'upgrade probe self-test',
+    command: process.execPath,
+    args: ['scripts/check-upgrade-tools.mjs'],
+  },
+  {
     name: 'client render smoke',
     command: process.execPath,
     args: ['probe/scripts/d0-client-render-smoke.mjs'],

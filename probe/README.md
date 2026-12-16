@@ -3,11 +3,12 @@
 This directory is how the route's protocol facts were established. The codex app-server is
 an experimental interface: its schema is generated, its behaviour is version-specific, and
 several decisions in this bundle exist only because a probe showed the alternative was not
-available. When the CLI is upgraded, these are what to run again.
+available. For the upgrade workflow, candidate audit, risk matrix and evidence rules, follow
+[`docs/CODEX-UPGRADE.md`](../docs/CODEX-UPGRADE.md).
 
 ## `scripts/` — three kinds, three purposes
 
-**Gates** are the scripts a failure must not be explained away. Twelve probe scripts run on every
+**Gates** are the scripts a failure must not be explained away. These probe scripts run on every
 `npm run verify`; `b0-smoke-m0.mjs` is the shorter `npm run smoke` and runs on its own
 because it starts a real child. Do not edit one to make a change pass; fix the change, or
 explain why the assertion itself was wrong.
@@ -28,7 +29,17 @@ h0-rpc-deadline-check.mjs   a hung child fails the turn instead of hanging it
 9e-session-surface-check.mjs  every-turn policy/roots and unresolved-surface failures reach the wire
 ```
 
-The other scripts are **snapshots**: each one answered a question at a point in time, and
+**Maintained upgrade probes** are not default gates and only spend model quota with an explicit
+flag. They run in a temporary `CODEX_HOME` with a private auth copy and clean up after themselves:
+
+```
+9b-upgrade-compat-check.mjs --live    one real streamed turn, store filing and DSH group
+i7-idle-resume-check.mjs --live       two real turns proving idle resume and turns-list verification
+```
+
+`9b --self-test` is a no-inference maintenance check in `npm run verify`.
+
+The remaining scripts are **snapshots**: each one answered a question at a point in time, and
 the answer is written down in `docs/FIX-LOG.md`. They carry a header saying so. Several no
 longer even parse against the current adapter signature — that is expected, and it is why
 they are not wired to any npm script.
@@ -47,19 +58,20 @@ and `app-server-ts/` are the generated schema those reports cite by line, and
 They held a generated CA key pair and raw app-server traffic, including this account's own
 tokens. `.gitignore` keeps them out; a committed secret cannot be removed by a later delete.
 
-## Regenerating the schema
+## Generated protocol evidence
 
 ```bash
 codex app-server generate-ts --out probe/app-server-ts
 codex app-server generate-json-schema --experimental --out probe/codex-schema
 ```
 
-These are tracked, not ignored: the protocol reports cite them by line, and a line number
-only means something for the version it came from. They were generated against
-`codex-cli 0.178.0`, the version this bundle was verified on. TypeScript bindings use
+These directories are tracked because the protocol reports cite them by line, and a line
+number only means something for the version it came from. They were generated against
+`codex-cli 0.178.0`, the current verified baseline. TypeScript bindings use
 the default (non-experimental) surface; the JSON wire authority includes experimental
 methods because the route carries an explicit sandbox policy.
 
-**On a CLI upgrade, regenerate and replace the whole directory in one commit.** Leaving a
-mixed tree is worse than either version alone: half the citations would resolve against
-schema the reports never saw.
+Use `npm run upgrade:audit` to compare a candidate without modifying these files. Only after
+review and required live checks, follow the promote steps in
+[`docs/CODEX-UPGRADE.md`](../docs/CODEX-UPGRADE.md) and replace each whole directory together;
+a mixed tree would leave citations resolving against schema the reports never saw.
