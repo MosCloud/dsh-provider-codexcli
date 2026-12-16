@@ -10,12 +10,14 @@ import { rmSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { CodexChatAdapter } from '../../lib/adapter.js'
+import { turnEnvironmentPreface } from '../../lib/request-projection.js'
 import { BindingStore } from '../../lib/binding-store.js'
 import { SessionCoordinator } from '../../lib/session-coordinator.js'
 import { validateNotification, validateRequest, validateResponse } from '../../scripts/lib/codex-schema.mjs'
 import { threadResumeResponse, threadStartResponse } from '../../scripts/lib/codex-fixtures.mjs'
 
 let failures = 0
+const ENV = body => `${turnEnvironmentPreface({ mode: 'read-only', cwd: '/tmp' })}\n\n${body}`
 const check = (ok, label, detail = '') => {
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}${detail === '' ? '' : `  ${detail}`}`)
   if (!ok) failures += 1
@@ -279,7 +281,7 @@ async function makeStack(name, { io, timeoutMs = 500, initialServer = new FakeSe
   check(bResult.finish?.kind === 'stop' && bResult.text === 'a2'
     && callsOf(server, 'thread/resume').length === 1
     && callsOf(server, 'thread/turns/list').length === 1
-    && lastTurn.params.threadId === 'thread-1' && inputOf(lastTurn) === 'q2',
+    && lastTurn.params.threadId === 'thread-1' && inputOf(lastTurn) === ENV('q2'),
   'after A releases the gate, B refreshes the store binding, verifies latest turn and appends only q2',
   JSON.stringify({ resume: callsOf(server, 'thread/resume').length, turn: lastTurn?.params.threadId, input: inputOf(lastTurn) }))
   check(stack.store.isPersistFenced('gate-session') === false,
@@ -316,7 +318,7 @@ async function makeStack(name, { io, timeoutMs = 500, initialServer = new FakeSe
   check(retried.finish?.kind === 'stop'
     && callsOf(server, 'thread/start').length === 2
     && retryCall.params.threadId === 'thread-2'
-    && inputOf(retryCall) === 'User: q1\n\nAssistant: a1\n\nUser: q2',
+    && inputOf(retryCall) === ENV('User: q1\n\nAssistant: a1\n\nUser: q2'),
   'shared-dirty: A rebuilds on a fresh thread with the full transcript instead of hot-appending a shared-dirty thread',
   JSON.stringify({ starts: callsOf(server, 'thread/start').length, thread: retryCall.params.threadId, input: inputOf(retryCall) }))
   check(stack.store.getBindings()['dirty-session']?.threadId === 'thread-2',
@@ -355,7 +357,7 @@ async function makeStack(name, { io, timeoutMs = 500, initialServer = new FakeSe
   const last = turnStarts(server).at(-1)
   check(second.finish?.kind === 'stop' && callsOf(server, 'thread/start').length === 2
     && last.params.threadId === 'thread-2'
-    && inputOf(last) === 'User: q1\n\nAssistant: a1\n\nUser: q2'
+    && inputOf(last) === ENV('User: q1\n\nAssistant: a1\n\nUser: q2')
     && bindingOf(adapter, 'ack-fail')?.threadId === 'thread-2',
   'next turn after failed ack rebuilds from the full transcript on a new thread',
   JSON.stringify({ starts: callsOf(server, 'thread/start').length, thread: last.params.threadId }))
@@ -414,7 +416,7 @@ async function makeStack(name, { io, timeoutMs = 500, initialServer = new FakeSe
     && callsOf(server, 'thread/resume').length === 1
     && callsOf(server, 'thread/turns/list').length === 1
     && last.params.threadId === 'thread-2'
-    && inputOf(last) === 'User: q1\n\nAssistant: a1\n\nUser: q2'
+    && inputOf(last) === ENV('User: q1\n\nAssistant: a1\n\nUser: q2')
     && stack.store.getBindings()['late-session']?.threadId === 'thread-2',
   'next turn after the late write syncs the store, but the timed-out attempt stays dirty and safely rebuilds on thread-2',
   JSON.stringify({ resume: callsOf(server, 'thread/resume').length, turns: callsOf(server, 'thread/turns/list').length,
@@ -440,7 +442,7 @@ async function makeStack(name, { io, timeoutMs = 500, initialServer = new FakeSe
     return { stack, adapter, server2, first, oldBinding, sessionId: `${name}-session` }
   }
   const followUp = [user('q1'), assistant('a1'), user('q2')]
-  const fullInput = 'User: q1\n\nAssistant: a1\n\nUser: q2'
+  const fullInput = ENV('User: q1\n\nAssistant: a1\n\nUser: q2')
 
   // 5a. New server has thread-1 with matching completed turn-1: verify then append.
   {
@@ -454,7 +456,7 @@ async function makeStack(name, { io, timeoutMs = 500, initialServer = new FakeSe
       && callsOf(server2, 'thread/resume').length === 1
       && callsOf(server2, 'thread/turns/list').length === 1
       && callsOf(server2, 'thread/start').length === 0
-      && last.params.threadId === 'thread-1' && inputOf(last) === 'q2'
+      && last.params.threadId === 'thread-1' && inputOf(last) === ENV('q2')
       && stack.store.getBindings()[sessionId]?.threadId === 'thread-1'
       && stack.store.getBindings()[sessionId]?.lastTurnId === 'turn-2',
     'new server with matching preloaded thread verifies latest and appends q2 to original thread-1',

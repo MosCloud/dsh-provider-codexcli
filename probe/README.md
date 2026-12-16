@@ -32,6 +32,8 @@ v011-aux-ownership-check.mjs       helpers stay outside bindings/pool/gates/S
 v011-store-contract-check.mjs      atomic binding+placement CAS, journal and durable ack contract
 v011-execution-coordinator-check.mjs  shared gate, generations, recovery protections
 v011-display-lifecycle-check.mjs   H staging, committed-only promote/retire, barriers, no delete
+v012-context-projection-check.mjs  projected history/route+subagent contracts, dynamic runtime/time,
+                                   input classification, helper read-only, v3 binding migration
 ```
 
 **Maintained upgrade probes** are not default gates and only spend model quota with an explicit

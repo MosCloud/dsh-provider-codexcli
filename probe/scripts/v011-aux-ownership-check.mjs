@@ -8,6 +8,7 @@
 // Everything here drives the built adapter against an in-memory app-server. It
 // checks the actual RPC params and streams, not only exported bindings.
 import { CodexChatAdapter } from '../../lib/adapter.js'
+import { turnEnvironmentPreface } from '../../lib/request-projection.js'
 import { validateNotification, validateRequest, validateResponse } from '../../scripts/lib/codex-schema.mjs'
 import { threadResumeResponse, threadStartResponse } from '../../scripts/lib/codex-fixtures.mjs'
 
@@ -277,6 +278,8 @@ async function drive(adapter, options) {
 const callsOf = (server, method) => server.calls.filter(call => call.method === method)
 const turnStarts = server => callsOf(server, 'turn/start')
 const inputOf = call => call.params.input[0].text
+const ENV = (body, cwd = '/tmp', mode = 'workspace-write') =>
+  `${turnEnvironmentPreface({ mode, cwd })}\n\n${body}`
 const bindingOf = (adapter, sessionId) => adapter.exportBindings()[sessionId]
 
 /** Count every read of adapter-owned threads/running while a helper runs. */
@@ -360,7 +363,7 @@ async function commitMain(server, adapter, sessionId, text = 'main answer') {
   check(q2.finish?.kind === 'stop', 'ordinary Q2 succeeds after helpers', q2.error ?? '')
   const q2Turn = turnStarts(server).at(-1)
   check(q2Turn?.params.threadId === mainThread, 'Q2 stays on the original main thread', String(q2Turn?.params.threadId))
-  check(inputOf(q2Turn) === 'question two', 'Q2 sends only the fresh chat message', JSON.stringify(inputOf(q2Turn)))
+  check(inputOf(q2Turn) === ENV('question two'), 'Q2 sends only the fresh chat message', JSON.stringify(inputOf(q2Turn)))
   check(callsOf(server, 'thread/start').length === beforeQ2, 'Q2 starts no replacement thread')
   check(callsOf(server, 'thread/resume').length === 0, 'Q2 resumes nothing')
   check(callsOf(server, 'thread/delete').length === 0, 'Q2 deletes nothing')
@@ -412,7 +415,7 @@ for (const mode of ['failure', 'cancel']) {
   check(q2.finish?.kind === 'stop', `${mode}: Q2 succeeds afterwards`, q2.error ?? '')
   const turn = turnStarts(server).at(-1)
   check(turn?.params.threadId === mainThread, `${mode}: Q2 still appends to the original thread`, String(turn?.params.threadId))
-  check(inputOf(turn) === 'question two', `${mode}: Q2 sends only its fresh text`, JSON.stringify(inputOf(turn)))
+  check(inputOf(turn) === ENV('question two'), `${mode}: Q2 sends only its fresh text`, JSON.stringify(inputOf(turn)))
   check(server.stopCalls === 0, `${mode} helper stops no shared server`)
 }
 
@@ -486,7 +489,7 @@ for (const order of ['main-first', 'helper-first']) {
   check(next.finish?.kind === 'stop', `${order}: next main turn succeeds`, next.error ?? '')
   check(turnStarts(server).at(-1)?.params.threadId === mainCall.params.threadId,
     `${order}: next main turn stays on the main thread`)
-  check(inputOf(turnStarts(server).at(-1)) === 'follow-up', `${order}: next main turn carries only fresh text`)
+  check(inputOf(turnStarts(server).at(-1)) === ENV('follow-up'), `${order}: next main turn carries only fresh text`)
 }
 
 // ---------------------------------------------------------------------------
@@ -714,9 +717,8 @@ for (const [label, sessionSurface] of [
 }
 
 // ---------------------------------------------------------------------------
-// 8. Ownership-only isolation preserves the existing surface policy/cwd and
-//    the raw request. v0.1.2 read-only tightening and environment preface must
-//    not leak into this release.
+// 8. v0.1.2 keeps helper ownership isolation, forces read-only execution in the
+//    resolved cwd, preserves producer base instructions and adds turn environment.
 // ---------------------------------------------------------------------------
 {
   const server = new FakeServer()
@@ -736,21 +738,21 @@ for (const [label, sessionSurface] of [
   const turn = turnStarts(server)[0]
   check(start?.params.ephemeral === true, 'helper thread is ephemeral')
   check(start?.params.cwd === '/work/deep', 'helper thread uses resolved cwd', String(start?.params.cwd))
-  check(start?.params.sandbox === 'danger-full-access', 'helper thread preserves the session surface mode',
+  check(start?.params.sandbox === 'read-only', 'helper thread forces read-only sandbox',
     String(start?.params.sandbox))
   check(start?.params.approvalPolicy === 'never', 'helper thread uses approvalPolicy never')
   check(start?.params.baseInstructions === 'helper raw system', 'helper preserves raw base instructions',
     JSON.stringify(start?.params.baseInstructions))
   check(turn?.params.cwd === '/work/deep', 'helper turn uses resolved cwd', String(turn?.params.cwd))
-  check(turn?.params.sandboxPolicy?.type === 'dangerFullAccess',
-    'helper turn preserves the session sandbox policy', JSON.stringify(turn?.params.sandboxPolicy))
+  check(turn?.params.sandboxPolicy?.type === 'readOnly' && turn.params.sandboxPolicy.networkAccess === false,
+    'helper turn forces readOnly/no-network policy', JSON.stringify(turn?.params.sandboxPolicy))
   check(turn?.params.runtimeWorkspaceRoots?.join(',') === '/work/deep', 'helper turn replaces runtime roots with cwd')
   check(turn?.params.approvalPolicy === 'never', 'helper turn uses approvalPolicy never')
-  check(inputOf(turn) === 'User: title task',
-    'helper turn carries only the raw task text, without an environment preface',
+  check(inputOf(turn) === ENV('User: title task', '/work/deep', 'read-only'),
+    'helper turn carries read-only environment preface and raw task text',
     JSON.stringify(inputOf(turn)))
-  check(!inputOf(turn).includes('<system-reminder>') && !inputOf(turn).includes('Codex route environment'),
-    'helper adds no v0.1.2 environment note')
+  check(inputOf(turn).startsWith(turnEnvironmentPreface({ mode: 'read-only', cwd: '/work/deep' })),
+    'helper adds the exact read-only environment note')
   check(!inputOf(turn).includes('[Codex route capabilities]'), 'helper adds no chat capability note')
   check(bindingOf(adapter, 'session-deep') === undefined, 'helper leaves no persisted surface binding')
 }
@@ -778,8 +780,8 @@ for (const [label, sessionSurface] of [
   check(start?.params.baseInstructions === 'options system\n\nleading system instructions',
     'helper base keeps options.system and leading system messages verbatim',
     JSON.stringify(start?.params.baseInstructions))
-  check(inputOf(turn) === 'User: q1\n\nAssistant: a1\n\nUser: helper instruction',
-    'helper input keeps all raw history and adds no environment preface',
+  check(inputOf(turn) === ENV('User: q1\n\nAssistant: a1\n\nUser: helper instruction', '/tmp', 'read-only'),
+    'helper input keeps all raw history plus only the read-only preface',
     JSON.stringify(inputOf(turn)))
 }
 
@@ -829,7 +831,7 @@ for (const [label, sessionSurface] of [
   })
   check(q2.finish?.kind === 'stop', 'main Q2 succeeds after helper timeout', q2.error ?? '')
   const q2Turn = turnStarts(server).at(-1)
-  check(q2Turn?.params.threadId === mainThread && inputOf(q2Turn) === 'question two',
+  check(q2Turn?.params.threadId === mainThread && inputOf(q2Turn) === ENV('question two'),
     'Q2 appends only its fresh text to the original main thread after helper timeout',
     `${q2Turn?.params.threadId} ${JSON.stringify(inputOf(q2Turn))}`)
   check(bindingOf(adapter, 'session-late')?.threadId === mainThread, 'main binding still names its original thread')
@@ -867,7 +869,7 @@ for (const [label, sessionSurface] of [
   })
   check(q2.finish?.kind === 'stop', 'main Q2 succeeds after helper outer timeout', q2.error ?? '')
   const q2Turn = turnStarts(server).at(-1)
-  check(q2Turn?.params.threadId === mainThread && inputOf(q2Turn) === 'question two',
+  check(q2Turn?.params.threadId === mainThread && inputOf(q2Turn) === ENV('question two'),
     'Q2 appends only its fresh text to the original thread after helper outer timeout',
     `${q2Turn?.params.threadId} ${JSON.stringify(inputOf(q2Turn))}`)
 }

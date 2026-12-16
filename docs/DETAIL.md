@@ -126,7 +126,49 @@ route:
   request itself. `instructionSources` lists the file. This bundle already passes
   `project_doc_max_bytes=0`, which removes repository instructions found in the
   working directory but does not remove this one, so answers here are shaped by
-  those global instructions even though the bundle adds none of its own.
+  those global instructions; this bundle adds only its projected route and subagent
+  contracts on top.
+
+## Prompt projection and helper requests
+
+- **Normal chat context is projected by structure, not by phrase matching.** Leading DSH
+  system sections are reconciled as `active/retired/reset` state. Instructions for DSH
+  tools, CUA, PTC, workflow/skills catalogs, timeline planning and other capabilities this
+  route cannot call are omitted; file-reference, deliverable-link and team-policy text is
+  replaced with route-safe constraints; unknown and third-party profile sections are kept
+  verbatim. A fixed route-capability note is appended once to the resulting base prompt.
+- **Subagent identity and duties survive.** A real subagent Session's identity template is
+  read only through the strict known format; invalid or missing templates fall back to a
+  generic delegated-task contract without guessing names. The route keeps the distinction
+  between delegated work, agent/team messages and host completion notices, and never copies
+  permission claims from prompt text. Real policy comes from each turn's sandbox request.
+- **Current environment and dynamic facts are turn-scoped.** The current working directory,
+  actual file policy, network restriction and approval limitation are sent in a short
+  `<system-reminder>` at the front of `turn/start.input`, not in base instructions or the
+  binding digest. Runtime-context snapshots and sampled time reminders do not enter the
+  projected semantic history; only effective changes after the committed assistant are
+  delivered on an append, while a new/rebuilt thread receives the latest effective state
+  once. Old environment reminders already written into a Codex thread remain part of that
+  CLI thread's own history.
+- **No-task tails are refused early.** A request whose fresh tail contains only
+  runtime/time/agent-instructions/skill-catalog/PTC reset or compact checkpoints is refused
+  with `INVALID_REQUEST` before any server start or RPC. Fresh actionable agent/tool-job
+  notices, team/agent messages, subagent-settled notices and ordinary user text continue to
+  start or continue a turn. Malformed runtime snapshots end stale structured state and
+  require a safe rebuild (unless the request has no actionable task at all).
+- **Bindings keep the v2 container but use a projected frontier digest.** The on-disk
+  binding fields and placement ledger are unchanged (`FORMAT_VERSION=2`); the frontier hash
+  uses the projected `history:v3` semantic messages and policy version. Filtered-only
+  prompt/tool/catalog changes no longer change the digest; real conversation edits, tool
+  results, retained rules or compaction checkpoints still trigger a verified rebuild.
+  Existing v2-digest bindings remain loadable and resume/verify, then rebuild safely through
+  the normal placement lifecycle; no old thread is deleted or archived.
+- **Auxiliary calls preserve producer prompts and are read-only.** Session-title,
+  auto-review, timeline-report, compaction and unknown-purpose helpers keep their own
+  system/messages and output contracts, run on fresh ephemeral threads with a read-only,
+  no-network sandbox and the current-turn environment note, and never take chat bindings,
+  locks or placement records. Compaction prompt trimming is not enabled in this release;
+  all producer text is passed through unchanged.
 
 ## Requirements
 

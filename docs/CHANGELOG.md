@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.1.2
+
+Projected context and auxiliary request hardening for `codex-cli-chat`:
+
+- Normal chat now projects structured DSH system/runtime/time messages and roles before
+  calling Codex: unavailable DSH tool/CUA/PTC/skill-catalog instructions are removed,
+  file/deliverable/team guidance uses route-safe replacements, and unknown/profile
+  sections remain opaque. A fixed route contract and the real Session's subagent
+  identity/reporting contract are appended to the stable base.
+- Current cwd, file policy, network restriction and approval limitation are delivered in
+  a short turn-scoped environment note rather than base instructions or binding digest.
+  Runtime-context snapshots and sampled time reminders are incremental (latest state on
+  rebuild, effective changes only on append) and malformed snapshots act as a state barrier.
+  Reminder-only requests are rejected with zero RPC, while actionable agent/team/completion
+  notices continue to run.
+- The frontier digest moves to projected `history:v3` with a policy version while the
+  on-disk binding/placement container and fields remain v2. Filtered-only changes no
+  longer force rebuilds; old v2-digest bindings still load/resume/verify and rebuild safely
+  through the existing placement lifecycle without deleting or archiving threads.
+- Auxiliary purposes keep their producer-owned system/messages (including compaction;
+  prompt trimming is not enabled) and run ephemeral, read-only and network-disabled with
+  the current turn environment note, without touching chat bindings, locks or placement.
+- Added the v0.1.2 projection/integration probe and updated affected offline probes; the
+  default verification gate is now 29 steps. Real CLI/model steps remain explicit and
+  quota-consuming.
+
 ## 0.1.1
 
 Multi-session lifecycle and display uniqueness for the `codex-cli-chat` route:

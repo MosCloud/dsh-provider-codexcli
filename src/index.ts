@@ -276,7 +276,14 @@ export function apply(ctx: Context, config: Config): void {
     mode: 'read-only' | 'workspace-write' | 'danger-full-access'
     cwd: string
   } | undefined) | undefined
+  let sessionRole: ((sessionId: string | undefined) => 'subagent' | 'ordinary' | 'side' | 'rewind' | undefined) | undefined
   ctx.inject(['sessions', 'sandboxPolicy'], (scope) => {
+    sessionRole = (sessionId) => {
+      if (sessionId === undefined) return undefined
+      const session = scope.sessions.get(sessionId as never)
+      if (session === undefined) return undefined
+      return session.header.origin ?? 'ordinary'
+    }
     sessionSurface = (sessionId) => {
       if (sessionId === undefined) return undefined
       const session = scope.sessions.get(sessionId as never)
@@ -330,6 +337,7 @@ export function apply(ctx: Context, config: Config): void {
         placementManager,
         bindingsReady: () => ready,
         sessionSurface: (sessionId) => sessionSurface?.(sessionId),
+        sessionRole: (sessionId) => sessionRole?.(sessionId),
         ensureServer,
         serverStopNotice: () => stopNotice,
       },

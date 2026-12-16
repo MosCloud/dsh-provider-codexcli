@@ -12,6 +12,7 @@ import { mkdirSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { CodexAppServer } from '../../lib/appserver.js'
 import { CodexChatAdapter } from '../../lib/adapter.js'
+import { turnEnvironmentPreface } from '../../lib/request-projection.js'
 import { codexBin, codexCliVersion } from '../../scripts/lib/codex-bin.mjs'
 import { createIsolatedCodexHome } from '../../scripts/lib/codex-probe-home.mjs'
 
@@ -140,7 +141,11 @@ async function live() {
       'model/list', 'thread/start', 'turn/start',
       'thread/resume', 'thread/turns/list', 'turn/start',
     ]
-    const expectedSecondInput = [{ type: 'text', text: 'Reply with exactly: PONG2', text_elements: [] }]
+    const expectedSecondInput = [{
+      type: 'text',
+      text: `${turnEnvironmentPreface({ mode: 'read-only', cwd: work })}\n\nReply with exactly: PONG2`,
+      text_elements: [],
+    }]
 
     console.log(`calls: ${calls.map(call => call.method).join(' -> ')}`)
     console.log(`turns/list observation: latest.id=${String(latestListed?.id ?? '-')} latest.status=${String(latestListed?.status ?? '-')} itemsRevision=${typeof listed?.itemsRevision}`)

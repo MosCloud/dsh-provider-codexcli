@@ -22,9 +22,24 @@ import type { ResolvedRetryPolicy } from '@deepseek-ai/dsh-llm'
 import type { CodexAppServer } from './appserver.ts'
 import { rpcMessage } from './appserver.ts'
 import {
-  assistantDigest, historyDigest, isPersistedBinding, messageDigest,
+  assistantDigest, assertHistoryEncodable, isPersistedBinding, messageDigest, projectedHistoryDigest,
   type PersistedBinding, type PersistedBindings,
 } from './bindings.ts'
+import {
+  classifyTurnInput,
+  dynamicDeliveryFor,
+  projectAuxiliaryRequest,
+  projectChatRequest,
+  ProjectionError,
+  PROJECTION_POLICY_VERSION,
+  turnEnvironmentPreface,
+  type BindingMatch,
+  type DynamicDelivery,
+  type InputDisposition,
+  type ProjectedChatRequest,
+  type ProjectedMessage,
+  type SessionRole,
+} from './request-projection.ts'
 import type { SessionCoordinator, SessionLease } from './session-coordinator.ts'
 import type { PlacementManager } from './placement-manager.ts'
 
@@ -123,6 +138,8 @@ export interface RouteRuntime {
     readonly mode: 'read-only' | 'workspace-write' | 'danger-full-access'
     readonly cwd: string
   } | undefined
+  /** Known Session header origin; undefined means metadata is unavailable. */
+  readonly sessionRole?: (sessionId: string | undefined) => SessionRole | undefined
   /**
    * The child to talk to, started if it is not running.
    *
@@ -188,7 +205,7 @@ interface TurnExecution {
   readonly surface: TurnSurface
   readonly binding?: ThreadState
   readonly bindingKey?: string
-  readonly frontier: { readonly messageCount: number; readonly digest: string }
+  readonly frontier?: { readonly messageCount: number; readonly digest: string }
 }
 
 interface BoundThread {
@@ -256,34 +273,42 @@ function assertSupportedActiveProfile(profile: unknown): void {
   throw new UnsupportedProfileError(profile)
 }
 
-/** Concatenate the text blocks of one message. */
-function textOf(message: RequestMessage): string {
-  const parts: string[] = []
-  for (const block of message.content) {
-    if (block.type === 'text') parts.push(block.text)
-  }
-  return parts.join('\n')
+function projectionFailure(error: unknown): never {
+  if (error instanceof ProjectionError) throw new LlmError(error.message, 'INVALID_REQUEST')
+  throw error
 }
 
-/**
- * Why this request has nothing to send.
- *
- * The old placeholder was a lone ".", which asked the model a question nobody
- * wrote and hid the reason: an attachment-only message looked like a normal turn.
- * Naming the cause is the only version the reader can act on.
- * @param options - the request being refused.
- */
-function emptyTurn(options: GenerateOptions): LlmError {
-  const users = options.messages.filter(message => message.role === 'user')
-  if (users.length === 0) {
-    return new LlmError('codex-cli: the request carries no user message', 'INVALID_REQUEST')
-  }
-  const kinds = [...new Set(users.flatMap(message => message.content.map(block => block.type)))]
-    .filter(kind => kind !== 'text')
+function noTaskError(disposition: 'reminder-only' | 'no-content'): LlmError {
   return new LlmError(
-    `codex-cli: this route sends text only; the request carries ${kinds.join(', ') || 'no content'}`,
+    disposition === 'reminder-only'
+      ? 'codex-cli: the request carries only context or reminders with no new user task'
+      : 'codex-cli: the request carries no user task',
     'INVALID_REQUEST',
   )
+}
+
+/** Render projected semantic messages into the Codex transcript. */
+function flattenProjected(messages: readonly ProjectedMessage[]): string {
+  const lines: string[] = []
+  for (const message of messages) {
+    if (message.role === 'user') {
+      lines.push(`User: ${message.text}`)
+    } else if (message.role === 'assistant') {
+      lines.push(`Assistant: ${message.text}`)
+    } else {
+      lines.push(`Tool result (callId=${message.toolCallId}, status=${message.isError ? 'error' : 'success'}):\n${message.text}`)
+    }
+  }
+  return lines.join('\n\n')
+}
+
+/** Current-turn environment, dynamic runtime/time, then the projected task body. */
+function composeTurnText(surface: TurnSurface, dynamic: DynamicDelivery, body: string): string {
+  const parts = [turnEnvironmentPreface(surface)]
+  if (dynamic.runtime !== undefined) parts.push(dynamic.runtime)
+  if (dynamic.time !== undefined) parts.push(dynamic.time)
+  if (body.length > 0) parts.push(body)
+  return parts.join('\n\n')
 }
 
 function sameBinding(a: PersistedBinding, b: PersistedBinding): boolean {
@@ -296,72 +321,14 @@ function sameBinding(a: PersistedBinding, b: PersistedBinding): boolean {
 }
 
 
-/** Fold every leading system message plus `options.system` into one prompt. */
-function foldSystem(options: GenerateOptions): string {
-  const parts: string[] = []
-  if (typeof options.system === 'string' && options.system.length > 0) parts.push(options.system)
-  for (const message of options.messages) {
-    if (message.role !== 'system') break
-    const text = textOf(message)
-    if (text.length > 0) parts.push(text)
-  }
-  return parts.join('\n\n')
-}
-
-/** Flatten a whole history into one transcript for the stateless fallback. */
-function flatten(options: GenerateOptions): string {
-  const lines: string[] = []
-  for (const message of options.messages) {
-    if (message.role === 'system') continue
-    const text = textOf(message)
-    if (text.length === 0) continue
-    lines.push(`${message.role === 'assistant' ? 'Assistant' : 'User'}: ${text}`)
-  }
-  return lines.join('\n\n')
-}
-
 /**
- * Reject message shapes this route would otherwise silently hide.
+ * Freeze the raw request before any await/RPC and reject non-encodable values.
  *
- * Leading system messages are folded into base instructions by `foldSystem`; a system
- * message after conversation content has no representation in that prompt and must not
- * disappear through translation. A user message with no text blocks likewise must not
- * vanish from a transcript slice.
+ * The projected v3 frontier is derived later from this immutable clone; the raw
+ * preflight preserves the existing NaN/non-finite rejection without hashing raw
+ * presentation fields into the v3 digest.
  */
-function validateHistory(options: GenerateOptions): void {
-  let seenConversation = false
-  for (const message of options.messages) {
-    if (message.role === 'system') {
-      if (seenConversation) {
-        throw new LlmError(
-          'codex-cli: system messages after the leading system block are not supported on this route',
-          'INVALID_REQUEST',
-        )
-      }
-      continue
-    }
-    seenConversation = true
-    if (message.role === 'user'
-      && !message.content.some(block => block.type === 'text' && typeof block.text === 'string' && block.text.length > 0)) {
-      throw new LlmError(
-        'codex-cli: a user message with no text is not supported on this route; this route sends text only and refuses to drop it',
-        'INVALID_REQUEST',
-      )
-    }
-  }
-}
-
-/**
- * Freeze the request history before any await/RPC and compute its frontier digest.
- *
- * The same snapshot drives what is sent and what is committed, so caller mutation after
- * `finish` cannot change the digest, and non-encodable values fail before a child/turn is
- * touched rather than after a successful answer.
- */
-function snapshotRequest(options: GenerateOptions): {
-  request: GenerateOptions
-  frontier: { messageCount: number; digest: string }
-} {
+function snapshotRequest(options: GenerateOptions): GenerateOptions {
   let messages: RequestMessage[]
   try {
     messages = structuredClone(options.messages)
@@ -370,14 +337,13 @@ function snapshotRequest(options: GenerateOptions): {
     throw new LlmError(`codex-cli: request history cannot be snapshotted (${detail}); refusing to continue`, 'INVALID_REQUEST')
   }
   const request: GenerateOptions = { ...options, messages }
-  let digest: string
   try {
-    digest = historyDigest({ system: request.system, messages: request.messages })
+    assertHistoryEncodable({ system: request.system, messages: request.messages })
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error)
-    throw new LlmError(`codex-cli: request history cannot be encoded for the binding frontier (${detail}); refusing to continue`, 'INVALID_REQUEST')
+    throw new LlmError(`codex-cli: request history cannot be encoded (${detail}); refusing to continue`, 'INVALID_REQUEST')
   }
-  return { request, frontier: { messageCount: messages.length, digest } }
+  return request
 }
 
 /**
@@ -565,20 +531,24 @@ export class CodexChatAdapter extends LlmAdapter {
     }
     try {
       options.signal?.throwIfAborted()
-      const snapshot = snapshotRequest(options)
-      const request = snapshot.request
-      // Validate the cheap request facts and the DSH surface before starting a
-      // cold child. A missing/invalid surface or empty request must not spawn
-      // an app-server or issue any RPC first.
-      validateHistory(request)
-      if (flatten(request).length === 0) throw emptyTurn(request)
+      const request = snapshotRequest(options)
+      let projected: ProjectedChatRequest
+      try {
+        projected = projectChatRequest(request, {
+          sessionRole: sessionId === undefined ? 'ordinary' : this.runtime.sessionRole?.(sessionId),
+        })
+      } catch (error) {
+        projectionFailure(error)
+      }
+      const initial = classifyTurnInput(projected)
+      if (initial === 'reminder-only' || initial === 'no-content') throw noTaskError(initial)
       const surface = this.resolveSurface(request)
       if (coordinator !== undefined && sessionId !== undefined) {
         await this.runtime.bindingsReady?.()
         this.syncSessionFromCoordinator(sessionId, coordinator)
       }
       const server = await this.runtime.ensureServer()
-      yield* this.runTurn(server, request, surface, snapshot.frontier)
+      yield* this.runTurn(server, request, surface, projected)
     } finally {
       if (sessionId !== undefined) this.running.delete(sessionId)
       if (lease !== undefined) coordinator?.leave(lease)
@@ -586,32 +556,36 @@ export class CodexChatAdapter extends LlmAdapter {
   }
 
   /**
-   * One auxiliary-purpose request: keep its task text and existing file-policy
-   * surface, give it a fresh ephemeral thread, and never consult the chat pool
-   * or touch a chat binding.
+   * One auxiliary-purpose request: preserve its producer system/messages, force
+   * a fresh read-only ephemeral thread, add only this turn's environment note,
+   * and never consult the chat pool or touch a chat binding.
    */
   private async * runAuxiliary(options: GenerateOptions): AsyncIterable<StreamChunk> {
     const signal = options.signal
     signal?.throwIfAborted()
-    const snapshot = snapshotRequest(options)
-    const request = snapshot.request
-    validateHistory(request)
-    const raw = flatten(request)
-    if (raw.length === 0) throw emptyTurn(request)
-    // The session still names the directory and existing file policy to use —
-    // a missing or invalid surface must fail, not fall back to the deployment
-    // directory. Permission tightening and environment notes are not part of
-    // this release's ownership-only isolation.
-    const surface = this.resolveSurface(request)
+    const request = snapshotRequest(options)
+    let auxiliary
+    try {
+      auxiliary = projectAuxiliaryRequest(request)
+    } catch (error) {
+      projectionFailure(error)
+    }
+    if (auxiliary.text.length === 0) {
+      throw new LlmError('codex-cli: the request carries no user message', 'INVALID_REQUEST')
+    }
+    // The session still names the directory to use — a missing or invalid
+    // surface must fail, not fall back to the deployment directory. Helper
+    // work never adopts the session's write policy.
+    const resolved = this.resolveSurface(request)
+    const surface: TurnSurface = { mode: 'read-only', cwd: resolved.cwd }
     signal?.throwIfAborted()
     const server = await this.runtime.ensureServer()
-    const threadId = await this.startThread(server, request, signal, surface, true, foldSystem(request))
+    const threadId = await this.startThread(server, request, signal, surface, true, auxiliary.baseInstructions)
     yield* this.executeTurn(server, request, {
       mode: 'auxiliary',
       threadId,
-      text: raw,
+      text: composeTurnText(surface, {}, auxiliary.text),
       surface,
-      frontier: snapshot.frontier,
     })
   }
 
@@ -620,15 +594,11 @@ export class CodexChatAdapter extends LlmAdapter {
     server: CodexAppServer,
     options: GenerateOptions,
     surface: TurnSurface,
-    frontier: { messageCount: number; digest: string },
+    projected: ProjectedChatRequest,
   ): AsyncIterable<StreamChunk> {
     const signal = options.signal
     signal?.throwIfAborted()
 
-    // A request with nothing to say must not leave a thread behind, and must not resume
-    // one either: the check belongs before any binding work, not inside the payload
-    // builder where a resumed thread would already exist.
-    if (flatten(options).length === 0) throw emptyTurn(options)
     const placement = this.runtime.placementManager
     if (placement !== undefined && options.sessionId !== undefined) {
       await placement.beforeTurn(server, options.sessionId, this.runtime.threadSection?.() ?? '')
@@ -638,15 +608,15 @@ export class CodexChatAdapter extends LlmAdapter {
     // transcript the turn has to carry. Deciding the payload first and patching it
     // afterwards is how a session ends up appending an increment to a thread that has
     // no history.
-    const bound = await this.bindThread(server, options, signal, surface)
+    const bound = await this.bindThread(server, options, signal, surface, projected.history.baseInstructions)
     const state = bound.state
-    const pending = this.turnText(options, state)
+    const pending = this.turnPlan(projected, state, surface, options.messages)
     const priorCommitted = state?.committed
     const generation = this.runtime.sessionCoordinator?.serverGeneration(server)
     let threadId: string
     let binding: ThreadState | undefined = state
     if (!bound.opened && (pending.rebuild || state?.threadId === undefined)) {
-      const opened = await this.openThread(server, options, signal, surface, priorCommitted)
+      const opened = await this.openThread(server, options, signal, surface, projected.history.baseInstructions, priorCommitted)
       threadId = opened.threadId
       binding = opened.binding
       if (binding !== undefined && generation !== undefined) binding.serverGeneration = generation
@@ -660,7 +630,7 @@ export class CodexChatAdapter extends LlmAdapter {
       text: pending.text,
       surface,
       ...binding === undefined ? {} : { binding, bindingKey: options.sessionId },
-      frontier,
+      frontier: projected.frontier,
     })
   }
 
@@ -997,7 +967,8 @@ export class CodexChatAdapter extends LlmAdapter {
     // dirty, so the next attempt rebuilds instead of appending to an uncertain
     // thread. Display promotion/retirement is handled by the shared placement
     // manager after this binding ack; no thread is ever deleted or archived here.
-    if (terminal?.kind === 'stop' && !isAborted() && binding !== undefined && bindingKey !== undefined) {
+    if (terminal?.kind === 'stop' && !isAborted()
+      && binding !== undefined && bindingKey !== undefined && frontier !== undefined) {
       const current = binding
       const lastUsed = Date.now()
       // Build the complete immutable snapshot before touching state: a failure here
@@ -1228,10 +1199,11 @@ export class CodexChatAdapter extends LlmAdapter {
     options: GenerateOptions,
     signal: AbortSignal | undefined,
     surface: TurnSurface,
+    baseInstructions: string,
     committed?: PersistedBinding,
   ): Promise<{ threadId: string; binding?: ThreadState }> {
     const threadId = await this.startThread(
-      server, options, signal, surface, options.sessionId === undefined, foldSystem(options),
+      server, options, signal, surface, options.sessionId === undefined, baseInstructions,
     )
     const sessionId = options.sessionId
     let binding: ThreadState | undefined
@@ -1275,48 +1247,66 @@ export class CodexChatAdapter extends LlmAdapter {
     )
   }
 
-  /**
-   * What this turn should send.
-   *
-   * The persisted contract uses the fallback frontier model: the committed frontier is
-   * the pre-assistant request history, and `lastAnswerDigest` covers the exact single-text
-   * assistant message produced afterwards. A new/never-committed thread or a dirty thread
-   * gets the whole transcript. An old thread appends only when its canonical prefix,
-   * expected assistant, and following user messages match; any mismatch (edit, compaction,
-   * retry, external change, missing new user) rebuilds from the transcript.
-   */
-  private turnText(
-    options: GenerateOptions,
+  /** Match the committed v3 projected prefix and following assistant. */
+  private bindingMatch(
+    projected: ProjectedChatRequest,
     state: ThreadState | undefined,
-  ): { rebuild: boolean; text: string } {
-    const full = flatten(options)
-    if (full.length === 0) throw emptyTurn(options)
-    if (state === undefined) return { rebuild: false, text: full }
-    if (state.dirty === true) return { rebuild: true, text: full }
+    rawMessages: readonly RequestMessage[],
+  ): BindingMatch {
+    if (state === undefined || state.dirty === true) return { matched: false }
     const committed = state.committed
-    if (committed === undefined) return { rebuild: false, text: full }
-    if (committed.threadId !== state.threadId) return { rebuild: true, text: full }
+    if (committed === undefined || committed.threadId !== state.threadId) return { matched: false }
     const count = committed.frontierMessageCount
-    if (!Number.isInteger(count) || count < 0 || count > options.messages.length) {
-      return { rebuild: true, text: full }
+    if (!Number.isInteger(count) || count < 0 || count >= projected.history.messages.length) {
+      return { matched: false }
     }
-    const prefixDigest = historyDigest({
-      system: options.system,
-      messages: options.messages.slice(0, count),
-    })
-    if (prefixDigest !== committed.frontierDigest) return { rebuild: true, text: full }
-    const expectedAssistant = options.messages[count]
-    if (expectedAssistant === undefined || expectedAssistant.role !== 'assistant'
-      || messageDigest({ role: expectedAssistant.role, content: expectedAssistant.content }) !== committed.lastAnswerDigest) {
-      return { rebuild: true, text: full }
+    const expectedAssistant = projected.history.messages[count]
+    if (expectedAssistant?.role !== 'assistant') return { matched: false }
+    const rawAssistant = rawMessages[projected.history.rawOrigins[count] ?? -1]
+    if (rawAssistant?.role !== 'assistant'
+      || messageDigest({ role: rawAssistant.role, content: rawAssistant.content }) !== committed.lastAnswerDigest) {
+      return { matched: false }
     }
-    const fresh = options.messages.slice(count + 1)
-    if (fresh.length === 0 || fresh.some(message => message.role !== 'user')) {
-      return { rebuild: true, text: full }
+    const prefixDigest = projectedHistoryDigest(
+      projected.history.baseInstructions,
+      projected.history.messages.slice(0, count),
+      PROJECTION_POLICY_VERSION,
+    )
+    if (prefixDigest !== committed.frontierDigest) return { matched: false }
+    return { matched: true, messageCount: count }
+  }
+
+  /**
+   * Build this turn's text from the projected frontier: append fresh user
+   * messages on a matched thread, otherwise carry the full projected history.
+   * Dynamic runtime/time context is delivered at the turn boundary only.
+   */
+  private turnPlan(
+    projected: ProjectedChatRequest,
+    state: ThreadState | undefined,
+    surface: TurnSurface,
+    rawMessages: readonly RequestMessage[],
+  ): { rebuild: boolean; text: string } {
+    const match = this.bindingMatch(projected, state, rawMessages)
+    const disposition: InputDisposition = classifyTurnInput(projected, match)
+    if (disposition === 'reminder-only' || disposition === 'no-content') throw noTaskError(disposition)
+    if (disposition === 'actionable' && match.matched && match.messageCount !== undefined) {
+      const fresh = projected.history.messages.slice(match.messageCount + 1)
+      const body = fresh.map(message => message.text).join('\n\n')
+      const boundary = projected.history.rawOrigins[match.messageCount]
+      return {
+        rebuild: false,
+        text: composeTurnText(surface, dynamicDeliveryFor(projected, boundary), body),
+      }
     }
-    const texts = fresh.map(textOf).filter(text => text.length > 0)
-    if (texts.length === 0) return { rebuild: true, text: full }
-    return { rebuild: false, text: texts.join('\n\n') }
+    return {
+      rebuild: true,
+      text: composeTurnText(
+        surface,
+        dynamicDeliveryFor(projected),
+        flattenProjected(projected.history.messages),
+      ),
+    }
   }
 
   /**
@@ -1420,6 +1410,7 @@ export class CodexChatAdapter extends LlmAdapter {
     options: GenerateOptions,
     signal: AbortSignal | undefined,
     surface: TurnSurface,
+    baseInstructions: string,
   ): Promise<BoundThread> {
     await this.runtime.bindingsReady?.()
     const sessionId = options.sessionId
@@ -1427,7 +1418,7 @@ export class CodexChatAdapter extends LlmAdapter {
     const entry = this.stateOf(options)
     if (sessionId === undefined) return { state: undefined, opened: false }
     if (entry === undefined) {
-      const opened = await this.openThread(server, options, signal, surface)
+      const opened = await this.openThread(server, options, signal, surface, baseInstructions)
       if (opened.binding !== undefined && generation !== undefined) opened.binding.serverGeneration = generation
       return { state: opened.binding, opened: true }
     }
@@ -1476,7 +1467,7 @@ export class CodexChatAdapter extends LlmAdapter {
       this.logger?.warn(`codex-cli: could not resume thread ${entry.threadId} (${detail}); starting a fresh one`)
     }
     if (resumedId === undefined) {
-      const opened = await this.openThread(server, options, signal, surface, entry.committed)
+      const opened = await this.openThread(server, options, signal, surface, baseInstructions, entry.committed)
       if (opened.binding !== undefined && generation !== undefined) opened.binding.serverGeneration = generation
       return { state: opened.binding, opened: true }
     }
@@ -1491,7 +1482,7 @@ export class CodexChatAdapter extends LlmAdapter {
         this.logger?.warn(
           `codex-cli: thread ${resumedId} does not match its committed last completed turn; starting a fresh one`,
         )
-        const opened = await this.openThread(server, options, signal, surface, entry.committed)
+        const opened = await this.openThread(server, options, signal, surface, baseInstructions, entry.committed)
         if (opened.binding !== undefined && generation !== undefined) opened.binding.serverGeneration = generation
         return { state: opened.binding, opened: true }
       }

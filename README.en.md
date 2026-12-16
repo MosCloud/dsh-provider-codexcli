@@ -129,10 +129,21 @@ follow-ups do not query the latest CLI turn, so concurrent or prior changes by a
 Codex client may not be noticed; external-change protection applies only where a cold
 restore/resume or pre-retirement readback actually verifies and finds a mismatch.
 
+Normal chat projects DSH-injected context by structure: unavailable DSH tool, CUA, PTC and
+skill-catalog instructions are omitted, while real tasks, subagent identity/reporting duties,
+project instructions, compact checkpoints and tool results are retained. Unknown or third-party
+custom prompt sections stay intact. Current cwd, file policy, network limits and changed
+runtime/time facts travel in that turn's `turn/start.input` only, never in base instructions or
+the binding digest; a reminder with no new task is refused before any RPC. The frontier digest
+uses the projected `history:v3` format while the on-disk container remains v2; an old digest
+resumes/verifies and then safely rebuilds. Thread deletion/display lifecycle is unchanged.
+Auxiliary calls keep their producer prompt and run ephemeral, read-only, without network or
+bindings; compaction prompt trimming is not enabled in this release.
+
 ## Development
 
 ```bash
-npm run verify            # 28 steps: typecheck, build, protocol/lifecycle probes, gates, upgrade-tool self-test, package shape, fixture digests
+npm run verify            # 29 steps: typecheck, build, protocol/lifecycle probes, context projection, gates, upgrade-tool self-test, package shape, fixture digests
 npm run smoke             # starts a real codex child and reads its model catalogue (no model inference)
 npm run upgrade:audit     # static candidate protocol audit (no repo writes, no model calls)
 npm run upgrade:check     # static audit + real handshake; add -- --live for one isolated model turn (uses quota)
