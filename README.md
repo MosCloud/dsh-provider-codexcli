@@ -115,6 +115,8 @@ DSH 版本、本地声明和已审核的发行 tarball 是硬门禁；安装运�
 作为信息性诊断列出，因为本地修补宿主是正常用法。需要确认纳入审核基线的运行时文件字节与上游一致时，再运行
 `node scripts/check-versions.mjs --strict-runtime`。
 
+公开路线图见 [`docs/ROADMAP.md`](https://github.com/MosCloud/dsh-provider-codexcli/blob/main/docs/ROADMAP.md)。
+
 仓库坚持两条规则：
 
 - **`lib/` 被跟踪，且必须与源码一致**——原因见安装章节，检查方式见门禁。

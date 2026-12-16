@@ -135,6 +135,8 @@ is reported as an informational diagnostic, because locally patching the host is
 Run `node scripts/check-versions.mjs --strict-runtime` when you specifically need to confirm
 that the audited runtime baseline files are byte-for-byte identical to upstream.
 
+The public roadmap is in [`docs/ROADMAP.md`](https://github.com/MosCloud/dsh-provider-codexcli/blob/main/docs/ROADMAP.md).
+
 Two rules this repository keeps:
 
 - **`lib/` is tracked and must match the sources** — see Install for why, and the gate for

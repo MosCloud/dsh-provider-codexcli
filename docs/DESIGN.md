@@ -4,6 +4,8 @@
 > **⚠️ 本文件已被 `REVIEW-FINAL.md` 部分推翻。三方评审（GLM-5.4 / Kimi-K3.1-Pro / MiniMax-M4）
 > 两轮交叉后确认：§0.6、§3.2、§5.2、§6、§9、§12.1、§14.3、§15 均有实质错误。
 > 阅读顺序：先读 `REVIEW-FINAL.md`，再读本文件作为细节参考。**
+> **本文件为历史设计文稿，不代表现行路线。** 现行公开计划见
+> [`ROADMAP.md`](ROADMAP.md)；文中基于 `dynamicTools` 的 DSH 工具路由已不再规划。
 > 工作目录：`/Users/zbw/Developer/dsh-provider-codexcli`
 > 证据来源：`probe/REPORT-dsh-llm.md`、`probe/REPORT-codex-protocol.md`、`probe/REPORT-auth.md`，以及本轮 3 个自建探针脚本。
 
