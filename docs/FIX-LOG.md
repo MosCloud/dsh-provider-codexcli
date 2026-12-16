@@ -1645,3 +1645,17 @@ Step 2A 还更新了 `README.md` 的 `verify` 步数（17→21）、`probe/READM
     - 验收前已存在的 10 个 `DSH` 组旧线程及全部旧行未改（旧 10 行 `updated_at`/section/archived 与基线一致；验收窗口内非本次 5 个新线程的旧行变更数 0）；`thread/delete`/`thread/archive` 未调用。
     - 子进程代际：监控到本次 headless DSH node PID `87884` 自行启动 `codex app-server` 子进程 PID `87907`，与 GUI 现有 Codex PID `54692` 独立；profile 内插件版本确认为 `0.1.1`。
   - 完整 27/28 的失败仅为未提交构建产物门禁；用户随后授权本地 commit。按用户后续要求，真实探针 `9a-thread-filing-check.mjs` 与 `i6-apply-persistence-check.mjs` 改为 **GPT-6.1-Terra Low**（`gpt-6.1-terra` + `reasoningEffort:'low'`）；`i6` Terra Low 真实 **7/7 PASS**。本地提交后重跑完整 `npm run verify -- --quiet`：**28/28 ALL PASS**（含真实 `9a` Terra Low、`built output is current`、version guard、package shape 等）。真实验收细节与临时绑定文件保存在本地工作区证据（不随发布包）。
+
+## DSH 0.3.0-rc.3 兼容基线与冷启动能力解析（2026-12-17）
+
+- **触发**：桌面 DSH 升级到 `0.3.0-rc.3` 后，版本守卫按预期报旧基线（`0.3.0-rc.2`）不一致，涉及 DSH 运行包及 `cordis` 4.2.1、`cordis-plugin-loader` 1.2.1、`cosmokit` 1.10.1、`schemastery` 3.20.1。
+- **兼容基线更新**：
+  - `package.json` / `package-lock.json` 直接开发依赖更新到 rc3 对应版本，`engines.dsh` 下界改为 `^0.3.0-rc.3`；干净 `npm ci --include=peer` 通过。
+  - `verified-compat.json` 更新 `installedDshVersion: 0.3.0-rc.3`、verifiedAt `2026-12-17`；12 个包记录 local/installed 版本、本地声明、vendored tarball SHA-512、tarball 内声明与安装运行时文件 SHA-256。
+  - `compat/tarballs/` 全部替换为 rc3 对应 reviewed npm tarballs（`cordis 4.2.1`、`loader 1.2.1`、`cosmokit 1.10.1`、`schemastery 3.20.1`、9 个 DSH 包 `0.3.0-rc.3`）；未修改 Codex 协议 anchor（仍 0.178.0）。
+- **冷启动能力解析修复**：
+  - 实测全新隔离 headless DSH（先配置 `codex-cli-chat / gpt-6.1-terra / reasoningEffort: low`、首次直接用回合）报 `UNSUPPORTED_REASONING_EFFORT`：DSH 在回合前调用 `resolveModel()` 校验同级能力，而插件此时目录尚未预热，返回仅含 id/name 的 fallback，被 DSH rc3 判定不支持 low。
+  - 对比确认 `dsh-llm/lib/index.js` 在 rc.1/rc.2/rc.3 逐字节相同，此问题是插件已有冷启动竞态被无 UI 的 headless + 显式 Low 暴露，不是 rc3 回归。
+  - `src/adapter.ts` 的 `resolveModel()` 在目录为空时先 `await ensureServer()` 并 `await catalog.ensureFilled()`；启动失败仍保留未知模型 fallback，不把能力查询变成重复启动失败。成功预热后重复 `resolveModel()` 不再调用 `ensureServer()`。
+  - `probe/scripts/e0-model-policy-check.mjs` 新增 `cold exact metadata`：模拟启动完成前先查询 `gpt-6.1-terra`，断言 `ensureServer` 恰调用 1 次、返回 `defaultEffort: low` 且包含 `low` effort，第二次查询复用目录；无模型推理。
+- **验证**：`npm run typecheck`、`npm run build`、`e0-model-policy-check`（ALL PASS）、`node scripts/check-versions.mjs`（`type-surface verified: DSH 0.3.0-rc.3 with 12 packages at 2026-12-17`，`version guard ok`）通过；隔离 `DSH_HOME` + 隔离 `CODEX_HOME` 的真实 headless Terra Low 返回 `RC3_TERRA_LOW_OK`，binding/placement gen1 rev2 active、thread 进入 DSH 且未归档。

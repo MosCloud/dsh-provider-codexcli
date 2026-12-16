@@ -494,7 +494,22 @@ export class CodexChatAdapter extends LlmAdapter {
     return [...restricted ?? []].map(id => ({ provider, id, name: id }))
   }
 
-  override resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
+  override async resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
+    // Exact-model metadata is consulted before a turn starts (DSH validates an
+    // explicit reasoning effort against it). On a cold process the activation
+    // warm-up may still be starting the child and the catalogue has not been
+    // read yet; resolve against a filled snapshot instead of returning bare
+    // identity metadata that would reject a supported effort. Failure stays
+    // advisory here: the real turn will surface the child error.
+    if (this.catalog.current().length === 0) {
+      try {
+        await this.runtime.ensureServer()
+        await this.catalog.ensureFilled()
+      } catch {
+        // Keep the unknown-model fallback below; do not turn capability
+        // inspection into a duplicate startup failure path.
+      }
+    }
     const resolved = this.catalog.resolve(provider, model)
     if (resolved !== undefined) return Promise.resolve(resolved)
     // An unknown id still routes: catalog membership is advisory, not
