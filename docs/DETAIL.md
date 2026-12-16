@@ -46,9 +46,8 @@ no OAuth window, no second credential store, no separate refresh cycle.
 - **A call with no session works read-only in the deployment directory**, because there is
   no session directory or policy to read. A configured `cwd` for those calls must be a
   valid absolute directory.
-- **No tools in this version.** The tool-bearing route is not included; it needs
-  the codex code-mode sandbox and the dynamic-tool callback loop, and whether those
-  are worth shipping is still open.
+- **No DSH tools on this route.** The model is not given the harness's tools.
+  Codex's own tools still run as described above.
 - **Images and files do not reach the model as such.** This route declares text
   only, so an attachment arrives as the placeholder text the harness assembles for
   it (a name and a read-only path), not as image bytes. A message that carries
@@ -251,6 +250,5 @@ Configuration lives in its own Settings → Codex CLI section instead.
     maxThreads: 32
 ```
 
-Only `codex-cli-chat` is registered by default. `codex-cli` (tool-bearing) and
-`codex-cli-fast` (priority service tier) are reserved names for a possible later
-version; nothing in this package activates them.
+Only `codex-cli-chat` is registered by default; no other route is active in this
+package.

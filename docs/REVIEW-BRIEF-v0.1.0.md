@@ -90,21 +90,6 @@ client.js                                            设置面板（手写，非
 - `models: []` 的语义是"全部可用"而非"一个都不启用"；用户想"暂时全关"时会塌回全开，且没有提示。
 - `maxThreads` 是软上限：回收发生在 `openThread` 之前，所以瞬时可能多一条。
 
----
-
-## 5. Roadmap
-
-**v0.1.x（收尾）**：只修缺陷，不加功能。已知候选：`models: []` 的语义、跨实例绑定合并。
-
-**v1.1（工具桥，未承诺）**：把 DSH 的工具通过 `dynamicTools` 声明给 codex，让模型在 code-mode 沙箱里 `await tools.xxx()`，回调 DSH 执行。前置条件有三条，缺一不可：
-1. 先验证 `thread/resume` 之后工具声明是否还在（协议里 `ThreadResumeParams` **没有** `dynamicTools`，这条决定架构能不能复用线程）；
-2. 长任务要能外包——code-mode 有 30 秒 yield 与 isolate 生命周期，DSH 有些工具会跑很久，形态必须改成 `startJob / poll / cancel`；
-3. 评估 `baseInstructions` 是否要改回追加模式：目前 DSH 的 system 替换了 CLI 的 agent 人设（省 token，但模型不在训练分布里），这在纯对话下成立，带工具时未必。
-
-**待评估**：图片输入、reasoning 透传、配额显示。
-
----
-
 ## 6. git 仓库现状
 
 ```
@@ -132,8 +117,7 @@ HEAD = f42684d
 3. **会静默失败的地方**：按你的经验，这类"包一层 CLI"的插件最容易在哪几处出问题（子进程死了、协议版本变了、字段缺失、并发请求、超时）？这个实现里哪一处的防护最薄弱？`src/adapter.ts` 的 `bindThread` / `resumeThread` / `countUserMessages` / `runTurn` 是重点。
 4. **`lib/` 与生成 schema 进 git** 这两个决定，在 DSH 的插件分发模型下是否站得住？有没有更好的做法？
 5. **测试策略**：11 个门禁探针里，`9c/9d/9e` 用假 server 断言"发到线上的参数"，`d0` 用最小 React 替身渲染面板。这种"只断言我们自己产生的那一半"的策略，有没有系统性盲区？
-6. **v1.1 工具桥的前置条件**（Roadmap 里那三条）是否找对了？如果你认为还有更硬的前置条件，请指出。
-7. 如果只能改三处，你改哪三处？
+6. 如果只能改三处，你改哪三处？
 
 ---
 

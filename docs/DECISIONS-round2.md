@@ -227,8 +227,9 @@ plan rather than silently deferred:
   history slicing: it occupies a canonical slot or is rejected.
 - **Documented limits / later work:** DSH additional-root passthrough,
   full CLI-side transcript verification if item text proves stable,
-  `thread/settings/update` readback, unified display prefixes, and the
-  future tool-bearing route. Catalog cache read/parse failures currently
+  `thread/settings/update` readback, and unified display prefixes.
+  The future tool-bearing route considered at the time is no longer in the
+  roadmap. Catalog cache read/parse failures currently
   have no diagnostic; add a low-priority log so missing context capacity
   is observable. These do not expand v0.1.0.
 
