@@ -116,6 +116,8 @@ DSH 版本、本地声明和已审核的发行 tarball 是硬门禁；安装运�
 `node scripts/check-versions.mjs --strict-runtime`。
 
 公开路线图见 [`docs/ROADMAP.md`](https://github.com/MosCloud/dsh-provider-codexcli/blob/main/docs/ROADMAP.md)。
+当前代码架构见 [`docs/ARCHITECTURE.md`](https://github.com/MosCloud/dsh-provider-codexcli/blob/main/docs/ARCHITECTURE.md)，
+文档索引见 [`docs/README.md`](https://github.com/MosCloud/dsh-provider-codexcli/blob/main/docs/README.md)。
 
 仓库坚持两条规则：
 

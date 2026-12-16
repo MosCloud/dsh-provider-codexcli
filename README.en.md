@@ -136,6 +136,8 @@ Run `node scripts/check-versions.mjs --strict-runtime` when you specifically nee
 that the audited runtime baseline files are byte-for-byte identical to upstream.
 
 The public roadmap is in [`docs/ROADMAP.md`](https://github.com/MosCloud/dsh-provider-codexcli/blob/main/docs/ROADMAP.md).
+The current architecture is described in [`docs/ARCHITECTURE.md`](https://github.com/MosCloud/dsh-provider-codexcli/blob/main/docs/ARCHITECTURE.md),
+and the document map is in [`docs/README.md`](https://github.com/MosCloud/dsh-provider-codexcli/blob/main/docs/README.md).
 
 Two rules this repository keeps:
 
