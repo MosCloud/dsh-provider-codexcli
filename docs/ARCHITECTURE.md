@@ -65,7 +65,7 @@ DSH Agent loop
   否则保留为读者自己的 CLI 会话。
 - **并发**：当前主线仅按 `sessionId` 决定是否使用持久 thread；同一 session 同时只允许一个 turn，
   其他带同 `sessionId` 的请求（包括 `purpose` 辅助调用）会共用线程/绑定并受 `running` 锁约束。
-  无 `sessionId` 的调用才各自 ephemeral。独立的 `purpose` 辅助路径是 v0.1.1 的计划，尚未实现
+  无 `sessionId` 的调用才各自 ephemeral。独立的 `purpose` 辅助路径是 v0.1.2 的计划，尚未实现
   （见 [ROADMAP.md](ROADMAP.md)）。
 - **协议升级**：Codex app-server 的协议 schema 由生成的证据锚定；更新 CLI 不靠猜字段。
   流程见 [`CODEX-UPGRADE.md`](CODEX-UPGRADE.md)。
@@ -116,7 +116,7 @@ DSH Agent loop
 
 ## 7. 后续演进的稳定边界
 
-- `v0.1.1` 计划在不改变外部路由名称的前提下，把请求上下文投影与辅助请求隔离做成独立基础；
+- `v0.1.2` 计划在不改变外部路由名称的前提下，把请求上下文投影与辅助请求隔离做成独立基础；
   当前仍是待实施计划，公开高层范围见 [ROADMAP.md](ROADMAP.md)。
 - `v0.2.0` 计划新增本地可点击的 Codex 子智能体路由；本仓库当前**不包含**该实现。
 - 后续拆分适配器、整理文档/测试目录的候选项记录在本地开发清单，不构成本文承诺的接口。
