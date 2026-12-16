@@ -61,8 +61,11 @@ no OAuth window, no second credential store, no separate refresh cycle.
 - **Each new conversation pays a fixed prompt cost** for the CLI's own
   instruction block, so reusing one conversation amortises it — but only while the
   thread survives. Idle time does not drop it — a thread is only forgotten when more
-  than `maxThreads` sessions (32 by default) have been bound, least recently used first;
-  the next message then starts a fresh thread and sends the history again.
+  than `maxThreads` sessions (32 by default) have been bound, least recently used first.
+  That cap only evicts the local cache entry; the stored binding remains, and the next
+  message cold-restores and verifies it against the CLI's latest turn, reusing the same
+  thread when it still matches. A fresh thread is started only when the thread is gone,
+  externally advanced or unverifiable.
 - **A rebuilt thread pays that cost again.** When the conversation no longer matches
   the CLI thread — a retry, a regenerate, an edited message, or a compaction — the
   route starts a fresh CLI thread and sends the whole conversation into it, because
@@ -96,24 +99,27 @@ no OAuth window, no second credential store, no separate refresh cycle.
 Two consequences of running through `codex` are worth knowing before you use the
 route:
 
-- **The CLI persists the thread.** A request that carries a session id opens a
-  non-ephemeral CLI thread, so the conversation is stored under `~/.codex/sessions`
-  and shows up in `codex resume` alongside the reader's own CLI sessions. Those
+- **The CLI persists the thread.** An ordinary chat request that carries a session id
+  opens a non-ephemeral CLI thread; auxiliary-purpose calls are ephemeral
+  even when they carry the same session id and do not touch that chat thread or its
+  binding. For ordinary chat the conversation is stored under `~/.codex/sessions` and
+  shows up in `codex resume` alongside the reader's own CLI sessions. Those
   records stay until the reader explicitly deletes them: this route never deletes
   or archives them automatically, and they are not pruned with the DSH session.
   Failed candidates and historical groups may therefore remain visible in the
   Codex app; where a managed placement record exists the plugin reports them as
   unresolved rather than hiding them, while first-turn failures/cancellation
   without such a record and legacy bindings carry no unresolved report.
-- **One turn per session at a time.** A second request for a session that already has a
-  turn running is refused rather than queued, so the answer is never split across two
-  threads. Parallel work needs distinct session ids.
-- **A request without a session id starts a fresh ephemeral thread every time.**
-  Auxiliary calls (a generated session title, for instance) and ordinary sessionless
-  requests carry no id, so each pays the cold prompt cost. Auxiliary purposes also
-  never take a binding, session gate, pool slot or display placement and are not
-  grouped; sessionless ordinary chat still follows the chat path and its cancellation
-  semantics, but does not persist a resumable binding.
+- **One ordinary chat turn per session id at a time.** A second ordinary chat request
+  for a session that already has a turn running is refused rather than queued, so the
+  answer is never split across two threads. Auxiliary-purpose calls branch before this
+  gate and never share it. Parallel work needs distinct session ids or auxiliary calls.
+- **Auxiliary and sessionless requests always use fresh ephemeral threads.** Auxiliary
+  calls (a generated session title or compaction, for instance) are ephemeral whether
+  or not they carry a session id, and never take a chat binding, session gate, pool slot
+  or display placement and are not grouped. Ordinary chat without a session id also
+  starts a fresh ephemeral thread and pays the cold prompt cost; it follows the chat
+  path and its cancellation semantics, but does not persist a resumable binding.
 - **The reader's own instructions are injected.** When `$CODEX_HOME/AGENTS.md`
   exists, the CLI adds it to every request as user-role instructions — not at the
   very front of the prompt, but after its own developer instructions and before the
@@ -182,8 +188,13 @@ The Models block of the settings section mirrors the system provider editor:
   fresh thread if the old one is gone, was advanced externally, or the latest turn is
   unverifiable; the old thread is left alone. Idle time alone never discards the
   committed binding. `maxThreads`
-  (default 32) bounds how many bindings are remembered at all; the least recently used
-  goes first, and a session whose turn is still running is never dropped.
+  (default 32) bounds only the local in-memory cache; the least recently used local
+  entry goes first, a session whose turn is still running is never dropped, and the
+  durable binding remains for cold restore. Only a cold-restored/resumed binding runs
+  the latest-turn check: a hot in-memory binding appends directly without polling the
+  CLI's latest turn. This release assumes a single plugin instance and single writer,
+  so a turn another Codex client appends to a hot thread may not be noticed; once this
+  route appends, its own turn becomes the latest record.
 - **The bindings outlive the process.** They are kept atomically in
   `~/.dsh/codex-cli-bindings.json` — the thread id, pre-assistant frontier count,
   SHA-256-derived history/answer fingerprints, last completed turn id and last-used
@@ -241,10 +252,14 @@ a thread.
   manual drag in the app.
 - Failed, cancelled or unverifiable candidates remain conservatively in the history
   group or unfiled; when a managed placement record exists they are reported as
-  unresolved. Scope ambiguity, a renamed/moved group or an external turn advancement
-  pauses actions instead of guessing. A first-turn failure/cancellation before a
-  managed placement exists and legacy bindings are simply left untouched with no
-  placement or unresolved record. Auxiliary and sessionless ephemeral calls are not
+  unresolved. Scope ambiguity or a renamed/moved group pauses actions instead of
+  guessing. External-turn protection applies only where this process actually verifies
+  the latest turn — cold restore/resume or a retirement readback — and finds a
+  mismatch; it is not a cross-client lock. A hot-bound append does not check latest
+  first, so another Codex client's advancement may go undetected and this route's next
+  successful append can become the new latest record. A first-turn failure/cancellation
+  before a managed placement exists and legacy bindings are simply left untouched with
+  no placement or unresolved record. Auxiliary and sessionless ephemeral calls are not
   filed.
 - Archiving instead of grouping is not offered: the CLI's `thread/archive` does mark the
   thread archived, but it unloads the thread first and then answers "thread not found",

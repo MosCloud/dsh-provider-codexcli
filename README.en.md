@@ -124,6 +124,10 @@ remain untouched with no placement record created. Auxiliary and sessionless req
 not take bindings or participate in grouping; setting
 `threadSection` to an empty string disables presentation management while ordinary
 conversation reuse still works.
+This release assumes a **single plugin instance and single writer**: hot-thread
+follow-ups do not query the latest CLI turn, so concurrent or prior changes by another
+Codex client may not be noticed; external-change protection applies only where a cold
+restore/resume or pre-retirement readback actually verifies and finds a mismatch.
 
 ## Development
 

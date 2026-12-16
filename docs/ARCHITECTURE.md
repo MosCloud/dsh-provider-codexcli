@@ -66,16 +66,21 @@ DSH Agent loop
   Codex `sandboxPolicy`；每轮携带 `cwd` 与 `runtimeWorkspaceRoots:[cwd]`，让目录/权限变化在下一轮
   生效。`approvalPolicy` 固定 `never`，DSH 不参与 Codex 原生工具审批。
 - **线程复用与展示**：同一 DSH session 对应一个持久 Codex thread；`maxThreads` 只移出本进程缓存，
-  持久 store 记录不丢。绑定缺失/不匹配时新建 thread 并重发历史；v0.1.1 不再自动 `thread/delete`
-  或 archive。普通受管候选先在 `<threadSection> · 历史` staging，完整回答交付且 binding+placement
-  durable ack、回读确认后才 promote 到配置的 S；换代时仅 clean、completed、精确 turnId 且无用户
-  接管/scope 变化的旧受管线程才 retire 到 H。已有受管记录时的失败/取消/未知保留并记未决；
-  首次失败/取消及 legacy 绑定原样保留，不创建管理记录。
-- **并发与辅助隔离**：同一 session 的普通带 `sessionId` turn 由共享 gate 串行；辅助 purpose 与
-  sessionless 调用使用独立 ephemeral thread，不占 binding、pool、session gate 或 placement，也不
-  参与分组；辅助 purpose 取消/超时按所有权 interrupt 而不停止共享 child。sessionless 普通聊天
-  仍走 chat 路径（包括其取消/超时行为），不因无 `sessionId` 就当作辅助 purpose。只读、环境事实
-  与上下文投影增量仍属 v0.1.2 后续范围（见 [ROADMAP.md](ROADMAP.md)）。
+  持久 store 记录不丢；冷恢复会核对 latest turn，匹配则复用同 thread，仅缺失/不匹配/不可验证时
+  新建并重发历史。v0.1.1 不再自动 `thread/delete` 或 archive。普通受管候选先在
+  `<threadSection> · 历史` staging，完整回答交付且 binding+placement durable ack、回读确认后才
+  promote 到配置的 S；换代时仅 clean、completed、精确 turnId 且无用户接管/scope 变化的旧受管线程
+  才 retire 到 H。已有受管记录时的失败/取消/未知保留并记未决；首次失败/取消及 legacy 绑定原样
+  保留，不创建管理记录。**单写者假设**：本版只支持单插件实例；热绑定续聊直接 append，不查询
+  latest-turn，不能保证发现其他 Codex 客户端的并发/先行推进，随后本路由成功 append 会成为最新
+  记录；外部变化保护仅适用于冷恢复/resume、重载以及 retire 实际校验 latest 且发现异常的场景，
+  不是跨客户端锁。
+- **并发与辅助隔离**：同一 session 的普通带 `sessionId` turn 由共享 gate 串行；辅助 purpose
+  （无论是否携带 `sessionId`）与 sessionless 调用始终使用独立 ephemeral thread，不占 binding、
+  pool、session gate 或 placement，也不参与分组；辅助 purpose 取消/超时按所有权 interrupt 而不
+  停止共享 child。sessionless 普通聊天也 ephemeral 且仍走 chat 路径（包括其取消/超时行为），
+  不因无 `sessionId` 就当作辅助 purpose，但不持久绑定。只读、环境事实与上下文投影增量仍属
+  v0.1.2 后续范围（见 [ROADMAP.md](ROADMAP.md)）。
 - **协议升级**：Codex app-server 的协议 schema 由生成的证据锚定；更新 CLI 不靠猜字段。
   流程见 [`CODEX-UPGRADE.md`](CODEX-UPGRADE.md)。
 
