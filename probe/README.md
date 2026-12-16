@@ -21,12 +21,17 @@ d0-client-render-smoke.mjs  the settings panel renders, and its states are hones
 d0-inject-check.mjs         the client bundle injects without leaking state
 e0-model-policy-check.mjs   which models are served, refused, and how a dead child reads
 f0-turn-input-check.mjs     which text a thread receives on every path
-g0-settings-live-check.mjs  saved settings reach a running route without a restart
+g0-settings-live-check.mjs  [real CLI child] saved settings reach a running route without a restart
 h0-rpc-deadline-check.mjs   a hung child fails the turn instead of hanging it
-9a-thread-filing-check.mjs  threads land in their group, in the CLI's own store
+9a-thread-filing-check.mjs  [real CLI/model] completed managed threads land in their S group (DB readback)
 9c-resume-binding-check.mjs one session stays one thread, including after an idle window
-9d-binding-persistence-check.mjs  v2 frontier/binding persistence, restore and rebuild rules
+9d-binding-persistence-check.mjs  v2 binding persistence/restore plus managed staging, ack/ledger failures
 9e-session-surface-check.mjs  every-turn policy/roots and unresolved-surface failures reach the wire
+v011-protocol-contract-check.mjs   offline protocol observations and fixture schema contract
+v011-aux-ownership-check.mjs       helpers stay outside bindings/pool/gates/S
+v011-store-contract-check.mjs      atomic binding+placement CAS, journal and durable ack contract
+v011-execution-coordinator-check.mjs  shared gate, generations, recovery protections
+v011-display-lifecycle-check.mjs   H staging, committed-only promote/retire, barriers, no delete
 ```
 
 **Maintained upgrade probes** are not default gates and only spend model quota with an explicit
@@ -48,6 +53,9 @@ Round-2 snapshots include `i1-abort-cleanup-check.mjs`, `i2-policy-matrix-check.
 `i3-resume-settings-check.mjs`, `i4-turn-policy-check.mjs`, `i5-adapter-switch-check.mjs`,
 and `i6-apply-persistence-check.mjs`; i1's evidence is recorded in FIX-LOG, and i2–i6's
 redacted JSON evidence lives in `evidence/`.
+
+`i6-apply-persistence-check.mjs` is a real apply/CLI/model lifecycle snapshot and requires
+explicit live authorization; it is not part of the default gate.
 
 **Evidence** lives one level up: `REPORT-*.md` records what the CLI does, `codex-schema/`
 and `app-server-ts/` are the generated schema those reports cite by line, and

@@ -16,8 +16,10 @@ import z from '@deepseek-ai/schemastery'
 import { CodexAppServer } from './appserver.ts'
 import { CodexChatAdapter } from './adapter.ts'
 import type { RouteProfile } from './adapter.ts'
+import { BindingStore } from './binding-store.ts'
 import { ModelCatalog } from './catalog.ts'
-import { loadBindings, mergeBindings, saveBindings, type PersistedBinding, type PersistedBindings } from './bindings.ts'
+import { PlacementManager } from './placement-manager.ts'
+import { SessionCoordinator } from './session-coordinator.ts'
 
 /** The file policy the harness keeps per session, as far as this route needs it. */
 interface SandboxPolicyService {
@@ -294,45 +296,18 @@ export function apply(ctx: Context, config: Config): void {
       return { mode, cwd }
     }
   })
-  // Commit callbacks update this cumulative in-memory record synchronously; only the
-  // disk write is debounced and serialized. Records for recycled/dormant sessions stay
-  // until replaced by a newer commit for the same session id.
-  const stored: PersistedBindings = {}
-  let bindingsLoaded = false
-  let writeChain: Promise<void> = Promise.resolve()
-  const saveState = { timer: undefined as ReturnType<typeof setTimeout> | undefined, pending: false }
-  const snapshotStored = (): PersistedBindings => {
-    const copy: PersistedBindings = {}
-    for (const [sessionId, binding] of Object.entries(stored)) copy[sessionId] = { ...binding }
-    return copy
-  }
-  const flush = (): void => {
-    // Never let a dispose/commit before the async load finish replace the file with {}.
-    if (!bindingsLoaded) return
-    const snapshot = snapshotStored()
-    // Serialize writes; an older snapshot may finish first but can never land after a
-    // newer one, and a failed write does not block later commits from being saved.
-    writeChain = writeChain.then(
-      () => saveBindings(snapshot),
-      () => saveBindings(snapshot),
-    )
-  }
-  const schedulePersist = (): void => {
-    if (saveState.pending) return
-    saveState.pending = true
-    saveState.timer = setTimeout(() => {
-      saveState.pending = false
-      saveState.timer = undefined
-      flush()
-    }, 1_000)
-    saveState.timer.unref?.()
-  }
-  const recordCommit = (sessionId: string, binding: PersistedBinding): void => {
-    mergeBindings(stored, { [sessionId]: binding })
-    schedulePersist()
-  }
-
+  // One plugin-wide store and coordinator own every durable commit, the shared
+  // session gate and cross-adapter attempted-dirty state.
+  const bindingStore = new BindingStore()
+  const sessionCoordinator = new SessionCoordinator(bindingStore)
+  const placementManager = new PlacementManager({
+    store: bindingStore,
+    coordinator: sessionCoordinator,
+    logger: ctx.logger,
+    scopeName: () => config.threadSection.get(),
+  })
   const adapters: CodexChatAdapter[] = []
+  let ready: Promise<void> = Promise.resolve()
   for (const profile of profiles) {
     if (routeConfig[profile.provider]?.tools === true) {
       // The tool route is not in this release; refuse loudly rather than silently
@@ -351,7 +326,8 @@ export function apply(ctx: Context, config: Config): void {
         maxThreads: () => config.maxThreads.get(),
         enabledModels: () => config.models.get(),
         threadSection: () => config.threadSection.get(),
-        onBindingChanged: recordCommit,
+        sessionCoordinator,
+        placementManager,
         bindingsReady: () => ready,
         sessionSurface: (sessionId) => sessionSurface?.(sessionId),
         ensureServer,
@@ -377,22 +353,33 @@ export function apply(ctx: Context, config: Config): void {
     nativeAuth: { env: [], oauth: false },
   }))), 'codex-cli: provider directory')
 
-  // Bindings outlive this process: without them a restart starts a second conversation
-  // in the Codex app for every session that was mid-flight.
-  const ready = loadBindings().then(record => {
-    mergeBindings(stored, record)
-    bindingsLoaded = true
-    for (const adapter of adapters) adapter.importBindings(record)
-    if (Object.keys(record).length > 0) ctx.logger.debug(`codex-cli: restored ${Object.keys(record).length} thread binding(s)`)
-  }).catch(() => { bindingsLoaded = true /* no record is the same as an empty one */ })
+  // Bindings outlive this process. The store normalizes expired/invalid
+  // placement state without overwriting a file it could not read.
+  ready = bindingStore.load().then(loaded => {
+    for (const adapter of adapters) adapter.importBindings(loaded.bindings)
+    if (Object.keys(loaded.bindings).length > 0) {
+      ctx.logger.debug(`codex-cli: restored ${Object.keys(loaded.bindings).length} thread binding(s)`)
+    }
+    if (!loaded.storeReadable) {
+      ctx.logger.warn('codex-cli: binding store is unreadable; session turns are blocked until the file is repaired')
+    } else if (loaded.placementStatus === 'invalid' || loaded.placementStatus === 'unknown_version'
+      || loaded.placementStatus === 'read_failed') {
+      ctx.logger.warn(`codex-cli: placement state is ${loaded.placementStatus}; management is disabled and its raw value is preserved`)
+    }
+  }).catch((error: unknown) => {
+    ctx.logger.warn('codex-cli: could not load binding store')
+    ctx.logger.warn(error)
+  })
   ctx.effect(() => () => {
-    if (saveState.timer !== undefined) clearTimeout(saveState.timer)
-    // Best effort, not a guarantee: `saveBindings` is asynchronous, so a process that
-    // exits immediately after unload may not finish the rename. The cost of losing it is
-    // one extra conversation in the Codex app, never a lost conversation.
-    saveState.timer = undefined
-    saveState.pending = false
-    flush()
+    bindingStore.close()
+    void bindingStore.flush().then((ack) => {
+      if (!ack.ok && ack.code !== 'not_loaded' && ack.code !== 'closed' && ack.code !== 'unavailable') {
+        ctx.logger.warn(`codex-cli: final binding flush failed (${ack.code})`)
+      }
+    }).catch((error: unknown) => {
+      ctx.logger.warn('codex-cli: final binding flush failed')
+      ctx.logger.warn(error)
+    })
   }, 'codex-cli: persist thread bindings')
 
   // Warm the child and the catalog once, so the first user turn does not pay

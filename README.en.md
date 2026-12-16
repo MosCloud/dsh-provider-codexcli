@@ -112,10 +112,27 @@ The full account — prompt cost, thread reuse across restarts, how a policy cha
 existing thread, what happens when the CLI dies — is in [`docs/DETAIL.md`](docs/DETAIL.md),
 which is also the page DSH shows in the plugin details.
 
+A normal chat session binds one Codex thread, whose binding and presentation state are
+persisted atomically and restored across restarts. Completed managed conversations are
+promoted into the configured `threadSection` (`DSH` by default); on a verified replacement
+only an eligible old managed thread is moved to `<section> · 历史`, and **no thread is ever
+deleted or archived automatically**. Failures, cancellation, external changes, unknown
+states and legacy bindings are kept conservatively; when a managed placement record already
+exists, failures/cancellation/external changes/unknown states are reported as unresolved,
+while first-attempt failures, cancellation before a managed record, and legacy bindings
+remain untouched with no placement record created. Auxiliary and sessionless requests do
+not take bindings or participate in grouping; setting
+`threadSection` to an empty string disables presentation management while ordinary
+conversation reuse still works.
+This release assumes a **single plugin instance and single writer**: hot-thread
+follow-ups do not query the latest CLI turn, so concurrent or prior changes by another
+Codex client may not be noticed; external-change protection applies only where a cold
+restore/resume or pre-retirement readback actually verifies and finds a mismatch.
+
 ## Development
 
 ```bash
-npm run verify            # 23 steps: typecheck, build, gates, upgrade-tool self-test, package shape, fixture digests
+npm run verify            # 28 steps: typecheck, build, protocol/lifecycle probes, gates, upgrade-tool self-test, package shape, fixture digests
 npm run smoke             # starts a real codex child and reads its model catalogue (no model inference)
 npm run upgrade:audit     # static candidate protocol audit (no repo writes, no model calls)
 npm run upgrade:check     # static audit + real handshake; add -- --live for one isolated model turn (uses quota)

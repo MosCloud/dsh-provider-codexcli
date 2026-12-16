@@ -25,6 +25,8 @@ import {
   assistantDigest, historyDigest, isPersistedBinding, messageDigest,
   type PersistedBinding, type PersistedBindings,
 } from './bindings.ts'
+import type { SessionCoordinator, SessionLease } from './session-coordinator.ts'
+import type { PlacementManager } from './placement-manager.ts'
 
 /** Render a codex error payload as one line. */
 function describe(payload: unknown): string {
@@ -86,6 +88,14 @@ export interface RouteRuntime {
    */
   readonly onBindingChanged?: (sessionId: string, binding: PersistedBinding) => void
   /**
+   * Plugin-wide durable store, session gate and attempted-dirty coordinator.
+   * Production always supplies it; isolated deterministic probes may omit it
+   * to exercise the adapter's in-memory compatibility path.
+   */
+  readonly sessionCoordinator?: SessionCoordinator
+  /** Presentation lifecycle coordinator; production supplies one shared instance. */
+  readonly placementManager?: PlacementManager
+  /**
    * Resolves once restored bindings have been adopted.
    *
    * Loading is asynchronous, and a turn that arrives first would otherwise start a new
@@ -131,31 +141,17 @@ export interface RouteRuntime {
   readonly serverStopNotice?: () => string | undefined
 }
 
-/** Per-session thread binding. */
-interface SupersededThread {
-  threadId: string
-  lastTurnId: string
-}
-
 interface ThreadState {
   threadId: string
   lastUsed: number
+  /** Server identity under which this state was last validated or opened. */
+  serverGeneration?: number
   /**
    * True after a turn was accepted on this thread but has not yet committed a
    * successful completion. A dirty binding may not be appended to: its history
    * and the session's history are no longer known to agree.
    */
   dirty?: boolean
-  /**
-   * Threads superseded while rebuilding this binding. They are deleted only
-   * after the replacement turn succeeds; a failed replacement keeps them.
-   */
-  supersededThreadIds?: SupersededThread[]
-  /**
-   * True only after a turn on this thread committed. A dirty, restored, or
-   * otherwise unverifiable thread must never enter the automatic-delete list.
-   */
-  eligibleForDeletion?: boolean
   /**
    * The last successfully committed binding. While a candidate thread is dirty,
    * exports must still describe this snapshot rather than the uncommitted one.
@@ -178,6 +174,26 @@ type FileMode = 'read-only' | 'workspace-write' | 'danger-full-access'
 interface TurnSurface {
   readonly mode: FileMode
   readonly cwd: string
+}
+
+/**
+ * What the shared turn runner needs to know. Ordinary chat supplies its
+ * per-session binding; auxiliary calls never do, and the runner never looks a
+ * binding up from `options.sessionId` on its own.
+ */
+interface TurnExecution {
+  readonly mode: 'chat' | 'auxiliary'
+  readonly threadId: string
+  readonly text: string
+  readonly surface: TurnSurface
+  readonly binding?: ThreadState
+  readonly bindingKey?: string
+  readonly frontier: { readonly messageCount: number; readonly digest: string }
+}
+
+interface BoundThread {
+  readonly state: ThreadState | undefined
+  readonly opened: boolean
 }
 
 const BUILTIN_PERMISSION_PROFILE_IDS = new Set([
@@ -268,6 +284,15 @@ function emptyTurn(options: GenerateOptions): LlmError {
     `codex-cli: this route sends text only; the request carries ${kinds.join(', ') || 'no content'}`,
     'INVALID_REQUEST',
   )
+}
+
+function sameBinding(a: PersistedBinding, b: PersistedBinding): boolean {
+  return a.threadId === b.threadId
+    && a.frontierMessageCount === b.frontierMessageCount
+    && a.frontierDigest === b.frontierDigest
+    && a.lastAnswerDigest === b.lastAnswerDigest
+    && a.lastTurnId === b.lastTurnId
+    && a.lastUsed === b.lastUsed
 }
 
 
@@ -401,15 +426,6 @@ export class CodexChatAdapter extends LlmAdapter {
   private readonly threads = new Map<string, ThreadState>()
 
   /**
-   * Group ids, keyed by the name in settings.
-   *
-   * `threadSection/create` is not idempotent, so a name must resolve to one id and stay
-   * that way for the life of the child; the cache is what keeps a long session from
-   * minting a new group per thread.
-   */
-  private readonly sections = new Map<string, string>()
-
-  /**
    * Sessions with a turn in flight.
    *
    * Two concurrent streams for one session would both decide "nothing is fresh" and
@@ -504,13 +520,31 @@ export class CodexChatAdapter extends LlmAdapter {
 
   override async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
     this.assertModelEnabled(options.model)
+    // Auxiliary calls can carry the same sessionId as a chat, but never own its
+    // binding, pool slot, epoch lock or delete rights. Branch before touching any
+    // of them so a busy chat cannot block a helper (or be blocked by one).
+    if (options.purpose !== undefined) {
+      yield* this.runAuxiliary(options)
+      return
+    }
     const sessionId = options.sessionId
+    const coordinator = this.runtime.sessionCoordinator
+    let lease: SessionLease | undefined
     if (sessionId !== undefined) {
       if (this.running.has(sessionId)) {
         throw new LlmError(
           'codex-cli: a turn is already running for this session; wait for it to finish or abort it',
           'INVALID_REQUEST',
         )
+      }
+      if (coordinator !== undefined) {
+        lease = coordinator.tryEnter(sessionId)
+        if (lease === undefined) {
+          throw new LlmError(
+            'codex-cli: a turn is already running for this session; wait for it to finish or abort it',
+            'INVALID_REQUEST',
+          )
+        }
       }
       this.running.add(sessionId)
     }
@@ -524,11 +558,46 @@ export class CodexChatAdapter extends LlmAdapter {
       validateHistory(request)
       if (flatten(request).length === 0) throw emptyTurn(request)
       const surface = this.resolveSurface(request)
+      if (coordinator !== undefined && sessionId !== undefined) {
+        await this.runtime.bindingsReady?.()
+        this.syncSessionFromCoordinator(sessionId, coordinator)
+      }
       const server = await this.runtime.ensureServer()
       yield* this.runTurn(server, request, surface, snapshot.frontier)
     } finally {
       if (sessionId !== undefined) this.running.delete(sessionId)
+      if (lease !== undefined) coordinator?.leave(lease)
     }
+  }
+
+  /**
+   * One auxiliary-purpose request: keep its task text and existing file-policy
+   * surface, give it a fresh ephemeral thread, and never consult the chat pool
+   * or touch a chat binding.
+   */
+  private async * runAuxiliary(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    const signal = options.signal
+    signal?.throwIfAborted()
+    const snapshot = snapshotRequest(options)
+    const request = snapshot.request
+    validateHistory(request)
+    const raw = flatten(request)
+    if (raw.length === 0) throw emptyTurn(request)
+    // The session still names the directory and existing file policy to use —
+    // a missing or invalid surface must fail, not fall back to the deployment
+    // directory. Permission tightening and environment notes are not part of
+    // this release's ownership-only isolation.
+    const surface = this.resolveSurface(request)
+    signal?.throwIfAborted()
+    const server = await this.runtime.ensureServer()
+    const threadId = await this.startThread(server, request, signal, surface, true, foldSystem(request))
+    yield* this.executeTurn(server, request, {
+      mode: 'auxiliary',
+      threadId,
+      text: raw,
+      surface,
+      frontier: snapshot.frontier,
+    })
   }
 
   /** The body of one turn, guarded by the per-session lock in `stream`. */
@@ -539,31 +608,72 @@ export class CodexChatAdapter extends LlmAdapter {
     frontier: { messageCount: number; digest: string },
   ): AsyncIterable<StreamChunk> {
     const signal = options.signal
-    const isAborted = (): boolean => signal?.aborted === true
     signal?.throwIfAborted()
 
     // A request with nothing to say must not leave a thread behind, and must not resume
     // one either: the check belongs before any binding work, not inside the payload
     // builder where a resumed thread would already exist.
     if (flatten(options).length === 0) throw emptyTurn(options)
+    const placement = this.runtime.placementManager
+    if (placement !== undefined && options.sessionId !== undefined) {
+      await placement.beforeTurn(server, options.sessionId, this.runtime.threadSection?.() ?? '')
+      this.assertCoordinatorWritable(options.sessionId)
+    }
     // The binding comes first: which thread this turn runs on decides how much of the
     // transcript the turn has to carry. Deciding the payload first and patching it
     // afterwards is how a session ends up appending an increment to a thread that has
     // no history.
-    const state = await this.bindThread(server, options, signal, surface)
+    const bound = await this.bindThread(server, options, signal, surface)
+    const state = bound.state
     const pending = this.turnText(options, state)
-    const supersededThreadIds = pending.rebuild && state !== undefined
-      ? [
-          ...(state.supersededThreadIds ?? []),
-          ...(state.eligibleForDeletion === true && state.committed !== undefined
-            ? [{ threadId: state.threadId, lastTurnId: state.committed.lastTurnId }]
-            : []),
-        ]
-      : []
     const priorCommitted = state?.committed
-    const threadId = pending.rebuild || state?.threadId === undefined
-      ? await this.openThread(server, options, signal, surface, supersededThreadIds, priorCommitted)
-      : state.threadId
+    const generation = this.runtime.sessionCoordinator?.serverGeneration(server)
+    let threadId: string
+    let binding: ThreadState | undefined = state
+    if (!bound.opened && (pending.rebuild || state?.threadId === undefined)) {
+      const opened = await this.openThread(server, options, signal, surface, priorCommitted)
+      threadId = opened.threadId
+      binding = opened.binding
+      if (binding !== undefined && generation !== undefined) binding.serverGeneration = generation
+    } else {
+      threadId = state!.threadId
+    }
+    this.assertCoordinatorWritable(options.sessionId)
+    yield* this.executeTurn(server, options, {
+      mode: 'chat',
+      threadId,
+      text: pending.text,
+      surface,
+      ...binding === undefined ? {} : { binding, bindingKey: options.sessionId },
+      frontier,
+    })
+  }
+
+  /**
+   * The shared turn engine. It knows only the explicit execution facts it is
+   * given: it never looks up `this.threads`, never touches the per-session lock,
+   * and owns no presentation authority of its own. Ordinary chat supplies its
+   * binding so the persistence coordinator can commit binding+placement; a
+   * helper supplies none, so it cannot dirty or commit, and its timeout cannot
+   * take the shared child down.
+   */
+  private async * executeTurn(
+    server: CodexAppServer,
+    options: GenerateOptions,
+    execution: TurnExecution,
+  ): AsyncIterable<StreamChunk> {
+    const { threadId, surface, binding, bindingKey, frontier } = execution
+    const inputText = execution.text
+    const signal = options.signal
+    const isAborted = (): boolean => signal?.aborted === true
+    // A fresh chat thread is already in the pool before this point. If the
+    // caller aborted while it was being filed, it is still uncommitted and must
+    // stay dirty so the next attempt rebuilds instead of appending to it.
+    if (binding !== undefined) {
+      if (bindingKey !== undefined) this.runtime.sessionCoordinator?.markAttemptDirty(bindingKey, binding.threadId)
+      binding.dirty = true
+    }
+    signal?.throwIfAborted()
     let text = ''
     let usage: TokenUsage | undefined
     let terminal: FinishReason | undefined
@@ -725,7 +835,9 @@ export class CodexChatAdapter extends LlmAdapter {
         }
         dispatch(method, params)
       })
-      turnId = await this.startTurn(server, threadId, pending.text, options, signal, surface)
+      turnId = await this.startTurn(
+        server, threadId, inputText, options, signal, surface, binding, execution.mode === 'chat',
+      )
       activeTurnId = turnId
       signal?.addEventListener('abort', onAbort, { once: true })
       // Replay in arrival order, now that the id is known: anything buffered was filtered by
@@ -738,12 +850,8 @@ export class CodexChatAdapter extends LlmAdapter {
 
       // Acceptance is not a committed turn. Mark the binding dirty in memory and
       // update durable counters only after the answer is fully delivered.
-      if (options.sessionId !== undefined) {
-        const current = this.threads.get(options.sessionId)
-        if (current !== undefined) {
-          current.dirty = true
-          current.eligibleForDeletion = false
-        }
+      if (binding !== undefined) {
+        binding.dirty = true
       }
 
       // Inside the try on purpose: a consumer can walk away at the very first chunk, and
@@ -872,43 +980,128 @@ export class CodexChatAdapter extends LlmAdapter {
     // Commit only after the complete answer has reached the consumer. A consumer
     // that stops before pulling the generator to completion leaves the binding
     // dirty, so the next attempt rebuilds instead of appending to an uncertain
-    // thread. Deleting superseded threads is deferred to this same point: the
-    // replacement must have succeeded before the old conversation is discarded.
-    if (terminal?.kind === 'stop' && !isAborted() && options.sessionId !== undefined) {
-      const current = this.threads.get(options.sessionId)
-      if (current !== undefined) {
-        const lastUsed = Date.now()
-        // Build the complete immutable snapshot before touching state: a failure here
-        // leaves the candidate dirty and never partially promotes it.
-        const committed: PersistedBinding = {
-          threadId: current.threadId,
-          frontierMessageCount: frontier.messageCount,
-          frontierDigest: frontier.digest,
-          lastAnswerDigest: assistantDigest(text),
-          lastTurnId: turnId,
-          lastUsed,
-        }
-        const supersededById = new Map<string, SupersededThread>()
-        for (const entry of current.supersededThreadIds ?? []) supersededById.set(entry.threadId, entry)
-        // Commit state in one assignment sequence only after the snapshot and answer
-        // digest have both been computed.
-        current.lastUsed = lastUsed
-        current.dirty = false
-        current.eligibleForDeletion = true
-        current.committed = committed
-        current.supersededThreadIds = []
-        this.runtime.onBindingChanged?.(options.sessionId, committed)
-        for (const old of supersededById.values()) {
-          if (old.threadId === threadId) continue
-          if (!server.running) continue
-          // Re-verify immediately before deleting: the replacement succeeding does not
-          // mean another client has not advanced the old thread since its snapshot.
-          const verified = await this.verifyLatestTurn(server, old.threadId, old.lastTurnId, undefined)
-          if (!verified || !server.running) continue
-          void server.request('thread/delete', { threadId: old.threadId })
-            .catch(() => { /* already gone, or deletion is unsupported */ })
-        }
+    // thread. Display promotion/retirement is handled by the shared placement
+    // manager after this binding ack; no thread is ever deleted or archived here.
+    if (terminal?.kind === 'stop' && !isAborted() && binding !== undefined && bindingKey !== undefined) {
+      const current = binding
+      const lastUsed = Date.now()
+      // Build the complete immutable snapshot before touching state: a failure here
+      // leaves the candidate dirty and never partially promotes it.
+      const committed: PersistedBinding = {
+        threadId: current.threadId,
+        frontierMessageCount: frontier.messageCount,
+        frontierDigest: frontier.digest,
+        lastAnswerDigest: assistantDigest(text),
+        lastTurnId: turnId,
+        lastUsed,
       }
+      if (!await this.persistCommitSnapshot(bindingKey, committed, server)) return
+      // Publish local state only after the store's exact durable ack (or the
+      // isolated memory-only probe callback). A failed/unknown persist leaves
+      // this binding dirty and the previous committed snapshot exported.
+      current.lastUsed = lastUsed
+      current.dirty = false
+      current.committed = committed
+      this.runtime.sessionCoordinator?.markCommitSucceeded(bindingKey, current.threadId)
+    }
+  }
+
+  /**
+   * Wait for the authoritative store's exact ack before declaring a turn
+   * committed. Failure/unknown is logged and leaves local state dirty; it must
+   * never become a second failed terminal after a delivered finish chunk.
+   */
+  private async persistCommitSnapshot(
+    sessionId: string,
+    binding: PersistedBinding,
+    server: CodexAppServer,
+  ): Promise<boolean> {
+    const placement = this.runtime.placementManager
+    if (placement !== undefined) {
+      try {
+        const result = await placement.commitTurn({
+          sessionId, binding, server, scopeName: this.runtime.threadSection?.() ?? '',
+        })
+        if (!result.ok) {
+          this.logger?.warn(`codex-cli: binding/placement commit did not complete (${result.detail ?? 'not durable'})`)
+          return false
+        }
+        return true
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error)
+        this.logger?.warn(`codex-cli: binding/placement commit failed safely: ${detail}`)
+        return false
+      }
+    }
+    const coordinator = this.runtime.sessionCoordinator
+    if (coordinator === undefined) {
+      this.runtime.onBindingChanged?.(sessionId, binding)
+      return true
+    }
+    try {
+      const ack = await coordinator.commitBinding(sessionId, binding)
+      if (!ack.ok) {
+        this.logger?.warn(`codex-cli: binding for session was not persisted (${ack.code})`)
+        return false
+      }
+      if (ack.sessionId !== sessionId || ack.bindingThreadId !== binding.threadId
+        || ack.bindingLastTurnId !== binding.lastTurnId) {
+        this.logger?.warn('codex-cli: binding ack did not confirm the attempted session/thread/turn; keeping candidate dirty')
+        return false
+      }
+      return true
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      this.logger?.warn(`codex-cli: binding persistence failed: ${detail}`)
+      return false
+    }
+  }
+
+  /**
+   * Reconcile one adapter's local hot state with the shared store and dirty
+   * registry after acquiring the plugin-wide session gate. The store wins if
+   * another adapter committed; a dirty attempt by any adapter forbids a hot
+   * append on that same thread even when the store's binding did not change.
+   */
+  private syncSessionFromCoordinator(sessionId: string, coordinator: SessionCoordinator): void {
+    const prepared = coordinator.prepareSession(sessionId)
+    if (prepared.blocked) {
+      throw new LlmError(
+        'codex-cli: the binding store for this session is not ready; retry the turn',
+        'INVALID_REQUEST',
+      )
+    }
+    const stored = prepared.binding
+    const local = this.threads.get(sessionId)
+    if (stored === undefined) {
+      if (local !== undefined) this.threads.delete(sessionId)
+      return
+    }
+    let entry = local
+    if (entry === undefined || entry.threadId !== stored.threadId
+      || entry.committed === undefined || !sameBinding(entry.committed, stored)) {
+      entry = {
+        threadId: stored.threadId,
+        lastUsed: stored.lastUsed,
+        restored: true,
+        dirty: false,
+        committed: { ...stored },
+      }
+      this.threads.set(sessionId, entry)
+    }
+    if (prepared.dirtyThreadIds.has(entry.threadId)) {
+      entry.dirty = true
+    }
+  }
+
+  private assertCoordinatorWritable(sessionId: string | undefined): void {
+    if (sessionId === undefined) return
+    const prepared = this.runtime.sessionCoordinator?.prepareSession(sessionId)
+    if (prepared?.blocked === true) {
+      throw new LlmError(
+        'codex-cli: the binding store for this session is not ready; retry the turn',
+        'INVALID_REQUEST',
+      )
     }
   }
 
@@ -978,20 +1171,23 @@ export class CodexChatAdapter extends LlmAdapter {
     return { mode, cwd }
   }
 
-  /** Create the thread, folding every leading system message into the base prompt. */
-  private async openThread(
+  /**
+   * Open one Codex thread and return its id. This is the protocol step only:
+   * it has no binding, pool, filing or deletion side effects. `ephemeral` and
+   * `base` are explicit so an auxiliary call cannot inherit chat ownership.
+   */
+  private async startThread(
     server: CodexAppServer,
     options: GenerateOptions,
     signal: AbortSignal | undefined,
     surface: TurnSurface,
-    supersededThreadIds: SupersededThread[] = [],
-    committed?: PersistedBinding,
+    ephemeral: boolean,
+    base: string,
   ): Promise<string> {
-    const base = foldSystem(options)
     const started = server.request<{ thread?: { id?: unknown }; activePermissionProfile?: unknown }>('thread/start', {
       model: options.model,
       cwd: surface.cwd,
-      ephemeral: options.sessionId === undefined,
+      ephemeral,
       runtimeWorkspaceRoots: [surface.cwd],
       // No client tool is declared: this route deliberately cannot call tools.
       // The file mode is the reader's choice, made in the harness and already enforced on
@@ -1008,75 +1204,43 @@ export class CodexChatAdapter extends LlmAdapter {
     if (typeof threadId !== 'string' || threadId.length === 0) {
       throw new LlmError('codex-cli: thread/start returned no thread id', 'MALFORMED_RESPONSE')
     }
+    return threadId
+  }
+
+  /** Create a chat thread, bind it to its session, and stage it as a candidate. */
+  private async openThread(
+    server: CodexAppServer,
+    options: GenerateOptions,
+    signal: AbortSignal | undefined,
+    surface: TurnSurface,
+    committed?: PersistedBinding,
+  ): Promise<{ threadId: string; binding?: ThreadState }> {
+    const threadId = await this.startThread(
+      server, options, signal, surface, options.sessionId === undefined, foldSystem(options),
+    )
     const sessionId = options.sessionId
+    let binding: ThreadState | undefined
     if (sessionId !== undefined) {
-      this.threads.set(sessionId, {
+      binding = {
         threadId,
         lastUsed: Date.now(),
         // A fresh thread has no previous frontier; a replacement carrying the old
         // committed snapshot starts dirty so a rejected first turn cannot look like an
         // append to a thread that never received that history.
         dirty: committed !== undefined,
-        supersededThreadIds,
-        eligibleForDeletion: false,
         ...committed === undefined ? {} : { committed },
-      })
-    }
-    // Filing is awaited so that a caller which inspects the CLI's store right after this
-    // returns sees the finished state; it cannot fail the turn, because `fileThread`
-    // swallows its own errors.
-    await this.fileThread(server, threadId)
-    return threadId
-  }
-
-  /**
-   * Put a freshly started thread where the settings say it belongs.
-   *
-   * Two ways to keep this route's threads out of the reader's way, and they compose: a
-   * named group collects them, and archiving hides them from the main list altogether.
-   * Both are best-effort — a failure is logged and forgotten, because the turn that
-   * needed this thread does not depend on where the app files it.
-   * @param server - the child the thread lives in.
-   * @param threadId - the thread to file.
-   */
-  private async fileThread(server: CodexAppServer, threadId: string): Promise<void> {
-    const section = (this.runtime.threadSection?.() ?? '').trim()
-    if (section.length === 0) return
-    try {
-      if (section.length > 0) {
-        const sectionId = await this.sectionId(server, section)
-        if (sectionId !== undefined) {
-          await server.request('thread/section/move', { threadId, sectionId })
-        }
       }
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error)
-      this.logger?.debug?.(`codex-cli: could not file thread ${threadId}: ${detail}`)
+      this.threads.set(sessionId, binding)
     }
-  }
-
-  /**
-   * The id of a group with this name, creating it only when it is missing.
-   *
-   * `threadSection/create` is not idempotent — asking twice for the same name makes two
-   * groups with the same name — so the list is the authority and a create only follows a
-   * miss. The answer is cached per name for the life of the child.
-   * @param server - the child to ask.
-   * @param name - the group name from settings.
-   */
-  private async sectionId(server: CodexAppServer, name: string): Promise<string | undefined> {
-    const cached = this.sections.get(name)
-    if (cached !== undefined) return cached
-    const listed = await server.request<{ data?: readonly { id?: unknown; name?: unknown }[] }>(
-      'threadSection/list', {},
-    )
-    const existing = (listed?.data ?? []).find(entry => entry.name === name)?.id
-    const id = typeof existing === 'string'
-      ? existing
-      : (await server.request<{ section?: { id?: unknown } }>('threadSection/create', { name }))?.section?.id
-    if (typeof id !== 'string' || id.length === 0) return undefined
-    this.sections.set(name, id)
-    return id
+    // Candidate staging happens before the first turn, but never enters S.
+    // It is presentation-only and cannot fail the turn.
+    if (sessionId !== undefined) {
+      const placement = this.runtime.placementManager
+      if (placement !== undefined) {
+        await placement.stageCandidate(server, sessionId, threadId, this.runtime.threadSection?.() ?? '')
+      }
+    }
+    return binding === undefined ? { threadId } : { threadId, binding }
   }
 
   /**
@@ -1180,7 +1344,6 @@ export class CodexChatAdapter extends LlmAdapter {
         lastUsed: committed.lastUsed,
         restored: true,
         dirty: false,
-        eligibleForDeletion: false,
         committed,
       })
     }
@@ -1242,22 +1405,29 @@ export class CodexChatAdapter extends LlmAdapter {
     options: GenerateOptions,
     signal: AbortSignal | undefined,
     surface: TurnSurface,
-  ): Promise<ThreadState | undefined> {
+  ): Promise<BoundThread> {
     await this.runtime.bindingsReady?.()
     const sessionId = options.sessionId
+    const generation = this.runtime.sessionCoordinator?.serverGeneration(server)
     const entry = this.stateOf(options)
-    if (sessionId === undefined) return undefined
+    if (sessionId === undefined) return { state: undefined, opened: false }
     if (entry === undefined) {
-      await this.openThread(server, options, signal, surface)
-      return this.threads.get(sessionId)
+      const opened = await this.openThread(server, options, signal, surface)
+      if (opened.binding !== undefined && generation !== undefined) opened.binding.serverGeneration = generation
+      return { state: opened.binding, opened: true }
     }
     // A binding that has been idle past the recycle window may name a thread this child
     // no longer has loaded — or one the reader deleted in the Codex app. Resuming is the
     // cheap way to find out, and it is what keeps one session on one conversation. Inside
     // the window the thread is still live, so there is nothing to verify.
     const idleMs = Date.now() - entry.lastUsed
-    const stale = idleMs >= this.runtime.idleRecycleMs()
-    if (!stale && entry.restored !== true) return entry
+    const serverChanged = generation !== undefined
+      && entry.serverGeneration !== undefined && entry.serverGeneration !== generation
+    const stale = idleMs >= this.runtime.idleRecycleMs() || serverChanged
+    if (!stale && entry.restored !== true) {
+      if (generation !== undefined) entry.serverGeneration = generation
+      return { state: entry, opened: false }
+    }
     let resumedId: string | undefined
     try {
       const resumed = await this.withDeadline(
@@ -1291,8 +1461,9 @@ export class CodexChatAdapter extends LlmAdapter {
       this.logger?.warn(`codex-cli: could not resume thread ${entry.threadId} (${detail}); starting a fresh one`)
     }
     if (resumedId === undefined) {
-      await this.openThread(server, options, signal, surface)
-      return this.threads.get(sessionId)
+      const opened = await this.openThread(server, options, signal, surface, entry.committed)
+      if (opened.binding !== undefined && generation !== undefined) opened.binding.serverGeneration = generation
+      return { state: opened.binding, opened: true }
     }
     // Outside the resume catch: a restored/binding frontier names a last completed
     // turn. Before appending after restore or idle resume, ask the CLI for its latest
@@ -1305,14 +1476,16 @@ export class CodexChatAdapter extends LlmAdapter {
         this.logger?.warn(
           `codex-cli: thread ${resumedId} does not match its committed last completed turn; starting a fresh one`,
         )
-        await this.openThread(server, options, signal, surface)
-        return this.threads.get(sessionId)
+        const opened = await this.openThread(server, options, signal, surface, entry.committed)
+        if (opened.binding !== undefined && generation !== undefined) opened.binding.serverGeneration = generation
+        return { state: opened.binding, opened: true }
       }
     }
     entry.threadId = resumedId
     entry.lastUsed = Date.now()
     entry.restored = false
-    return entry
+    if (generation !== undefined) entry.serverGeneration = generation
+    return { state: entry, opened: false }
   }
 
   /** Start one turn and return its id. */
@@ -1323,19 +1496,21 @@ export class CodexChatAdapter extends LlmAdapter {
     options: GenerateOptions,
     signal: AbortSignal | undefined,
     surface: TurnSurface,
+    binding: ThreadState | undefined,
+    stopServerOnTimeout: boolean,
   ): Promise<string> {
     // Mark the candidate dirty before the request can be rejected. A failed first
     // request must never leave an uncommitted replacement looking appendable, and the
     // previous committed snapshot stays intact as the last valid export. This also
     // covers cancellation after a fresh thread was opened but before turn/start: that
     // uncommitted thread may carry old base instructions and must rebuild on retry.
-    if (options.sessionId !== undefined) {
-      const current = this.threads.get(options.sessionId)
-      if (current !== undefined) {
-        current.dirty = true
-        current.eligibleForDeletion = false
-      }
+    // The binding is explicit: auxiliary and sessionless calls pass none, and
+    // this shared step must not reach into any live session map by sessionId.
+    const markDirty = (): void => {
+      if (binding === undefined) return
+      binding.dirty = true
     }
+    markDirty()
     signal?.throwIfAborted()
     const started = server.request<{ turn?: { id?: unknown } }>('turn/start', {
       threadId,
@@ -1368,33 +1543,33 @@ export class CodexChatAdapter extends LlmAdapter {
       result = await this.withDeadline(started, 'turn/start', this.rpcDeadlineMs(10_000))
     } catch (error) {
       if ((error as { code?: string }).code === 'TIMEOUT') {
-        if (signal?.aborted === true) {
-          // Cancelled before the turn id arrived. Stopping the shared child here
-          // would also kill every other session it serves. The binding stays dirty
-          // with its old committed snapshot, and cleanup attaches to the still-pending
-          // response: if the CLI accepted the turn late, interrupt the id that arrives.
+        if (signal?.aborted === true || !stopServerOnTimeout) {
+          // Cancelled, or an auxiliary call, before the turn id arrived. Stopping
+          // the shared child here would also kill every other session it serves.
+          // A chat binding stays dirty with its committed snapshot; an auxiliary
+          // call owns no binding. Cleanup attaches to the still-pending response:
+          // if the CLI accepted the turn within the app-server deadline, interrupt
+          // the id that arrives. Past that outer deadline the promise itself is
+          // rejected and no id can be recovered; the caller records that residual.
           void started.then(late => {
             const lateTurnId = late?.turn?.id
             if (typeof lateTurnId !== 'string' || lateTurnId.length === 0) return
             return server.request('turn/interrupt', { threadId, turnId: lateTurnId }, undefined)
               .catch(() => { /* the turn may already be gone */ })
           }).catch(() => { /* the request never became a turn */ })
-          throw new LlmError('codex-cli: request aborted before turn/start answered', 'ABORTED')
+          if (signal?.aborted === true) {
+            throw new LlmError('codex-cli: request aborted before turn/start answered', 'ABORTED')
+          }
+          throw error
         }
         // An ordinary timeout on a hung child still has to settle a turn that may
         // have started: the interrupt schema requires the id we do not have.
-        // Stopping the child settles it; ensureServer starts a fresh one next time.
+        // Ordinary chat keeps stopping its child; ensureServer starts a fresh one.
         void server.stop().catch(() => { /* the child may already be gone */ })
       }
       throw error
     }
-    if (!server.running && options.sessionId !== undefined) {
-      const current = this.threads.get(options.sessionId)
-      if (current !== undefined) {
-        current.dirty = true
-        current.eligibleForDeletion = false
-      }
-    }
+    if (!server.running) markDirty()
     this.ensureAlive(server)
     const turnId = result?.turn?.id
     if (typeof turnId !== 'string' || turnId.length === 0) {
@@ -1402,13 +1577,7 @@ export class CodexChatAdapter extends LlmAdapter {
       // have accepted a turn we cannot name; appending to this thread next time
       // could execute the same user message twice. Mark it dirty so the next
       // attempt rebuilds from the transcript instead.
-      if (options.sessionId !== undefined) {
-        const current = this.threads.get(options.sessionId)
-        if (current !== undefined) {
-          current.dirty = true
-          current.eligibleForDeletion = false
-        }
-      }
+      markDirty()
       throw new LlmError('codex-cli: turn/start returned no turn id', 'MALFORMED_RESPONSE')
     }
     return turnId

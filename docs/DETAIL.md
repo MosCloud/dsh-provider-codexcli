@@ -61,34 +61,65 @@ no OAuth window, no second credential store, no separate refresh cycle.
 - **Each new conversation pays a fixed prompt cost** for the CLI's own
   instruction block, so reusing one conversation amortises it — but only while the
   thread survives. Idle time does not drop it — a thread is only forgotten when more
-  than `maxThreads` sessions (32 by default) have been bound, least recently used first;
-  the next message then starts a fresh thread and sends the history again.
+  than `maxThreads` sessions (32 by default) have been bound, least recently used first.
+  That cap only evicts the local cache entry; the stored binding remains, and the next
+  message cold-restores and verifies it against the CLI's latest turn, reusing the same
+  thread when it still matches. A fresh thread is started only when the thread is gone,
+  externally advanced or unverifiable.
 - **A rebuilt thread pays that cost again.** When the conversation no longer matches
   the CLI thread — a retry, a regenerate, an edited message, or a compaction — the
   route starts a fresh CLI thread and sends the whole conversation into it, because
   the alternative is answering inside turns the session no longer has. The old
-  thread is only deleted when it was committed and eligible in this process, the
-  replacement succeeded, its latest CLI turn still matches the recorded completed
-  turn at deletion time, and the delete request succeeds; otherwise it is left
-  alone as the reader's conversation. Expect a slower first token and one extra
-  fixed prompt pass on rebuild turns; ordinary follow-up messages are unaffected.
+  managed thread is never deleted or archived: after a successful replacement it
+  is retired to the scope's history group only when this process has clean
+  evidence for its exact completed turn, the thread is eligible and the display
+  RPC is positively read back. Failed, cancelled, externally changed or unknown
+  cases leave the threads alone as the reader's conversation; when a managed
+  placement record exists they are reported as unresolved. Legacy bindings have
+  no managed placement record, remain usable and are never retroactively managed
+  or reported. Expect a slower first token and one extra fixed prompt pass on
+  rebuild turns; ordinary follow-up messages are unaffected.
+
+- **Display management is committed-only and conservative.** A fresh managed chat
+  candidate is staged in `<threadSection> · 历史` before its first turn, but is
+  promoted into `threadSection` only after the complete answer has been delivered
+  and the binding plus placement intent has a durable exact ack and readback.
+  Scope changes, user moved/renamed groups, ambiguous same-name sections, failed
+  turns, cancellation and unknown RPC outcomes never authorize a move or delete;
+  once a managed placement record exists they stay in place with pending and/or
+  unresolved records. A first-turn failure or cancellation before any managed
+  placement exists, and legacy bindings, simply remain untouched without such a
+  record. Auxiliary purposes and sessionless ephemeral calls never take a
+  binding, session gate, pool slot or placement record. Setting `threadSection`
+  to an empty string disables display management while ordinary binding reuse
+  continues.
 
 ## What the CLI does with the conversation
 
 Two consequences of running through `codex` are worth knowing before you use the
 route:
 
-- **The CLI persists the thread.** A request that carries a session id opens a
-  non-ephemeral CLI thread, so the conversation is stored under `~/.codex/sessions`
-  and shows up in `codex resume` alongside the reader's own CLI sessions. Those
-  records stay until something deletes them: they are not pruned with the DSH session,
-  so they accumulate on disk.
-- **One turn per session at a time.** A second request for a session that already has a
-  turn running is refused rather than queued, so the answer is never split across two
-  threads. Parallel work needs distinct session ids.
-- **A request without a session id starts a new thread every time.** Auxiliary calls
-  (a generated session title, for instance) carry no id, so each one pays the cold
-  prompt cost and leaves its own CLI thread behind.
+- **The CLI persists the thread.** An ordinary chat request that carries a session id
+  opens a non-ephemeral CLI thread; auxiliary-purpose calls are ephemeral
+  even when they carry the same session id and do not touch that chat thread or its
+  binding. For ordinary chat the conversation is stored under `~/.codex/sessions` and
+  shows up in `codex resume` alongside the reader's own CLI sessions. Those
+  records stay until the reader explicitly deletes them: this route never deletes
+  or archives them automatically, and they are not pruned with the DSH session.
+  Failed candidates and historical groups may therefore remain visible in the
+  Codex app; where a managed placement record exists the plugin reports them as
+  unresolved rather than hiding them, while first-turn failures/cancellation
+  without such a record and legacy bindings carry no unresolved report.
+- **One ordinary chat turn per session id at a time.** A second ordinary chat request
+  for a session that already has a turn running is refused rather than queued, so the
+  answer is never split across two threads. Auxiliary-purpose calls branch before this
+  gate and never share it. Parallel work needs distinct session ids or auxiliary calls.
+- **Auxiliary and sessionless requests always use fresh ephemeral threads.** Auxiliary
+  calls (a generated session title or compaction, for instance) are ephemeral whether
+  or not they carry a session id, and never take a chat binding, session gate, pool slot
+  or display placement and are not grouped. Ordinary chat without a session id also
+  starts a fresh ephemeral thread and pays the cold prompt cost; it follows the chat
+  path and its cancellation semantics, but does not persist a resumable binding.
 - **The reader's own instructions are injected.** When `$CODEX_HOME/AGENTS.md`
   exists, the CLI adds it to every request as user-role instructions — not at the
   very front of the prompt, but after its own developer instructions and before the
@@ -157,18 +188,29 @@ The Models block of the settings section mirrors the system provider editor:
   fresh thread if the old one is gone, was advanced externally, or the latest turn is
   unverifiable; the old thread is left alone. Idle time alone never discards the
   committed binding. `maxThreads`
-  (default 32) bounds how many bindings are remembered at all; the least recently used
-  goes first, and a session whose turn is still running is never dropped.
-- **The bindings outlive the process.** They are kept in `~/.dsh/codex-cli-bindings.json`
-  — the thread id, the pre-assistant frontier count, SHA-256-derived history and answer
-  fingerprints, the last completed turn id and last-used time. No transcript plaintext is
-  stored. Fingerprints can still confirm a short guessed prompt if the file leaks; a
-  separate-secret HMAC is future work. A restored v2 binding is checked against the CLI's
-  latest turn id/status before appending; a mismatch, unreadable thread or unverifiable
-  answer starts a fresh thread from the full transcript and leaves the old one alone. v1
-  records are ignored rather than migrated. Records untouched for a week are discarded,
-  and an unreadable file is treated as no records at all. The `maxThreads` memory cap
-  never erases a committed stored record for a dormant/recycled session.
+  (default 32) bounds only the local in-memory cache; the least recently used local
+  entry goes first, a session whose turn is still running is never dropped, and the
+  durable binding remains for cold restore. Only a cold-restored/resumed binding runs
+  the latest-turn check: a hot in-memory binding appends directly without polling the
+  CLI's latest turn. This release assumes a single plugin instance and single writer,
+  so a turn another Codex client appends to a hot thread may not be noticed; once this
+  route appends, its own turn becomes the latest record.
+- **The bindings outlive the process.** They are kept atomically in
+  `~/.dsh/codex-cli-bindings.json` — the thread id, pre-assistant frontier count,
+  SHA-256-derived history/answer fingerprints, last completed turn id and last-used
+  time, plus a shared placement ledger with per-scope sections, pending promotions and
+  retirements, unresolved issues and in-flight journal tokens. Every accepted commit
+  is flushed immediately with an exact durable ack; failed or unknown acks do not
+  advance local or presentation state and are fenced across adapters. No transcript
+  plaintext is stored. Fingerprints can still confirm a short guessed prompt if the
+  file leaks; a separate-secret HMAC is future work. A restored v2 binding is checked
+  against the CLI's latest turn id/status before appending; a mismatch, unreadable
+  thread or unverifiable answer starts a fresh thread from the full transcript and
+  leaves the old one alone. Legacy v1 records are ignored rather than migrated, and
+  legacy v2 bindings remain usable without being retroactively managed. Malformed or
+  unknown placement data is preserved read-only while management is disabled. The
+  `maxThreads` memory cap only evicts local cache entries and never erases a committed
+  stored record.
 - **A conversation already using a switched-off model fails its next turn**, with an
   error naming the model and pointing at the settings section. The row disappearing is
   not the whole story: sessions hold their model from before the change.
@@ -193,15 +235,32 @@ The Models block of the settings section mirrors the system provider editor:
 Every conversation here runs on a real codex thread, and a codex thread is a conversation
 the Codex app can list — so without help, each DSH conversation appears beside your own
 work as a new conversation. The route files its threads instead: `threadSection` names a
-group (default `DSH`), and every thread this route starts is moved into it. The group is
-created on first use and reused afterwards, and it survives restarts because it lives in
-the CLI's own store, not in this plugin.
+group (default `DSH`). A candidate is first staged in `<name> · 历史`; it reaches the
+configured group only after a complete successful turn commits with a durable ack and
+confirmed readback. A replaced managed thread is retired to the history group only when
+its exact completed turn and clean evidence are still valid and no scope/user change
+intervened. Groups are created on first use and reused, and survive restarts because
+they live in the CLI's own store, not in this plugin. The route never deletes or archives
+a thread.
 
-- Set `threadSection` to an empty string to leave threads unfiled, which is what older
-  versions did.
+- Set `threadSection` to an empty string to disable display management and leave threads
+  unfiled, which is what older versions did; binding persistence and normal conversation
+  resume still work.
 - Threads started before this existed stay where they are. There is no reliable way to
   tell them apart from your own conversations — the CLI records the same client name for
-  both — so moving them is a manual drag in the app.
+  both — so legacy bindings are never retroactively managed or moved. Moving them is a
+  manual drag in the app.
+- Failed, cancelled or unverifiable candidates remain conservatively in the history
+  group or unfiled; when a managed placement record exists they are reported as
+  unresolved. Scope ambiguity or a renamed/moved group pauses actions instead of
+  guessing. External-turn protection applies only where this process actually verifies
+  the latest turn — cold restore/resume or a retirement readback — and finds a
+  mismatch; it is not a cross-client lock. A hot-bound append does not check latest
+  first, so another Codex client's advancement may go undetected and this route's next
+  successful append can become the new latest record. A first-turn failure/cancellation
+  before a managed placement exists and legacy bindings are simply left untouched with
+  no placement or unresolved record. Auxiliary and sessionless ephemeral calls are not
+  filed.
 - Archiving instead of grouping is not offered: the CLI's `thread/archive` does mark the
   thread archived, but it unloads the thread first and then answers "thread not found",
   which the protocol layer reports as an unhandled rejection. Grouping gets the same

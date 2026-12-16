@@ -96,10 +96,19 @@ grep -c llm-codex-cli ~/.dsh/profiles/<profile>/cordis.patch.yml   # 手动路�
 完整说明见 [`docs/DETAIL.md`](docs/DETAIL.md)——包括提示词开销、跨重启的 thread 复用、策略变化
 如何作用于已有 thread，以及 CLI 死掉时会发生什么。DSH 也会在插件详情中展示这一页。
 
+同一 DSH 会话的普通对话只绑定一个 Codex thread，绑定与展示状态会原子落盘并在重启后恢复。
+成功完成的受管对话进入配置的 `threadSection`（默认 `DSH`）；换代时旧受管线程只有在提交、
+完成回读和资格校验都通过后才移入历史分组 `DSH · 历史`，**不会自动删除或归档任何线程**。
+失败、取消、外部改动或未知状态都保守保留，已有受管 placement 记录时按契约记为未决；首次失败/
+取消和旧版本绑定不创建管理记录，原样保留。辅助/无会话请求不占绑定、不参与分组；把
+`threadSection` 设为空字符串会关闭展示管理而保留普通续聊。
+本版按**单插件实例、单写者**使用设计：热线程续聊不查询最新 turn，无法保证发现其他 Codex
+客户端对同一线程的并发推进；外部改动保护只在冷恢复/恢复校验或移组前实际回读并发现异常时生效。
+
 ## 开发
 
 ```bash
-npm run verify            # 23 步：typecheck、build、门禁、升级工具自检、包形态、fixture 摘要
+npm run verify            # 28 步：typecheck、build、协议/生命周期探针、门禁、升级工具自检、包形态、fixture 摘要
 npm run smoke             # 启动真实的 codex 子进程并读取模型目录（不调用模型）
 npm run upgrade:audit     # 候选 CLI 静态协议审计（不改仓库、不调用模型）
 npm run upgrade:check     # 静态审计 + 真实握手；加 -- --live 才跑一个真实隔离回合并消耗额度

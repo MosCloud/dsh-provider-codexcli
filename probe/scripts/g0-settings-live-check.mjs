@@ -7,6 +7,7 @@
 //
 // The `apply` half runs against a stub context: it registers real adapters and starts a
 // real `codex app-server`, which is why it takes a few seconds.
+// Live CLI/process probe: run only with explicit Step 5 authorization.
 import { execFileSync } from 'node:child_process'
 import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -172,6 +173,7 @@ const config = {
   idleRecycleMinutes: { get: () => 10 },
   maxThreads: { get: () => 8 },
   models: { get: () => [] },
+  threadSection: { get: () => '' },
   refreshToken: { get: () => refreshToken },
   routes: {
     get: () => ({

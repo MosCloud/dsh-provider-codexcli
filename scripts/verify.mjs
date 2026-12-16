@@ -3,16 +3,13 @@
  * One gate for every change.
  *
  * Runs the whole verification stack in order and prints a single verdict:
+ * typecheck, build, version guard, protocol/schema checks, the offline v0.1.1
+ * store/ownership/coordinator/lifecycle probes, client render/injection checks,
+ * fake-server probes, real CLI/model probes, package shape and fixture digests.
  *
- *   1. typecheck            the Host half against the running DSH's types
- *   2. build                the shipped `lib/` the loader imports
- *   3. version guard        devDependencies / engines / CLI version in lockstep
- *   4. client render smoke  the Client half renders, loading and ready states
- *   5. model policy check   real app-server, real catalogue, real adapter
- *
- * Steps 4 and 5 exist because two rounds of client work shipped blind and came
- * back blank; both failures were only visible in a screenshot. Every important
- * change runs this before anyone looks at the UI.
+ * Some later steps (model policy, thread filing and settings live) start the real
+ * codex CLI or call a real model and may consume account quota; run the full gate
+ * only with explicit live authorization. The offline subset must be named directly.
  *
  * Usage: `npm run verify` (add `--quiet` to print only the summary lines).
  */
@@ -93,6 +90,12 @@ const steps = [
     args: ['scripts/check-codex-schema.mjs'],
   },
   {
+    // Offline protocol observations/fixtures from the v0.1.1 Step 1 contract.
+    name: 'v0.1.1 protocol contract check',
+    command: process.execPath,
+    args: ['probe/scripts/v011-protocol-contract-check.mjs'],
+  },
+  {
     // Upgrade tooling is only useful if it still runs. These checks import the
     // entry points and exercise 9b's synthetic self-test without starting a real
     // CLI or consuming model quota.
@@ -104,6 +107,32 @@ const steps = [
     name: 'client render smoke',
     command: process.execPath,
     args: ['probe/scripts/d0-client-render-smoke.mjs'],
+  },
+  {
+    // Auxiliary/sessionless requests stay outside bindings, pool slots and display
+    // management; fake server only.
+    name: 'v0.1.1 auxiliary ownership check',
+    command: process.execPath,
+    args: ['probe/scripts/v011-aux-ownership-check.mjs'],
+  },
+  {
+    // Durable binding/placement CAS, exact ack, journal ownership and recovery.
+    name: 'v0.1.1 store contract check',
+    command: process.execPath,
+    args: ['probe/scripts/v011-store-contract-check.mjs'],
+  },
+  {
+    // Shared session gate, generation/recovery protection and clean registry.
+    name: 'v0.1.1 execution coordinator check',
+    command: process.execPath,
+    args: ['probe/scripts/v011-execution-coordinator-check.mjs'],
+  },
+  {
+    // H staging, committed-only promote/retire, journal barriers, scope/user
+    // takeover protection and no automatic delete/archive; fake server only.
+    name: 'v0.1.1 display lifecycle check',
+    command: process.execPath,
+    args: ['probe/scripts/v011-display-lifecycle-check.mjs'],
   },
   {
     name: 'model policy check',

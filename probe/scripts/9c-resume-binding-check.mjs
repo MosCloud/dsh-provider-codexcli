@@ -71,12 +71,14 @@ function makeServer({ resumeFails = false } = {}) {
         seq += 1
         const id = `thread-${seq}`
         threads.add(id)
-        return checkedResponse(method, threadStartResponse(id))
+        return checkedResponse(method, threadStartResponse(id, {
+          ephemeral: params.ephemeral === true,
+        }))
       }
       if (method === 'thread/resume') {
         if (resumeFails) throw new Error(`thread not found: ${params.threadId}`)
         if (!threads.has(params.threadId)) throw new Error(`thread not found: ${params.threadId}`)
-        return checkedResponse(method, threadResumeResponse(params.threadId))
+        return checkedResponse(method, threadResumeResponse(params.threadId, { ephemeral: false }))
       }
       if (method === 'thread/delete') {
         threads.delete(params.threadId)

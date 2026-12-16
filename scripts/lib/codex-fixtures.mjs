@@ -18,7 +18,9 @@ export function threadStartResponse(threadId, options = {}) {
       cliVersion: '0.178.0',
       createdAt: 0,
       cwd,
-      ephemeral: options.ephemeral ?? true,
+      // Chat threads are non-ephemeral by default; auxiliary/sessionless probes
+      // pass `ephemeral: true` explicitly so ownership stays visible at call sites.
+      ephemeral: options.ephemeral ?? false,
       modelProvider: 'openai',
       preview: '',
       projectId: null,
