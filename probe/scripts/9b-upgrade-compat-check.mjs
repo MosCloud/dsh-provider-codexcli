@@ -1,7 +1,7 @@
-// snapshot at the time of investigation; the decision it produced is recorded in
-// docs/FIX-LOG.md. May reference paths or signatures that no longer exist — read it as
-// evidence, not as a test.
 #!/usr/bin/env node
+// Snapshot at the time of investigation; the result it produced is recorded in
+// docs/FIX-LOG.md. May reference paths or signatures that no longer exist — read it as
+// evidence, not as a test, though the real-CLI upgrade path is kept runnable.
 // Upgrade compatibility: does the route still work against the CLI that is installed now?
 //
 // Three questions in one run, because they share the same child: does the app-server start,
@@ -18,6 +18,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, unlinkSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
+import { codexBin } from '../../scripts/lib/codex-bin.mjs'
 
 const HOME = process.env.CODEX_HOME ?? path.join(homedir(), '.codex')
 const DB = path.join(HOME, 'state_5.sqlite')
@@ -50,7 +51,7 @@ if (cleanupAt !== -1) {
   const rollout = sql(`select coalesce(rollout_path,'') from threads where id = '${id}';`)
   if (rollout !== '' && existsSync(rollout)) unlinkSync(rollout)
   const { CodexAppServer: Server } = await import('../../lib/appserver.js')
-  const server = new Server({ bin: 'codex', cwd: CWD, clientVersion: '0.0.0-cleanup' })
+  const server = new Server({ bin: codexBin(), cwd: CWD, clientVersion: '0.0.0-cleanup' })
   await server.start()
   const deleted = await server.request('thread/delete', { threadId: id })
     .then(() => ({ ok: true }))
@@ -61,14 +62,18 @@ if (cleanupAt !== -1) {
   process.exit(0)
 }
 
-const version = execFileSync('codex', ['--version'], { encoding: 'utf8' }).trim()
+const version = execFileSync(codexBin(), ['--version'], { encoding: 'utf8' }).trim()
 console.log(`cli: ${version}\n`)
 
-const beforeThreads = Number(sql('select count(*) from threads;'))
-const beforeSections = sql(`select id from thread_sections where name = '${SECTION}';`)
+// A fresh isolated CODEX_HOME has no state database until the CLI creates it.
+// Treat that as an empty store; after the turn the real table must exist.
+const hasThreadsTable = () => existsSync(DB)
+  && sql("select count(*) from sqlite_master where type='table' and name='threads';") === '1'
+const beforeThreads = hasThreadsTable() ? Number(sql('select count(*) from threads;')) : 0
+const beforeSections = hasThreadsTable() ? sql(`select id from thread_sections where name = '${SECTION}';`) : ''
 
 const server = new CodexAppServer({
-  bin: 'codex',
+  bin: codexBin(),
   cwd: CWD,
   clientVersion: version.replace(/^codex-cli\s+/i, ''),
 })
@@ -83,6 +88,7 @@ const runtime = {
   maxThreads: () => 8,
   enabledModels: () => [],
   threadSection: () => SECTION,
+  sessionSurface: () => ({ mode: 'read-only', cwd: CWD }),
   ensureServer: async () => server,
   serverStopNotice: () => undefined,
 }
@@ -143,9 +149,12 @@ console.log(`section rows   : ${beforeSections === '' ? 'none before' : `pre-exi
 
 check(afterThreads === beforeThreads + 1, 'the store gained exactly one thread', `-> ${afterThreads}`)
 check(created.section !== undefined && created.section !== '-', 'the thread carries a section id', created.section ?? 'none')
-check(created.section === sectionRow.id, 'it is the DSH group, not another one', `${created.section?.slice(0, 8)} vs ${sectionRow.id?.slice(0, 8)}`)
+check(typeof created.section === 'string' && created.section !== '-'
+  && created.section === sectionRow.id,
+  'it is the DSH group, not another one', `${created.section?.slice(0, 8)} vs ${sectionRow.id?.slice(0, 8)}`)
 check(sql(`select count(*) from thread_sections where name = '${SECTION}';`) === '1', 'the DSH group was not duplicated')
-check(created.rollout !== '' && (existsSync(created.rollout) || existsSync(`${created.rollout}.zst`)), 'its rollout file exists')
+check(typeof created.rollout === 'string' && created.rollout !== ''
+  && (existsSync(created.rollout) || existsSync(`${created.rollout}.zst`)), 'its rollout file exists')
 
 console.log(failures === 0 ? '\nALL PASS' : `\n${failures} FAILED`)
 if (failures === 0) console.log(`\nremove this check's thread with:\n  node probe/scripts/9b-upgrade-compat-check.mjs --cleanup ${created.id}`)

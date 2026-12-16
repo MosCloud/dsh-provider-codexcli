@@ -63,7 +63,7 @@ async function withServer({ home, cwd, tmpdir }, fn) {
   if (tmpdir !== undefined) process.env.TMPDIR = tmpdir
   const server = new CodexAppServer({
     bin: codexBin(), cwd, logger: { debug: () => {}, warn: message => { if (!jsonMode) console.log('[warn]', message) } },
-    clientVersion: '0.177.4',
+    clientVersion: anchor.codexVersion,
   })
   await server.start()
   process.env.CODEX_HOME = previousHome

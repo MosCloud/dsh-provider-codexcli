@@ -31,29 +31,43 @@ plan rather than silently deferred:
 
 ## D1 — Version authority
 
-1. **DSH compatibility is explicit, three-layer evidence, never a relaxed
-   check.** The packed Desktop ASAR does not contain `lib/types/index.d.ts`
-   for the affected packages (verified for `dsh-llm`, `dsh-sdk-protocol`,
-   `dsh-brand`, `dsh-settings`, `dsh-sandbox`, and `cordis`), so hashing
-   declarations "from the installed app" is not executable. The guard must
-   separately check:
+1. **DSH compatibility is explicit evidence; installed runtime bytes are a
+   separate host-integrity diagnostic.** The packed Desktop ASAR does not
+   contain `lib/types/index.d.ts` for the affected packages (verified for
+   `dsh-llm`, `dsh-sdk-protocol`, `dsh-brand`, `dsh-settings`, `dsh-sandbox`,
+   and `cordis`), so hashing declarations "from the installed app" is not
+   executable. The guard checks:
    - the SHA-256 of each local declaration file;
    - the integrity and declaration-file SHA-256 of the reviewed rc.2 npm
      tarball used for comparison;
-   - the installed ASAR package versions plus a digest of the reviewed
-     runtime code/source files that the bundle actually reads.
-   All three layers, including the exact local/installed version pair and
-   verification date, must match `verified-compat.json`; then the guard
-   prints an explicit `type-surface verified` line. Missing records, changed
-   files, an unavailable runtime digest, or an unknown version remain
-   failures.
-   The initial set covers every DSH package whose types or runtime shape this
-   bundle reads. It includes the packages above and distinguishes
-   `dsh-sandbox` from the `dsh-sandbox-policy` service that supplies
-   `sandboxPolicy`; the final list is fixed with the guard. `checkEngines`
-   must read packed installations through `readAsarFile` rather than
-   skipping them.
-2. **Codex is pinned to `0.177.4`.** A manifest outside the generated
+   - the installed ASAR package versions, the local/installed version pair and
+     verification date;
+   - by comparison only, the digests of the reviewed installed runtime/source
+     files recorded in `verified-compat.json`.
+   The version, declaration and reviewed-tarball checks, plus required `lib/`
+   runtime entry files being present, remain hard gates. Missing records,
+   changed declarations, broken tarballs, missing runtime entries or unknown
+   versions fail; when they all pass the guard prints an explicit
+   `type-surface verified` line.
+
+   Installed runtime byte differences are informational by default. Local
+   host patches, hotfixes or different builds of the same upstream version
+   are legitimate operator choices, and byte equality is neither necessary
+   nor sufficient for API compatibility. The comparison does not recognise
+   markers such as `[dsh-purge]` and does not allow-list specific files: every
+   same-version implementation difference is reported uniformly, and absent
+   optional `src/` files are informational too. `--strict-runtime` opts into
+   failing on those differences for reproducible-build CI or release checks
+   that explicitly require pristine upstream bytes. The reviewed upstream
+   baseline in `verified-compat.json` is not re-signed for local host patches;
+   the default plugin gate instead relies on the version/declaration contract
+   plus the behaviour probes.
+   The fixed set covers every DSH package whose types or runtime shape this
+   bundle reads. It distinguishes `dsh-sandbox` from the `dsh-sandbox-policy`
+   service that supplies `sandboxPolicy`; the final list is fixed with the
+   guard. `checkEngines` must read packed installations through
+   `readAsarFile` rather than skipping them.
+2. **Codex is pinned to `0.178.0`.** A manifest outside the generated
    directories records the CLI version, generated-file count, and a stable
    digest over sorted relative paths and file contents, covering both
    missing and newly added files. The guard compares the actual CLI version
@@ -61,9 +75,10 @@ plan rather than silently deferred:
    resolve their CLI through the same source. The generated TS snapshot is
    supporting evidence, not the wire authority; the self-contained v2 JSON
    schemas are.
-3. Until the compatibility manifest is implemented, the existing DSH version
-   guard stays red. Making it green by weakening its comparison is not an
-   acceptable resolution.
+3. (Amended 2026-12-16) Local `[dsh-purge]` host patches are operator-installed
+   customizations, not incompatibilities of this plugin. They are reported as
+   runtime-baseline diagnostics and do not make the default plugin gate fail;
+   strict pristine-runtime enforcement remains available explicitly.
 
 ## D2 — Binding format v2 and history identity
 

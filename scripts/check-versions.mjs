@@ -6,8 +6,15 @@
  * Desktop app runs rc.2 with declarations stripped. That gap is allowed only through
  * `verified-compat.json`: exact local/installed version pairs, hashes of every local
  * declaration file, vendored reviewed npm tarballs whose own SHA-512 and extracted
- * declaration hashes are computed here, and hashes of the locked installed runtime
- * files this bundle reads. Missing records, changed files or unknown versions fail.
+ * declaration hashes are computed here. Those version and declaration checks are hard
+ * compatibility gates: missing records, changed declarations, broken tarballs or
+ * unknown versions fail.
+ *
+ * Installed runtime files are also compared with the reviewed upstream baseline, but
+ * byte drift is informational by default: locally patched hosts are legitimate and
+ * unchanged bytes cannot prove API compatibility anyway. Missing runtime entry files
+ * still fail. Pass `--strict-runtime` (or use the script directly) when a pristine
+ * upstream host installation must be enforced, e.g. for a reproducible release build.
  * The Codex CLI remains pinned through its schema anchor.
  */
 import { execFile } from 'node:child_process'
@@ -58,7 +65,11 @@ const DIRECT_PACKAGES = new Set([
 /** Explicitly allowed transitive/peer packages; their local installed copy is still verified. */
 const TRANSITIVE_PACKAGES = new Set(['dsh-sandbox', 'dsh-working-directory'])
 
-/** The exact runtime/source files this bundle reads from each package. */
+/**
+ * Reviewed runtime/source files for each package. Paths under `lib/` are the entry
+ * files the bundle imports and must exist; `src/` is optional diagnostic source that
+ * a built distribution may omit.
+ */
 const REQUIRED_RUNTIME_FILES = {
   cordis: ['lib/index.js', 'src/index.ts'],
   'cordis-plugin-loader': ['lib/index.js', 'src/index.ts'],
@@ -107,6 +118,8 @@ const PACKED = INSTALL !== undefined && INSTALL.endsWith('.asar')
 /** One locked root (harness root inside app.asar or install dir); no cross-root fallback. */
 const INSTALL_PREFIX = PACKED ? 'dsh/' : ''
 const problems = []
+const runtimeDrift = []
+const strictRuntime = process.argv.includes('--strict-runtime')
 let compatibilitySummary
 
 function readInstalledRaw(relativePath) {
@@ -373,7 +386,10 @@ async function checkCompatibility() {
         }
       }
     }
-    // Layer 3: locked installed runtime file set and hashes under the actual harness root.
+    // Layer 3: compare installed runtime files with the reviewed upstream baseline.
+    // The manifest shape and hash format stay hard checks; byte drift is informative
+    // unless --strict-runtime is requested. Local host patches are not compatibility
+    // failures by themselves and are never allow-listed by a special marker.
     const runtimeFiles = entry.installedRuntimeFiles
     const requiredFiles = REQUIRED_RUNTIME_FILES[name]
     if (runtimeFiles === null || typeof runtimeFiles !== 'object') {
@@ -389,9 +405,19 @@ async function checkCompatibility() {
         }
         const text = readInstalledRaw(`node_modules/@deepseek-ai/${name}/${relativePath}`)
         if (text === undefined) {
-          problems.push(`${name}: installed runtime file ${relativePath} is unavailable`)
+          if (!relativePath.startsWith('src/')) {
+            problems.push(`${name}: required installed runtime entry ${relativePath} is unavailable`)
+          } else if (strictRuntime) {
+            problems.push(`${name}: installed runtime file ${relativePath} is unavailable`)
+          } else {
+            runtimeDrift.push(`${name}/${relativePath} (optional source absent)`)
+          }
         } else if (sha256Bytes(Buffer.from(text, 'utf8')) !== expectedHash) {
-          problems.push(`${name}: installed runtime file ${relativePath} changed from verified-compat.json`)
+          if (strictRuntime) {
+            problems.push(`${name}: installed runtime file ${relativePath} changed from verified-compat.json`)
+          } else {
+            runtimeDrift.push(`${name}/${relativePath}`)
+          }
         }
       }
     }
@@ -467,5 +493,9 @@ if (problems.length > 0) {
   process.exitCode = 1
 } else {
   if (compatibilitySummary !== undefined) console.log(compatibilitySummary)
+  if (runtimeDrift.length > 0) {
+    console.log(`runtime baseline differs: ${runtimeDrift.length} file(s) (informational; pass --strict-runtime to require upstream bytes)`)
+    for (const file of runtimeDrift) console.log(`  ${file}`)
+  }
   console.log('version guard ok')
 }

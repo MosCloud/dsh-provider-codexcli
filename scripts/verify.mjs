@@ -84,9 +84,10 @@ const steps = [
     args: ['scripts/check-versions.mjs'],
   },
   {
-    // The committed Codex 0.177.4 v2 schema is the protocol authority. This checks
-    // representative request/notification/policy payloads and negative shapes; the
-    // active probes also validate their outgoing requests and emitted fixtures.
+    // The committed Codex v2 schema is the protocol authority (pinned by
+    // probe/codex-schema.anchor.json). This checks representative
+    // request/notification/policy payloads and negative shapes; the active probes
+    // also validate their outgoing requests and emitted fixtures.
     name: 'codex schema check',
     command: process.execPath,
     args: ['scripts/check-codex-schema.mjs'],
@@ -179,7 +180,9 @@ for (const step of steps) {
     if (trimmed.length > 0) {
       const lines = trimmed.split('\n')
       // Keep failure output whole; keep success output short.
-      const shown = ok ? lines.filter(line => /PASS|ALL|render OK|version guard ok|visible text|form fields|form fields present/.test(line)) : lines
+      const shown = ok
+        ? lines.filter(line => /PASS|ALL|render OK|version guard ok|type-surface verified|runtime baseline differs|^\s{2}[^ ]+\/(?:lib|src)\/|visible text|form fields|form fields present/.test(line))
+        : lines
       console.log(shown.slice(0, 40).join('\n'))
     }
   }

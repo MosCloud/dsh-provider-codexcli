@@ -1,13 +1,19 @@
 #!/usr/bin/env node
 // Do the protocol payloads used by the route still match the committed Codex
-// 0.177.4 schema? This checks representative adapter payloads and the negative
-// shapes that must be rejected; active probes also import this validator, so a
-// fixture or an outgoing request cannot drift silently.
+// schema? This checks representative adapter payloads and the negative shapes
+// that must be rejected; active probes also import this validator, so a fixture
+// or an outgoing request cannot drift silently.
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { readCodexAnchor } from './lib/codex-anchor.mjs'
 import {
   NOTIFICATION_SCHEMAS, REQUEST_SCHEMAS, RESPONSE_SCHEMAS, hasSchemaDefinition,
   validateNamed, validateNotification, validateRequest, validateResponse,
 } from './lib/codex-schema.mjs'
 import { threadResumeResponse, threadStartResponse } from './lib/codex-fixtures.mjs'
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const codexVersion = readCodexAnchor(root).codexVersion
 
 let failures = 0
 const valid = (label, errors) => {
@@ -30,7 +36,7 @@ for (const name of [
 
 // Outgoing request shapes used by the adapter.
 valid('initialize request', validateRequest('initialize', {
-  clientInfo: { name: 'codex_exec', title: 'codex', version: '0.177.4' },
+  clientInfo: { name: 'codex_exec', title: 'codex', version: codexVersion },
   capabilities: { experimentalApi: true, requestAttestation: false },
 }))
 valid('model/list request', validateRequest('model/list', {}))

@@ -1,5 +1,6 @@
 /**
- * Validation against the committed, self-contained Codex 0.177.4 v2 schema.
+ * Validation against the committed, self-contained Codex v2 schema named by the
+ * protocol anchor.
  *
  * Ajv handles structural validation. The generated schemas intentionally allow
  * unknown properties in many places, so a top-level allowed-key check catches a

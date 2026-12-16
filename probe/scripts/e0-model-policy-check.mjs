@@ -4,9 +4,14 @@ import { CodexAppServer } from '../../lib/appserver.js'
 import { ModelCatalog } from '../../lib/catalog.js'
 import { CodexChatAdapter } from '../../lib/adapter.js'
 import { codexBin } from '../../scripts/lib/codex-bin.mjs'
+import { readCodexAnchor } from '../../scripts/lib/codex-anchor.mjs'
+import { resolve } from 'node:path'
 
 const logger = { debug: () => {}, warn: message => console.log('[warn]', message) }
-const server = new CodexAppServer({ bin: codexBin(), cwd: '/tmp', logger, clientVersion: '0.177.4' })
+const server = new CodexAppServer({
+  bin: codexBin(), cwd: '/tmp', logger,
+  clientVersion: readCodexAnchor(resolve(import.meta.dirname, '../..')).codexVersion,
+})
 
 await server.start()
 const catalog = new ModelCatalog(() => server, () => 60_000)

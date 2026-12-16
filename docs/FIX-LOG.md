@@ -1550,3 +1550,50 @@ Step 2A 还更新了 `README.md` 的 `verify` 步数（17→21）、`probe/READM
 - 文档：README 安装命令同步为 `npm ci --include=peer --no-audit --no-fund`；CHANGELOG 改为每轮策略/runtime roots、v2 指纹绑定/latest turn 校验、兼容证据说明；DETAIL 已同步 v2 隐私披露、restore/idle 最新 turn 校验、旧线程删除限定条件、cwd 配置用于 child start/sessionless 与 `[cwd]` 每轮覆盖。
 - 打包验收：`npm pack --dry-run --json` exit0，16 个 shipping 文件、未知/缺失文件 0；`npm ci --dry-run` exit0；`git diff --check` 通过。全量 `npm run verify` 22 步中 21 绿，唯一红项是 `built output is current`：仓库规则禁止未获明确要求创建 git commit，而该门禁要求 lib 与已提交 HEAD 一致；lib 已由 `npm run build` 与 source 同步，待提交后自然转绿，不放宽/绕过门禁。
 - GPT-6.3-Astra Max 复审 **PASS**（独立核验 12 个 tarball SHA-512、69 个声明文件、25 个 ASAR runtime 摘要；18 项版本守卫负控全部 exit1；锁文件与依赖声明一致；TypeScript 零诊断且内存编译产物与现有 JS 逐字节一致；发布白名单排除 compat/tarball）。非阻断建议：后续可在 guard 中再增加 tarball 内嵌 package.json name/version 的显式断言（本轮已独立验证）。Step 3–5 实现验收通过；正式发布复跑需在取得明确提交要求并提交三份构建产物/新增证据后进行。
+
+## 升级兼容性检查（codex-cli 0.177.4 → 0.178.0）
+
+- **结论**：无需修改 `src/` 运行代码。适配集中在重新生成并钉住 0.178.0 的协议证据、让探针使用同一版本、修复真实升级探针的运行入口，以及更新对应测试夹具。
+- **协议差异**（旧 0.177.4 生成物对 0.178.0 新生成物）：
+  - JSON v2 schema 为 `codex app-server generate-json-schema --experimental`：495 → 499 文件，definitions 909 → 938（新增 31、移除 2）。新增方法/类型主要是账号会话、环境、队列、图片等外围能力；插件只用的 `initialize`、`model/list`、`thread/start|resume|delete|turns/list|section/*`、`turn/start|interrupt` 与消费的通知仍在。
+  - JSON 实验面的 `ThreadTurnsListResponse.data[]` 由 `ThreadTurnsListTurn` 改为 `ThreadListTurn`，其 `items` 元素放宽为 `ThreadListItem`；实验 JSON 的 `ThreadTurnsListParams` 新增可选 `deferImages`。默认非实验 TypeScript 绑定（`codex app-server generate-ts`，817 → 842 文件）仍引用 `ThreadTurnsListTurn`，两个生成面不能混为一谈；该 TS 快照只新增可选 `itemsRevision` 等字段。两种生成物里 `ThreadResumeResponse` 与 `ThreadTurnsListResponse` 都新增可选、可空的 `itemsRevision`。`id`、`status` 等插件读取的字段没有变化；插件不消费 `items` 正文，也不缓存跨 resume 重用的 item pages，因此无需引入 revision 复用状态。旧请求/响应形状仍合法。
+  - 插件实际使用的 `ThreadStartParams/Response`、`ThreadResumeParams`、`TurnStartParams/Response`、`TurnInterruptParams`、`AgentMessageDeltaNotification`、`TurnCompletedNotification`、`ThreadTokenUsageUpdatedNotification`、`ErrorNotification` 与 `SandboxPolicy`（readOnly/workspaceWrite/dangerFullAccess）未出现破坏性字段变化；`TurnStartParams` 只改动了客户端 metadata 相关可选属性。`scripts/check-codex-schema.mjs` 对代表请求、响应、通知与负向形状的校验全部通过。
+- **锚点与探针适配**：
+  - 用真实 `codex-cli 0.178.0` 重新生成并整体替换 `probe/codex-schema`（499 文件）与 `probe/app-server-ts`（842 文件），更新 `probe/codex-schema.anchor.json`（版本、文件数、目录摘要）。`probe/README.md` 修正 JSON schema 的生成命令需带 `--experimental`（与已提交的权威证据一致），TS 仍为默认非实验面。
+  - `scripts/check-codex-schema.mjs` 从 anchor 读取 clientInfo 版本；活跃探针 b0/e0/i1/i2 的 `clientVersion` 改为从 anchor 读取，避免再次出现探针自报旧版本、服务端 userAgent 尾部仍显示 0.177.4 的假漂移；夹具 `cliVersion` 更新到 0.178.0。`scripts/lib/codex-schema.mjs` 与 `scripts/verify.mjs` 的注释改为引用 anchor，不再手写旧版本。
+  - 修复 `probe/scripts/9b-upgrade-compat-check.mjs`：shebang 回到首行可执行；补齐 Step 3 以来 adapter 必需的 `sessionSurface`；空的全新隔离 `CODEX_HOME` 在尚未创建 `threads` 表时按空库计数；CLI 统一走 `codexBin()`；避免空值比较产生假 PASS / `existsSync(undefined)` 警告。它现在是可重复运行的真实升级探针。
+- **真实 CLI 0.178.0 证据**：
+  - `npm run smoke` PASS：服务端 `userAgent = codex_exec/0.178.0 (Mac OS 27.3.0; arm64) dumb (codex_exec; 0.178.0)`，`model/list` 9 个模型，catalog/resolve 正常，子进程正常退出、stderr 0 行。
+  - `probe/scripts/9b-upgrade-compat-check.mjs` 在仅软链 auth 的隔离 CODEX_HOME 中真实跑完：app-server 启动、真实模型回合 `finish stop`、3 个文本 chunk（脚本自动断言文本非空，实际观察值为 `COMPAT_OK`）、state DB 新增恰好 1 个 thread、归入 DSH 组且组未重复、rollout 存在；全部 PASS。
+  - `probe/scripts/i2-policy-matrix-check.mjs --json` 对 0.178.0 实测 `codexVersion/anchorCodexVersion=0.178.0`、`failed=0`，18 arms；新证据 `probe/evidence/policy-matrix-0.178.0.json`。沙箱/权限的实际命令执行结果没有因本轮 CLI 更新回归。
+  - `probe/scripts/i5-adapter-switch-check.mjs --json` 对 0.178.0 实测 `failed=0`，2 个真实 `CodexChatAdapter` 回合（A workspace-write → B workspace-write）：stream finish 均为 stop、真实 commandExecution 的 cwd/exit/输出正确、新根写入成功且旧根写入拒绝；同一 session 保持同一 thread，新证据 `probe/evidence/adapter-switch-0.178.0.json`。
+  - 额外以临时脚本（不提交）在隔离 CODEX_HOME 跑两轮完整历史的真实 adapter 回合，强制第二轮经过 idle 回收：调用序列实际为 `model/list → thread/start → turn/start → thread/resume → thread/turns/list → turn/start`；显式断言 turn/start 共 2 次且两次都指向 resume/list 的同一 threadId、首轮 turnId 等于 `thread/turns/list` 最新项的 id 且该项 status=completed、次轮 turnId 与首轮不同、两轮 finish 均为 stop 且文本精确为 `PONG1`/`PONG2`。真实 0.178.0 `thread/turns/list` 响应含 summary items 与字符串类型 `itemsRevision`，adapter 的恢复校验通过，整个会话只创建 1 个 thread。结果 `REAL RESUME E2E PASS`。
+- **全量门禁与独立残留**：
+  - `npm run verify -- --quiet` 实测 **21/22 PASS**。唯一失败为 `version guard`：其 Codex 行已明确为 `codex 0.178.0 at codex (anchor 0.178.0)`，但 DSH 安装目录下 `dsh-session`、`dsh-settings`、`dsh-sandbox`、`dsh-sandbox-policy` 的 `lib/index.js` 哈希与 `verified-compat.json` 不一致。
+  - 将四处安装文件与 `compat/tarballs` 中的 reviewed rc.2 原包对比，差异都带 `[dsh-purge]` 本地补丁标记（session 的 undefined content 守卫、settings 额外 emit `settings/updated`、sandbox 两处提示文本、sandbox-policy 的策略提示文本），属于本机 DSH 安装运行时被本地 patch 的漂移，不是 Codex 0.178.0 导致，也没有改变插件使用的接口。本轮**没有擅自改写 `verified-compat.json` 的运行时哈希来掩盖该失败**；这仍需要由该门禁的维护者决定是否将这些本地补丁作为新的受审运行时重新签入。因此当前不能宣称整个 `npm run verify` 全绿，但除该独立环境漂移外所有功能与协议检查均通过。
+- **与 Astra 独立复核的共识**：Astra 逐文件核对生成物、工作树 diff、真实证据与 DSH 四处差异，判定 Codex 0.178.0 主路径兼容、无需修改 `src/`；指出非实验 TS 不跟随实验 JSON 改名，以及 9b 的文本断言只保证非空，本记录已据此修正。双方一致决定：保留 DSH version guard 红灯、不重签 `verified-compat.json`、不把 `verify` 说成全绿；如后续再做真实回合实验，优先补 i4 的同线程权限收紧与 runtime roots 残留对照（本轮的 i2/i5/真实 idle resume 已覆盖基本主路径，i4 非本次协议兼容判断的阻断项）。
+
+## DSH 门禁规则校准：本地 `[dsh-purge]` 运行时不再作为默认兼容性失败（2026-12-16）
+
+- **新事实与触发点**：用户明确说明，DSH 安装目录里四处 `[dsh-purge]` 改动是用户自己在 DSH 中安装/配置的本地补丁。此前把安装运行时字节哈希与 `verified-compat.json` 不一致作为默认失败，会让用户每次定制宿主都去改第三方插件清单，混淆“插件是否兼容 DSH 公共接口”与“宿主文件是否保持上游原样”。上一节保留红灯、不擅自重签 manifest 的决定在当时是正确的；用户明确边界后，应修正规则本身，而不是永久保留红灯或重签原厂基线。
+- **旧规则与问题**：
+  1. 固定 12 包、本地/安装版本组合、`package.json` 依赖范围、`engines.dsh`；
+  2. Layer 1：逐文件 SHA-256 本地 `lib/types/**/*.d.ts` 对 manifest；
+  3. Layer 2：vendored reviewed tarball 的 SHA-512、解包声明摘要，并与 manifest 和本地声明比对；
+  4. Layer 3：对实际安装根中的 `lib/index.js` / `src/index.ts` 等固定文件逐个 SHA-256，与 `installedRuntimeFiles` 不同即 `version guard` 失败；
+  5. Codex CLI 版本与 schema anchor。
+  Layer 1/2 与版本检查是插件编译和运行的公共契约证据；Layer 3 只是“安装文件与某次审核的上游快照是否逐字节一致”的完整性诊断。本地 patch、同版本不同打包产物或热修都会使其失败，但字节不同不等于接口不兼容，字节相同也不能证明行为兼容。它应归属宿主发行方或要求可复现原厂构建的 CI，而不是第三方插件的默认安装兼容条件。
+- **与 Astra 的共识（方案 B，拆分兼容性与宿主完整性）**：Astra 独立复核后同意用户意见，推荐默认将 Layer 3 字节差异降级为信息性诊断，另设显式严格模式；不要求用户维护补丁哈希或白名单，也不改动 `verified-compat.json` 的原审核基线（`installedRuntimeFiles`、`verifiedAt`、`schemaVersion` 均不变）。同时承认默认放行的风险边界：同版本宿主若被改坏 API 仍可能不兼容，因此门禁结论只表述为“版本、声明与已覆盖行为通过”，不宣称“所有本地定制已完全兼容”；真实宿主激活/设置/会话集成若需更高保证，应另做针对该定制环境的集成测试。
+- **实现**（`scripts/check-versions.mjs`、`scripts/verify.mjs`）：
+  - 保留固定 12 包、版本、依赖范围、engines、本地声明、reviewed tarball、Codex anchor 全部硬门禁；manifest 记录缺失/键集合不符/哈希格式非法仍失败。
+  - 默认模式：运行时哈希差异逐项记为 `runtimeDrift` 并打印 `runtime baseline differs: N file(s) (informational; pass --strict-runtime to require upstream bytes)`，不加入 `problems`，最终 exit 0 并打印 `version guard ok`。不识别 `[dsh-purge]` 等特殊标记，不对特定文件开白名单；任何同版本文件的字节差异同规则处理。`lib/` 下实际必需入口缺失仍失败；发行包可能省略的 `src/` 可选源码缺失默认只作信息项。
+  - `--strict-runtime`：把运行时字节差异（含可选的 `src/` 缺失）提升回硬失败，供明确要求原厂未改动文件的 CI/发布检查使用。
+  - `scripts/verify.mjs` 成功输出过滤加入 `type-surface verified`、`runtime baseline differs` 与差异路径行，避免普通 verify 静默隐藏诊断；`--quiet` 仍可只打印摘要。
+  - 文档：`docs/DECISIONS-round2.md` D1 更新为兼容契约与宿主完整性分离并记录 2026-12-16 修订；README/README.en 说明默认与 `--strict-runtime` 的区别；CHANGELOG 增加对应说明。
+- **隔离负控（fake DSH 安装根只复制 manifest 所列文件和 dsh package.json，未改真实环境）**：
+  1. 当前用户补丁环境默认模式：exit 0，`type-surface verified`、`runtime baseline differs: 4 file(s)`（session/settings/sandbox/sandbox-policy 的 `lib/index.js`）、`version guard ok`；严格模式 exit 1，准确列出同 4 项 changed。
+  2. 在假安装根的 `dsh-llm/lib/index.js` 追加注释（不在四个 purge 文件内）：默认 exit 0，信息项变为 5 个并包含 `dsh-llm/lib/index.js`；严格 exit 1，列出 5 项 changed。证明规则不是按文件或标记特判放行。
+  3. 删除假安装根可选 `dsh-llm/src/index.ts`：默认 exit 0，信息项 5 个并标 `(optional source absent)`；严格 exit 1，报该文件 unavailable。删除必需的 `dsh-llm/lib/index.js`：默认即 exit 1，报 required installed runtime entry unavailable。
+  4. 假安装根 `dsh-llm/package.json` 版本改为 rc.99：默认 exit 1（installed version mismatch + reviewedTarball.spec mismatch）。临时修改真实本地声明（随后还原）默认仍 exit 1（local declaration files differ + tarball declarations mismatch）；临时破坏 reviewed tarball 字节（随后从 git 还原）默认仍 exit 1（SHA-512 mismatch）。证明版本、声明与 tarball 硬门禁未被放宽。
+  5. 用 reviewed tarball 中四个原厂 `lib/index.js` 重建假安装根的 pristine 基线：默认与严格模式均 exit 0，且无 `runtime baseline differs` 输出，证明原厂基线环境两模式都通过。
+- **最终全量验证**：完整还原后运行 `npm run verify -- --quiet`，**22/22 全部通过、exit 0**；其中 `version guard` PASS，Codex 仍为 0.178.0 匹配 anchor，DSH 12 包类型面已验证，运行时差异仅作信息诊断。`git diff --check` 通过；真实 DSH 安装目录和 `verified-compat.json` 未被修改。Astra 实施前讨论与 lead 达成上述共识，实施后独立复核 **PASS**（确认默认/strict 行为、硬门禁未削弱、无 marker 白名单、文档一致且 manifest 未改）；采纳其非阻断措辞建议，将 README 的严格模式描述精确为“纳入审核基线的运行时文件字节与上游一致”，不夸大为整个宿主安装的完整审计。

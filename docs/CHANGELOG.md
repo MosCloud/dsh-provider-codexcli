@@ -25,6 +25,12 @@ signed-in `codex` CLI.
 - Release verification pins Codex to a reviewed schema anchor and verifies the rc.2 DSH
   runtime against reviewed local declarations and npm tarballs through
   `verified-compat.json`.
+- Verified against `codex-cli 0.178.0`: protocol evidence, schema checks and probes are
+  re-anchored to the new release. Real turns, idle resume and sandbox-policy checks pass
+  without route code changes.
+- The DSH compatibility guard now keeps version, declaration and reviewed-tarball checks
+  strict while reporting local runtime-file differences as informational. Pass
+  `--strict-runtime` to enforce pristine upstream host bytes in CI.
 
 Not in this release: tool calls (the model answers, it does not drive DSH's tools), image
 input, sampling parameters (the CLI protocol has none), and reasoning pass-through.
