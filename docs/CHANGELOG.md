@@ -25,6 +25,11 @@ Multi-session lifecycle and display uniqueness for the `codex-cli-chat` route:
 - Added offline protocol/store/coordinator/ownership/lifecycle probes and updated
   the existing filing, persistence, turn-input and client fixture probes; the full
   gate is now 28 steps. Real CLI/model steps remain explicit and quota-consuming.
+- Updated the reviewed DSH compatibility baseline and development toolchain to
+  `0.3.0-rc.3` (including the reviewed package tarballs and runtime hashes).
+- Cold exact-model resolution now warms a lazy app-server and fills the catalogue
+  before reporting reasoning capabilities, so an explicit `reasoningEffort: low`
+  works on a freshly started headless process instead of racing the catalogue.
 
 ## 0.1.0
 

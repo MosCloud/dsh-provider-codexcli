@@ -44,6 +44,46 @@ const check = (ok, label, detail) => {
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${label.padEnd(22)} ${detail}`)
 }
 
+// Exact-model resolution can be the first thing a cold process asks for:
+// DSH validates an explicit reasoning effort against this metadata before a
+// turn starts. It must warm a lazy child and fill its catalog instead of
+// returning identity-only metadata from an empty snapshot.
+{
+  let warmStarted = false
+  let ensureCalls = 0
+  const coldCatalog = new ModelCatalog(
+    () => (warmStarted ? server : undefined),
+    () => 60_000,
+  )
+  const coldExact = new CodexChatAdapter(
+    { provider: 'codex-cli-chat', displayName: 'probe', serviceTier: 'default' },
+    () => (warmStarted ? server : undefined),
+    coldCatalog,
+    {
+      cwd: () => '/tmp',
+      idleRecycleMs: () => 600_000,
+      maxThreads: () => 8,
+      enabledModels: () => [],
+      ensureServer: async () => {
+        ensureCalls += 1
+        await new Promise(resolve => setTimeout(resolve, 10))
+        warmStarted = true
+        return server
+      },
+      serverStopNotice: () => undefined,
+    },
+    180_000,
+    logger,
+  )
+  const first = await coldExact.resolveModel('codex-cli-chat', 'gpt-6.1-terra')
+  const second = await coldExact.resolveModel('codex-cli-chat', 'gpt-6.1-terra')
+  check(ensureCalls === 1
+    && first.reasoning?.defaultEffort === 'low'
+    && first.reasoning.efforts.some(effort => effort.id === 'low')
+    && second.reasoning?.defaultEffort === 'low',
+  'cold exact metadata', `ensure=${ensureCalls}, efforts=${first.reasoning?.efforts.map(e => e.id).join('/')}`)
+}
+
 // The catalogue advertises exactly what the route serves, so a switched-off
 // model is absent from a selector instead of badged.
 const restricted = await adapter([all[0]]).listModels('codex-cli-chat')
