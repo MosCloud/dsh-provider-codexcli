@@ -178,7 +178,8 @@ export function bindingsPath(): string {
 }
 
 /** Bindings older than this are dropped: their sessions are long gone. */
-const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
+export const BINDING_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
+const MAX_AGE_MS = BINDING_MAX_AGE_MS
 
 /**
  * Read the record, dropping anything unusable.

@@ -75,7 +75,9 @@ class SilentServer {
     }
     if (method === 'thread/start') {
       this.threadCount = (this.threadCount ?? 0) + 1
-      const result = threadStartResponse(`thread-${this.threadCount}`)
+      const result = threadStartResponse(`thread-${this.threadCount}`, {
+        ephemeral: params.ephemeral === true,
+      })
       const invalidResponse = validateResponse('thread/start', result)
       if (invalidResponse.length > 0) {
         failed += 1

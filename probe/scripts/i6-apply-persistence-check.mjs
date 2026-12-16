@@ -54,7 +54,7 @@ function mount(bindingsFile, maxThreads, routes, bin = codexBin()) {
     modelCacheTtlMinutes: { get: () => 60 },
     idleRecycleMinutes: { get: () => 60 },
     maxThreads: { get: () => maxThreads },
-    models: { get: () => ['gpt-6.3-astra'] },
+    models: { get: () => ['gpt-6.1-terra'] },
     threadSection: { get: () => '' },
     refreshToken: { get: () => 0 },
     routes: { get: () => routes },
@@ -106,7 +106,9 @@ async function streamTurn(adapter, messages, sessionId) {
   let turnId
   let threadId
   let finishKind
-  for await (const chunk of adapter.stream({ model: 'gpt-6.3-astra', messages, sessionId })) {
+  for await (const chunk of adapter.stream({
+    model: 'gpt-6.1-terra', reasoningEffort: 'low', messages, sessionId,
+  })) {
     if (chunk.type === 'text-delta') text += chunk.text
     if (chunk.type === 'finish') {
       finishKind = chunk.reason?.kind
@@ -127,78 +129,54 @@ try {
     failed += 1
     if (!jsonMode) console.log(`FAIL  cannot read an exact codex-cli version from ${JSON.stringify(versionText)}`)
   } else {
-    // --- 1. recycle before any debounce flush keeps dormant A --------------------
+    // --- 1. immediate durable commits keep dormant A across local recycle --------
     const file1 = join(root, 'bindings-1.json')
     const routes1 = {
       'codex-cli-chat': { displayName: 'probe', tools: false, serviceTier: 'default' },
-    }
-    const realSetTimeout = globalThis.setTimeout
-    const realClearTimeout = globalThis.clearTimeout
-    const fakeHandles = new Set()
-    const capturedTimers = []
-    globalThis.setTimeout = (fn, delay, ...args) => {
-      if (delay === 1_000 && typeof fn === 'function' && String(fn).includes('saveState')) {
-        const handle = { unref() {}, ref() {} }
-        fakeHandles.add(handle)
-        capturedTimers.push({ fn, args })
-        return handle
-      }
-      return realSetTimeout(fn, delay, ...args)
-    }
-    globalThis.clearTimeout = handle => {
-      if (fakeHandles.delete(handle)) return
-      realClearTimeout(handle)
     }
     let a
     let b1
     let b2
     let first
+    let immediate
     let afterDispose
-    try {
-      first = mount(file1, 1, routes1)
-      active = first
-      a = await streamTurn(first.adapters[0], [user('Reply with exactly: A1')], 'session-a')
-      b1 = await streamTurn(first.adapters[0], [user('Reply with exactly: B1')], 'session-b')
-      b2 = await streamTurn(
-        first.adapters[0],
-        [user('Reply with exactly: B1'), assistant(b1.text), user('Reply with exactly: B2')],
-        'session-b',
-      )
-      const threads = first.adapters[0].threads
-      check(a.finishKind === 'stop' && b1.finishKind === 'stop' && b2.finishKind === 'stop',
-        'maxThreads=1 A1→B1→B2 all complete', JSON.stringify({ a: a.finishKind, b1: b1.finishKind, b2: b2.finishKind }))
-      check(capturedTimers.length === 1 && !existsSync(file1)
-        && threads?.has('session-a') === false && threads?.has('session-b') === true,
-      'before the first controlled flush: zero disk writes, A evicted, B live',
-      JSON.stringify({ captured: capturedTimers.length, fileExists: existsSync(file1), aInMemory: threads?.has('session-a'), bInMemory: threads?.has('session-b') }))
-      capturedTimers[0]?.fn(...(capturedTimers[0]?.args ?? []))
-      await sleep(250)
-      const firstFlush = readBindings(file1)
-      check(firstFlush.v === 2 && firstFlush.bindings?.['session-a']?.threadId === a.threadId
-        && firstFlush.bindings?.['session-b']?.threadId === b2.threadId
-        && firstFlush.bindings?.['session-a']?.lastTurnId === a.turnId
-        && firstFlush.bindings?.['session-b']?.lastTurnId === b2.turnId,
-      'the first flush after A is already recycled persists both session-a and session-b',
-      JSON.stringify({
-        sessions: Object.keys(firstFlush.bindings ?? {}).sort(),
-        aTurn: firstFlush.bindings?.['session-a']?.lastTurnId === a.turnId,
-        bTurn: firstFlush.bindings?.['session-b']?.lastTurnId === b2.turnId,
-      }))
-      await first.dispose()
-      active = undefined
-      afterDispose = readBindings(file1)
-      results.push({
-        arm: 'apply-recycle-before-flush',
-        finish: [a.finishKind, b1.finishKind, b2.finishKind],
-        firstFlushSessions: Object.keys(firstFlush.bindings ?? {}).sort(),
-        firstFlushA: redact(firstFlush.bindings?.['session-a']?.lastTurnId),
-        firstFlushB: redact(firstFlush.bindings?.['session-b']?.lastTurnId),
-        sessionsAfterDispose: Object.keys(afterDispose.bindings ?? {}).sort(),
-      })
-    } finally {
-      globalThis.setTimeout = realSetTimeout
-      globalThis.clearTimeout = realClearTimeout
-    }
+    first = mount(file1, 1, routes1)
+    active = first
+    a = await streamTurn(first.adapters[0], [user('Reply with exactly: A1')], 'session-a')
+    b1 = await streamTurn(first.adapters[0], [user('Reply with exactly: B1')], 'session-b')
+    b2 = await streamTurn(
+      first.adapters[0],
+      [user('Reply with exactly: B1'), assistant(b1.text), user('Reply with exactly: B2')],
+      'session-b',
+    )
+    const threads = first.adapters[0].threads
+    check(a.finishKind === 'stop' && b1.finishKind === 'stop' && b2.finishKind === 'stop',
+      'maxThreads=1 A1→B1→B2 all complete', JSON.stringify({ a: a.finishKind, b1: b1.finishKind, b2: b2.finishKind }))
+    check(existsSync(file1) && threads?.has('session-a') === false && threads?.has('session-b') === true,
+      'each completed turn is durably written immediately; local A is still evicted while B stays live',
+      JSON.stringify({ fileExists: existsSync(file1), aInMemory: threads?.has('session-a'), bInMemory: threads?.has('session-b') }))
+    immediate = readBindings(file1)
+    check(immediate.v === 2 && immediate.bindings?.['session-a']?.threadId === a.threadId
+      && immediate.bindings?.['session-b']?.threadId === b2.threadId
+      && immediate.bindings?.['session-a']?.lastTurnId === a.turnId
+      && immediate.bindings?.['session-b']?.lastTurnId === b2.turnId,
+    'immediate store file contains both recycled session-a and live session-b latest commits',
+    JSON.stringify({
+      sessions: Object.keys(immediate.bindings ?? {}).sort(),
+      aTurn: immediate.bindings?.['session-a']?.lastTurnId === a.turnId,
+      bTurn: immediate.bindings?.['session-b']?.lastTurnId === b2.turnId,
+    }))
+    await first.dispose()
+    active = undefined
+    afterDispose = readBindings(file1)
+    results.push({
+      arm: 'apply-immediate-durable-recycle',
+      finish: [a.finishKind, b1.finishKind, b2.finishKind],
+      immediateSessions: Object.keys(immediate.bindings ?? {}).sort(),
+      immediateA: redact(immediate.bindings?.['session-a']?.lastTurnId),
+      immediateB: redact(immediate.bindings?.['session-b']?.lastTurnId),
+      sessionsAfterDispose: Object.keys(afterDispose.bindings ?? {}).sort(),
+    })
     check(afterDispose?.v === 2 && afterDispose.bindings?.['session-a']?.threadId === a.threadId
       && afterDispose.bindings?.['session-b']?.threadId === b2.threadId
       && afterDispose.bindings?.['session-a']?.lastTurnId === a.turnId

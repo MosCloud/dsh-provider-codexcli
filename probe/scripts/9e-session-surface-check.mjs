@@ -63,12 +63,15 @@ function makeServer({ threadProfile, resumeProfile } = {}) {
       }
       if (method === 'thread/start') {
         seq += 1
-        const result = threadStartResponse(`thread-${seq}`)
+        const result = threadStartResponse(`thread-${seq}`, {
+          ephemeral: params.ephemeral === true,
+          cwd: params.cwd ?? '/tmp',
+        })
         if (threadProfile !== undefined) result.activePermissionProfile = threadProfile
         return checkedResponse(method, result)
       }
       if (method === 'thread/resume') {
-        const result = threadResumeResponse(params.threadId)
+        const result = threadResumeResponse(params.threadId, { ephemeral: false })
         if (resumeProfile !== undefined) result.activePermissionProfile = resumeProfile
         return checkedResponse(method, result)
       }

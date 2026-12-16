@@ -91,7 +91,9 @@ class FakeServer {
       }
       this.threads += 1
       this.threadStarts.push(params.model)
-      return checkedResponse(method, threadStartResponse(`thread-${this.threads}`))
+      return checkedResponse(method, threadStartResponse(`thread-${this.threads}`, {
+        ephemeral: params.ephemeral === true,
+      }))
     }
     if (method === 'turn/interrupt') {
       this.interrupts.push({ threadId: params.threadId, turnId: params.turnId })
@@ -293,18 +295,19 @@ check(last()?.text === 'User: hello\n\nAssistant: ok\n\nUser: second\n\nAssistan
   && last()?.threadId === 'thread-3',
   'the retry still has the message', `-> ${JSON.stringify(last())}`)
 
-// 4b. A rebuild abandons the old thread, and asks for it to be deleted. The call is
-//     best effort: an unsupported child must not fail the turn.
-// Only the thread abandoned by the step-2 rebuild has been deleted so far: the
-// rejected turn marked thread-2 dirty/not eligible, so its replacement did not delete it.
-check(JSON.stringify(server.deleted) === JSON.stringify(['thread-1']),
-  'only abandoned threads are deleted', `-> ${JSON.stringify(server.deleted)}`)
+// 4b. A rebuild abandons the old thread in the local binding, but v0.1.1 never
+//     deletes or archives it automatically. Failed/rejected candidates also remain
+//     untouched; only explicit presentation retirement (with manager) may move old
+//     committed threads, and retirement never deletes.
+check(server.deleted.length === 0,
+  'no abandoned thread is deleted automatically', `-> ${JSON.stringify(server.deleted)}`)
 
 // 5. A shorter history (compaction) no longer matches the thread: rebuild.
 await turn(adapter, [system('be brief'), user('hello')], S)
 check(last()?.threadId === 'thread-4' && last()?.text === 'User: hello',
   'a compacted history rebuilds the thread', `-> ${JSON.stringify(last())}`)
-check(server.deleted.includes('thread-3'), 'the abandoned thread is deleted', `-> ${JSON.stringify(server.deleted)}`)
+check(server.deleted.length === 0 && !server.deleted.includes('thread-3'),
+  'compacted/abandoned thread is not deleted', `-> ${JSON.stringify(server.deleted)}`)
 
 // 6. Several fresh messages are joined in one turn.
 await turn(adapter, [system('be brief'), user('hello'), assistant(), user('a'), user('b')], S)
@@ -497,8 +500,8 @@ check(server.threads - threadsBefore === 3 && server.deleted.length - deletionsB
   'each failed attempt rebuilds without deleting',
   `-> +${server.threads - threadsBefore} threads, +${server.deleted.length - deletionsBefore} deletes`)
 await turn(bounded, boundedMessages, 'session-bounded')
-check(server.threads - threadsBefore === 4 && server.deleted.length - deletionsBefore === 1,
-  'recovery deletes only the verified superseded thread',
+check(server.threads - threadsBefore === 4 && server.deleted.length - deletionsBefore === 0,
+  'recovery leaves the superseded thread in place (no automatic delete)',
   `-> +${server.threads - threadsBefore} threads, +${server.deleted.length - deletionsBefore} deletes`)
 
 // 11g. A turn that dies without a terminal frame carries the reason the child was

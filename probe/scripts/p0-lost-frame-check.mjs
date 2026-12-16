@@ -59,7 +59,12 @@ async function run(turnStart, idleTimeoutMs = 2_000, options = {}) {
         failures += 1
         console.log(`FAIL  schema-invalid request ${method}: ${invalid.join('; ')}`)
       }
-      if (method === 'thread/start') { seq += 1; return checkedResponse(method, threadStartResponse(`thread-${seq}`)) }
+      if (method === 'thread/start') {
+        seq += 1
+        return checkedResponse(method, threadStartResponse(`thread-${seq}`, {
+          ephemeral: params.ephemeral === true,
+        }))
+      }
       if (method === 'thread/resume') return checkedResponse(method, threadResumeResponse(params.threadId))
       if (method === 'thread/turns/list') return checkedResponse(method, { data: [] })
       if (method === 'turn/start') {

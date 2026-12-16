@@ -23,15 +23,21 @@
 ## 2. 模块职责
 
 ```text
-src/index.ts        Bundle 入口：注册 model route/adapter、解析配置、管理持久化
-                    bindings 与进程/目录生命周期；对外发布设置与连接状态
+src/index.ts        Bundle 入口：注册 model route/adapter、解析配置、共享 durable store/
+                    coordinator/placement manager 与进程/目录生命周期；对外发布设置与连接状态
 src/adapter.ts      CodexChatAdapter（LlmAdapter）：模型路由、历史快照/摘要、
-                    文件策略与 cwd 解析、线程绑定/重建、turn 流式、取消/超时、usage
+                    文件策略与 cwd 解析、线程绑定/重建/辅助隔离、turn 流式、取消/超时、usage
+src/binding-store.ts 绑定+placement ledger 的原子存储、per-session CAS、journal/Durable ack、
+                    文件级只读保护与跨实例持久化
+src/placement.ts    持久 placement/scope/pending/journal 类型与严格校验
+src/session-coordinator.ts 共享 session gate、server generation、attemptedDirty 与进程内 clean registry
+src/placement-manager.ts 展示生命周期：section 解析/屏障、候选 H staging、成功提交后 promote、
+                    旧受管线程 retire、不确定 RPC 回读与恢复隔离；不删除/归档
 src/appserver.ts    单个长驻 codex app-server 子进程：启动参数、JSON-RPC 帧/请求关联、
-                    反向请求默认拒绝、超时/退出清理
+                    反向请求默认拒绝、detached 请求终态观察、超时/退出清理
 src/catalog.ts      将 codex model/list + 本机 models_cache.json 映射为 DSH 模型/推理档位
-src/bindings.ts     持久化线程绑定（当前 v2）：规范历史指纹、回答指纹、turn id、LRU 时间；
-                    仅存指纹/ids，不存对话明文；原子写入，权限 0600
+src/bindings.ts     v2 绑定类型/规范历史指纹与旧文件兼容工具（探针与维护脚本仍用）；
+                    生产端持久化与 CAS 统一走 src/binding-store.ts
 client.js           设置页与连接状态 UI（随包跟踪的客户端 bundle）
 cordis.patch.yml    Bundle 默认 patch：挂载 provider 与 codex-cli-chat 配置
 ```
@@ -49,7 +55,7 @@ DSH Agent loop
        │               sandbox、approvalPolicy:'never'、serviceTier；不带 dynamicTools
        ├─ turn/start：输入文本、model、cwd、sandboxPolicy、effort
        ├─ 消费 Codex 通知：agentMessage delta、token usage、turn completed 等
-       ├─ 流式交付正文；仅在 finish 完整交付成功后提交 binding
+       ├─ 流式交付正文；仅在 finish 完整交付成功后提交 binding+placement（durable ack）
        ├─ 取消/错误/提前断开走 interrupt/清理，不提交成功
        └─ 产出 DSH StreamChunk（text-delta、usage、finish）
 ```
@@ -59,14 +65,17 @@ DSH Agent loop
 - **文件策略**：DSH 的 `read-only` / `workspace-write` / `danger-full-access` 每轮显式映射到
   Codex `sandboxPolicy`；每轮携带 `cwd` 与 `runtimeWorkspaceRoots:[cwd]`，让目录/权限变化在下一轮
   生效。`approvalPolicy` 固定 `never`，DSH 不参与 Codex 原生工具审批。
-- **线程复用**：同一 DSH session 对应一个持久 Codex thread；`maxThreads` 只移出本进程的绑定缓存，
-  不直接删除 CLI 中已有 thread。绑定缺失或不匹配时新建 thread 并重发历史；成功替换后，仅在旧
-  thread 的最新 completed turn 仍与记录的 turn 匹配并完成校验时，才可能发送 `thread/delete`，
-  否则保留为读者自己的 CLI 会话。
-- **并发**：当前主线仅按 `sessionId` 决定是否使用持久 thread；同一 session 同时只允许一个 turn，
-  其他带同 `sessionId` 的请求（包括 `purpose` 辅助调用）会共用线程/绑定并受 `running` 锁约束。
-  无 `sessionId` 的调用才各自 ephemeral。独立的 `purpose` 辅助路径是 v0.1.2 的计划，尚未实现
-  （见 [ROADMAP.md](ROADMAP.md)）。
+- **线程复用与展示**：同一 DSH session 对应一个持久 Codex thread；`maxThreads` 只移出本进程缓存，
+  持久 store 记录不丢。绑定缺失/不匹配时新建 thread 并重发历史；v0.1.1 不再自动 `thread/delete`
+  或 archive。普通受管候选先在 `<threadSection> · 历史` staging，完整回答交付且 binding+placement
+  durable ack、回读确认后才 promote 到配置的 S；换代时仅 clean、completed、精确 turnId 且无用户
+  接管/scope 变化的旧受管线程才 retire 到 H。已有受管记录时的失败/取消/未知保留并记未决；
+  首次失败/取消及 legacy 绑定原样保留，不创建管理记录。
+- **并发与辅助隔离**：同一 session 的普通带 `sessionId` turn 由共享 gate 串行；辅助 purpose 与
+  sessionless 调用使用独立 ephemeral thread，不占 binding、pool、session gate 或 placement，也不
+  参与分组；辅助 purpose 取消/超时按所有权 interrupt 而不停止共享 child。sessionless 普通聊天
+  仍走 chat 路径（包括其取消/超时行为），不因无 `sessionId` 就当作辅助 purpose。只读、环境事实
+  与上下文投影增量仍属 v0.1.2 后续范围（见 [ROADMAP.md](ROADMAP.md)）。
 - **协议升级**：Codex app-server 的协议 schema 由生成的证据锚定；更新 CLI 不靠猜字段。
   流程见 [`CODEX-UPGRADE.md`](CODEX-UPGRADE.md)。
 
@@ -76,17 +85,20 @@ DSH Agent loop
 - CLI 协议不提供采样参数（`temperature`/`top_p`/`max_tokens`/`stop`）；推理内容不透传。
 - 原生工具执行不受 DSH 审批/日志管理；`danger-full-access` 包含 `~/.codex/auth.json`。
 - DSH 的 `options.tools` 当前不发送给 Codex，但 DSH UI/上下文估算仍会记录并统计这些工具定义。
-- 当前绑定格式是 **v2**；历史绑定升级/迁移规则由 `src/bindings.ts` 与对应探针固定。
+- 当前绑定格式是 **v2**；存储文件同时包含顶层 placement ledger（scope、pending、inFlight journal），
+  旧纯 v2 文件合法可读且不追认为受管；损坏/未知 placement 保留原样并禁用管理。完整原子语义由
+  `src/binding-store.ts`、`src/placement.ts` 与对应探针固定。
 
 ## 5. 验证与证据
 
-`npm run verify` 是交付门禁（当前 **23 步**，以 `scripts/verify.mjs` 为准）。**完整 verify 包含
+`npm run verify` 是交付门禁（当前 **28 步**，以 `scripts/verify.mjs` 为准）。**完整 verify 包含
 真实 CLI/模型回合（例如 `9a-thread-filing-check`），会通过本机 Codex 登录态产生推理请求，
 可能消耗账户额度**；它不是完全离线/零模型测试：
 
 - 源码类型检查与构建、`lib/` 与源码一致性；
 - DSH 版本/声明/tarball 兼容基线（`compat/`、`verified-compat.json`）；
 - Codex 协议 schema 自检与升级探针自检；
+- v0.1.1 离线假服务/存储探针：协议契约、辅助所有权、store 契约、执行协调器、展示生命周期；
 - 假/真实 CLI 冒烟、模型策略、会话输入、绑定恢复/持久化、策略应用、RPC deadline；
 - 客户端渲染烟测、设置页实时检查、安装包形态、fixture 摘要。
 
@@ -116,7 +128,9 @@ DSH Agent loop
 
 ## 7. 后续演进的稳定边界
 
-- `v0.1.2` 计划在不改变外部路由名称的前提下，把请求上下文投影与辅助请求隔离做成独立基础；
-  当前仍是待实施计划，公开高层范围见 [ROADMAP.md](ROADMAP.md)。
+- `v0.1.1` 在不改变外部路由名称和权限语义的前提下，实现共享 durable store/协调器、辅助请求
+  所有权隔离与受管展示生命周期：同一 session 稳定复用/安全换代，成功提交的线程唯一进入 S，
+  旧受管线程按证据退休到 H，且不自动删除/归档；公开高层范围见 [ROADMAP.md](ROADMAP.md)。
+- `v0.1.2` 计划在其后处理请求上下文投影以及辅助请求的只读/上下文处理；当前尚未实现。
 - `v0.2.0` 计划新增本地可点击的 Codex 子智能体路由；本仓库当前**不包含**该实现。
 - 后续拆分适配器、整理文档/测试目录的候选项记录在本地开发清单，不构成本文承诺的接口。

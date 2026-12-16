@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.1.1
+
+Multi-session lifecycle and display uniqueness for the `codex-cli-chat` route:
+
+- Managed per-session bindings plus a versioned placement ledger share the durable
+  `codex-cli-bindings.json` file. Writes are atomic, compared per session, and every
+  committed turn requires an exact durable ack; failed or unknown acks never advance
+  local binding, display state or exported bindings.
+- A new managed chat candidate is staged in `<threadSection> · 历史` and promoted to
+  `threadSection` (default `DSH`) only after a complete delivered answer commits with
+  confirmation. A replaced managed thread is retired to the history group only with
+  clean evidence, matching generation/turn/status, current scope and readback after
+  any ambiguous RPC outcome. The route no longer sends `thread/delete` or
+  `thread/archive`; failures, cancellation, external changes, unknown outcomes and
+  legacy bindings stay conservatively untouched.
+- Auxiliary purposes and sessionless calls no longer share a chat binding, session
+  gate, pool slot or display placement; auxiliary purposes run on fresh ephemeral
+  threads. Setting `threadSection` to an empty string disables display management
+  while ordinary binding persistence and resume continue to work.
+- Version-2 bindings remain compatible; legacy bindings are never retroactively
+  managed. Placement ambiguity, unavailable sections, user changes and interrupted
+  journals are preserved or isolated rather than guessed.
+- Added offline protocol/store/coordinator/ownership/lifecycle probes and updated
+  the existing filing, persistence, turn-input and client fixture probes; the full
+  gate is now 28 steps. Real CLI/model steps remain explicit and quota-consuming.
+
 ## 0.1.0
 
 First release. One route, `codex-cli-chat`, serving OpenAI models through the locally

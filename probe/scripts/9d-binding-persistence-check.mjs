@@ -10,6 +10,10 @@
 import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { isDeepStrictEqual } from 'node:util'
 import { CodexChatAdapter } from '../../lib/adapter.js'
+import { BindingStore } from '../../lib/binding-store.js'
+import { SessionCoordinator } from '../../lib/session-coordinator.js'
+import { PlacementManager } from '../../lib/placement-manager.js'
+import { isPlacementSession } from '../../lib/placement.js'
 import {
   FORMAT_VERSION, assistantDigest, historyDigest, isPersistedBinding,
   loadBindings, mergeBindings, messageDigest, saveBindings,
@@ -22,6 +26,7 @@ process.env.DSH_CODEXCLI_BINDINGS = FILE
 rmSync(FILE, { force: true })
 
 let failures = 0
+const finishViolations = []
 const check = (ok, label, detail = '') => {
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}${detail === '' ? '' : `  ${detail}`}`)
   if (!ok) failures += 1
@@ -34,6 +39,9 @@ function makeServer({
   let seq = 0
   let turnSeq = turnStart
   const calls = []
+  const threads = new Map()
+  const sections = []
+  let sectionSeq = 0
   const listeners = []
   const emit = (method, params) => { for (const listener of listeners) listener(method, params) }
   const checkedResponse = (method, result) => {
@@ -48,6 +56,8 @@ function makeServer({
     running: true,
     userAgent: 'stub/0.0.0',
     calls,
+    threads,
+    sections,
     failTurns: 0,
     rejectTurns: 0,
     holdTurnForAbort: false,
@@ -79,11 +89,20 @@ function makeServer({
       }
       if (method === 'thread/start') {
         seq += 1
-        return checkedResponse(method, threadStartResponse(`thread-${seq}`))
+        const id = `thread-${seq}`
+        threads.set(id, {
+          id, cwd: params.cwd ?? '/tmp', ephemeral: params.ephemeral === true, section: null,
+        })
+        return checkedResponse(method, threadStartResponse(id, {
+          cwd: params.cwd ?? '/tmp', ephemeral: params.ephemeral === true,
+        }))
       }
       if (method === 'thread/resume') {
         if (server.resumeFails) throw new Error(`thread not found: ${params.threadId}`)
-        return checkedResponse(method, threadResumeResponse(params.threadId))
+        const thread = threads.get(params.threadId)
+        return checkedResponse(method, threadResumeResponse(params.threadId, {
+          cwd: thread?.cwd ?? '/tmp', ephemeral: thread?.ephemeral ?? false,
+        }))
       }
       if (method === 'thread/turns/list') {
         if (server.turnsListFails) throw new Error('turns list unavailable')
@@ -93,15 +112,52 @@ function makeServer({
         }]
         return checkedResponse(method, { data })
       }
+      if (method === 'thread/list') {
+        let rows = [...threads.values()]
+        if (Array.isArray(params.includedThreadIds)) {
+          const wanted = new Set(params.includedThreadIds)
+          rows = rows.filter(thread => wanted.has(thread.id))
+        }
+        if (Object.hasOwn(params, 'sectionId')) {
+          rows = rows.filter(thread => (thread.section?.id ?? null) === params.sectionId)
+        }
+        const limit = params.limit ?? rows.length
+        return checkedResponse(method, {
+          data: rows.slice(0, limit).map(thread => {
+            const base = threadStartResponse(thread.id, {
+              cwd: thread.cwd, ephemeral: thread.ephemeral,
+            }).thread
+            return {
+              ...base,
+              section: thread.section === null ? null : { id: thread.section.id, name: thread.section.name },
+              sectionEnteredAt: null,
+            }
+          }),
+          nextCursor: null,
+          backwardsCursor: null,
+        })
+      }
       if (method === 'thread/delete') return checkedResponse(method, {})
-      if (method === 'threadSection/list') return checkedResponse(method, { data: [] })
+      if (method === 'threadSection/list') {
+        return checkedResponse(method, {
+          data: sections.map(section => ({ ...section })),
+          nextCursor: null,
+        })
+      }
       if (method === 'threadSection/create') {
-        return checkedResponse(method, { section: { id: 'section-1', name: 'DSH' } })
+        sectionSeq += 1
+        const section = { id: `section-${sectionSeq}`, name: params.name, appearance: null }
+        sections.push(section)
+        return checkedResponse(method, { section: { ...section } })
       }
       if (method === 'thread/section/move') {
         if (server.holdSectionMove) {
           server.holdSectionMove = false
           await new Promise(resolve => { server.releaseSectionMove = resolve })
+        }
+        const thread = threads.get(params.threadId)
+        if (thread !== undefined) {
+          thread.section = sections.find(section => section.id === params.sectionId) ?? null
         }
         return checkedResponse(method, {})
       }
@@ -151,11 +207,58 @@ function makeServer({
       }
       return {}
     },
+    requestDetached(method, params) {
+      calls.push({ method, params })
+      const invalid = validateRequest(method, params)
+      if (invalid.length > 0) {
+        failures += 1
+        console.log(`FAIL  schema-invalid request ${method}: ${invalid.join('; ')}`)
+      }
+      const response = value => Promise.resolve({ kind: 'response', value: checkedResponse(method, value) })
+      const unfinishedTermination = new Promise(() => {})
+      if (method === 'threadSection/list') {
+        return {
+          state: 'sent',
+          terminal: response({ data: sections.map(section => ({ ...section })), nextCursor: null }),
+          serverTerminated: unfinishedTermination,
+        }
+      }
+      if (method === 'threadSection/create') {
+        sectionSeq += 1
+        const section = { id: `section-${sectionSeq}`, name: params.name, appearance: null }
+        sections.push(section)
+        return {
+          state: 'sent',
+          terminal: response({ section: { ...section } }),
+          serverTerminated: unfinishedTermination,
+        }
+      }
+      if (method === 'thread/section/move') {
+        const apply = () => {
+          const thread = threads.get(params.threadId)
+          if (thread !== undefined) {
+            thread.section = sections.find(section => section.id === params.sectionId) ?? null
+          }
+          return checkedResponse(method, {})
+        }
+        if (server.holdSectionMove) {
+          server.holdSectionMove = false
+          const terminal = new Promise((resolve) => {
+            server.releaseSectionMove = () => { resolve({ kind: 'response', value: apply() }) }
+          })
+          return { state: 'sent', terminal, serverTerminated: unfinishedTermination }
+        }
+        return { state: 'sent', terminal: response(apply()), serverTerminated: unfinishedTermination }
+      }
+      return { state: 'not_sent' }
+    },
   }
   return server
 }
 
-function makeAdapter(server, { idleRecycleMs = 600_000, maxThreads = 64, threadSection = '' } = {}) {
+function makeAdapter(server, {
+  idleRecycleMs = 600_000, maxThreads = 64, threadSection = '', extraRuntime = {},
+} = {}) {
   return new CodexChatAdapter(
     { provider: 'codex-cli-chat', displayName: 'probe', serviceTier: 'default' },
     () => server,
@@ -169,6 +272,7 @@ function makeAdapter(server, { idleRecycleMs = 600_000, maxThreads = 64, threadS
       threadSection: () => threadSection,
       ensureServer: async () => server,
       serverStopNotice: () => undefined,
+      ...extraRuntime,
     },
     30_000,
     { warn: () => {}, debug: () => {} },
@@ -180,16 +284,48 @@ const assistant = (text = 'ok') => ({ role: 'assistant', content: [{ type: 'text
 const system = text => ({ role: 'system', content: [{ type: 'text', text }] })
 const turn = async (adapter, messages, sessionId, options = {}) => {
   let reason
+  let finishCount = 0
   for await (const chunk of adapter.stream({
     model: 'gpt-6.3-astra', messages, sessionId, ...options,
   })) {
-    if (chunk.type === 'finish') reason = chunk.reason
+    if (chunk.type === 'finish') {
+      reason = chunk.reason
+      finishCount += 1
+    }
+  }
+  if (finishCount !== 1) {
+    finishViolations.push({ sessionId, finishCount, reason })
   }
   return reason?.kind
 }
 const methodCalls = (server, method) => server.calls.filter(call => call.method === method)
 const inputOf = call => call.params?.input?.[0]?.text ?? ''
 const isSha = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)
+const MANAGED_FILE = '/tmp/codexcli-binding-lifecycle-check.json'
+
+async function makeManagedAdapter(server, { file = MANAGED_FILE, scope = 'DSH', reset = false } = {}) {
+  if (reset) rmSync(file, { force: true })
+  const store = new BindingStore({ filePath: file, timeoutMs: 500 })
+  const loaded = await store.load()
+  if (!loaded.storeReadable) throw new Error('managed probe store unreadable')
+  const coordinator = new SessionCoordinator(store)
+  const warnings = []
+  const manager = new PlacementManager({
+    store, coordinator, logger: { warn: message => warnings.push(message), debug: () => {} },
+    scopeName: () => scope, callTimeoutMs: 250, reconcileBudgetMs: 800,
+  })
+  const adapter = makeAdapter(server, {
+    idleRecycleMs: 600_000,
+    threadSection: scope,
+    extraRuntime: {
+      sessionCoordinator: coordinator,
+      placementManager: manager,
+      bindingsReady: async () => {},
+    },
+  })
+  adapter.importBindings(store.getBindings())
+  return { adapter, store, loaded, coordinator, manager, warnings }
+}
 
 // --- 0. canonical history encoder properties -------------------------------------
 {
@@ -478,7 +614,8 @@ let restartBinding
 {
   const server = makeServer()
   server.holdSectionMove = true
-  const adapter = makeAdapter(server, { threadSection: 'DSH' })
+  const managed = await makeManagedAdapter(server, { file: MANAGED_FILE, reset: true })
+  const { adapter, store } = managed
   const controller = new AbortController()
   const firstRun = (async () => {
     try {
@@ -499,23 +636,172 @@ let restartBinding
   server.releaseSectionMove?.()
   server.releaseSectionMove = null
   const cancelError = await firstRun
+  const stageMoves = methodCalls(server, 'thread/section/move')
   check(reachedMove && cancelError !== undefined
     && methodCalls(server, 'thread/start').length === 1
     && methodCalls(server, 'turn/start').length === 0
-    && adapter.exportBindings()['session-cancel-after-thread'] === undefined,
-  'cancellation after thread/start and before turn/start leaves an uncommitted, unexported thread',
-  JSON.stringify({ reachedMove, error: String(cancelError?.message ?? cancelError), starts: methodCalls(server, 'thread/start').length }))
+    && adapter.exportBindings()['session-cancel-after-thread'] === undefined
+    && store.getBindings()['session-cancel-after-thread'] === undefined
+    && store.getPlacement('session-cancel-after-thread') === undefined
+    && stageMoves.length === 1
+    && server.threads.get('thread-1')?.section?.name === 'DSH · 历史'
+    && methodCalls(server, 'thread/delete').length === 0,
+  'cancellation after thread/start and before turn/start stages only H; no turn/commit/placement/delete',
+  JSON.stringify({
+    reachedMove, error: String(cancelError?.message ?? cancelError),
+    starts: methodCalls(server, 'thread/start').length,
+    moves: stageMoves.map(call => call.params),
+    candidate: server.threads.get('thread-1')?.section?.name,
+  }))
   await turn(adapter, [system('new-system'), user('q')], 'session-cancel-after-thread')
   const starts = methodCalls(server, 'thread/start')
   const asks = methodCalls(server, 'turn/start')
   const committed = adapter.exportBindings()['session-cancel-after-thread']
+  const placement = store.getPlacement('session-cancel-after-thread')
   check(starts.length === 2 && starts[1].params.baseInstructions === 'new-system'
     && asks.length === 1 && asks[0].params.threadId === 'thread-2'
     && inputOf(asks[0]) === 'User: q'
     && committed?.threadId === 'thread-2'
-    && committed?.frontierDigest === historyDigest({ system: 'new-system', messages: [user('q')] }),
-  'retry with changed system after that cancellation rebuilds a new thread with the new base/digest',
-  JSON.stringify({ starts: starts.map(call => call.params.baseInstructions), asks: asks.map(call => call.params.threadId), committed }))
+    && committed?.frontierDigest === historyDigest({ system: 'new-system', messages: [user('q')] })
+    && placement?.confirmedCurrent?.threadId === 'thread-2'
+    && placement.pendingPromotion === null
+    && server.threads.get('thread-2')?.section?.name === 'DSH'
+    && server.threads.get('thread-1')?.section?.name === 'DSH · 历史'
+    && methodCalls(server, 'thread/delete').length === 0,
+  'retry with changed system stages a fresh H candidate, promotes only committed thread-2 to S, leaves old in H (no delete)',
+  JSON.stringify({
+    starts: starts.map(call => call.params.baseInstructions),
+    asks: asks.map(call => call.params.threadId), committed, placement,
+    sections: [...server.threads.values()].map(thread => [thread.id, thread.section?.name ?? null]),
+  }))
+  store.close()
+}
+{
+  const server = makeServer()
+  const managed = await makeManagedAdapter(server, {
+    file: '/tmp/codexcli-binding-ack-failure-check.json', reset: true,
+  })
+  const { adapter, store } = managed
+  const origCommit = store.commitBinding.bind(store)
+  let failed = false
+  store.commitBinding = async (input) => {
+    if (!failed && input.placement !== undefined) {
+      failed = true
+      return { ok: false, code: 'write_failed', detail: 'injected placement ack failure' }
+    }
+    return await origCommit(input)
+  }
+  let text = ''
+  let finish
+  let finishCount = 0
+  for await (const chunk of adapter.stream({
+    model: 'gpt-6.3-astra', messages: [user('q1')], sessionId: 'session-ack-failure',
+  })) {
+    if (chunk.type === 'text-delta') text += chunk.text
+    if (chunk.type === 'finish') {
+      finish = chunk.reason
+      finishCount += 1
+    }
+  }
+  const firstMoves = methodCalls(server, 'thread/section/move').map(call => call.params)
+  check(failed && text === 'ok' && finish?.kind === 'stop' && finishCount === 1
+    && adapter.exportBindings()['session-ack-failure'] === undefined
+    && store.getBindings()['session-ack-failure'] === undefined
+    && store.getPlacement('session-ack-failure') === undefined
+    && firstMoves.length === 1 && firstMoves[0].threadId === 'thread-1'
+    && server.threads.get('thread-1')?.section?.name === 'DSH · 历史'
+    && methodCalls(server, 'thread/delete').length === 0,
+  'T1 placement ack failure after delivered finish keeps old export empty, no promote/retire/delete',
+  JSON.stringify({ failed, text, finish, moves: firstMoves, exported: adapter.exportBindings()['session-ack-failure'] }))
+  await turn(adapter, [user('q1')], 'session-ack-failure')
+  const retryCommitted = adapter.exportBindings()['session-ack-failure']
+  const retryPlacement = store.getPlacement('session-ack-failure')
+  const retryAsks = methodCalls(server, 'turn/start')
+  check(methodCalls(server, 'thread/start').length === 2
+    && retryCommitted?.threadId === 'thread-2'
+    && retryPlacement?.confirmedCurrent?.threadId === 'thread-2'
+    && retryPlacement.pendingPromotion === null
+    && retryAsks.length === 2 && inputOf(retryAsks[1]) === 'User: q1'
+    && server.threads.get('thread-1')?.section?.name === 'DSH · 历史'
+    && server.threads.get('thread-2')?.section?.name === 'DSH'
+    && methodCalls(server, 'thread/delete').length === 0,
+  'retry after ack failure starts a clean replacement, commits/promotes only thread-2, leaves old candidate in H',
+  JSON.stringify({
+    starts: methodCalls(server, 'thread/start').length, retryCommitted, retryPlacement,
+    asks: retryAsks.map(inputOf),
+    moves: methodCalls(server, 'thread/section/move').map(call => call.params),
+  }))
+  store.close()
+}
+{
+  const file = '/tmp/codexcli-binding-ledger-mismatch-check.json'
+  rmSync(file, { force: true })
+  const store = new BindingStore({ filePath: file, timeoutMs: 500 })
+  await store.load()
+  const binding = {
+    threadId: 'thread-ledger', frontierMessageCount: 1,
+    frontierDigest: historyDigest({ messages: [user('q1')] }),
+    lastAnswerDigest: assistantDigest('ok'), lastTurnId: 'turn-1', lastUsed: Date.now(),
+  }
+  const placement = {
+    generation: 1, revision: 1, status: 'active',
+    scope: {
+      sectionName: 'DSH', historyName: 'DSH · 历史',
+      sectionId: 'section-ledger-s', historySectionId: 'section-ledger-h',
+    },
+    target: { generation: 1, threadId: 'thread-ledger', lastTurnId: 'turn-1' },
+    confirmedCurrent: {
+      generation: 1, threadId: 'thread-ledger', lastTurnId: 'turn-1', sectionId: 'section-ledger-s',
+    },
+    pendingPromotion: null, pendingRetirements: [], unresolved: [],
+  }
+  const first = await store.commitBinding({
+    sessionId: 'session-ledger', binding, placement, expectedPlacement: null,
+  })
+  const mismatchUpdatePlacement = {
+    ...placement, revision: 2,
+    target: { ...placement.target, lastTurnId: 'turn-other' },
+    confirmedCurrent: { ...placement.confirmedCurrent, lastTurnId: 'turn-other' },
+  }
+  const mismatchCommitPlacement = {
+    ...placement, revision: 2,
+    target: { ...placement.target, lastTurnId: 'turn-wrong' },
+    confirmedCurrent: { ...placement.confirmedCurrent, lastTurnId: 'turn-wrong' },
+  }
+  check(isPlacementSession(mismatchUpdatePlacement) && isPlacementSession(mismatchCommitPlacement)
+    && isPlacementSession(placement),
+  'ledger mismatch fixtures are structurally valid placements before cross-object consistency checks',
+  JSON.stringify({ updateValid: isPlacementSession(mismatchUpdatePlacement),
+    commitValid: isPlacementSession(mismatchCommitPlacement) }))
+  const mismatchUpdate = await store.updatePlacement({
+    sessionId: 'session-ledger',
+    expectedPlacement: { revision: 1, generation: 1 },
+    placement: mismatchUpdatePlacement,
+  })
+  const mismatchCommit = await store.commitBinding({
+    sessionId: 'session-ledger',
+    binding: { ...binding, lastTurnId: 'turn-next' },
+    placement: mismatchCommitPlacement,
+    expectedPlacement: { revision: 1, generation: 1 },
+  })
+  const unchanged = store.getPlacement('session-ledger')
+  const flush = await store.flush()
+  store.close()
+  const reopened = new BindingStore({ filePath: file, timeoutMs: 500 })
+  const loaded = await reopened.load()
+  reopened.close()
+  check(first.ok && !mismatchUpdate.ok && mismatchUpdate.code === 'invalid'
+    && !mismatchCommit.ok && mismatchCommit.code === 'invalid'
+    && unchanged?.revision === 1 && unchanged.target.lastTurnId === 'turn-1',
+  'ledger mismatch (placement target vs binding) is rejected without mutating the durable placement',
+  JSON.stringify({ first, mismatchUpdate, mismatchCommit, unchanged }))
+  check(loaded.storeReadable && loaded.placementStatus === 'valid'
+    && loaded.bindings['session-ledger']?.lastTurnId === 'turn-1'
+    && loaded.placement?.sessions['session-ledger']?.target.threadId === 'thread-ledger'
+    && loaded.placement.sessions['session-ledger'].confirmedCurrent?.sectionId === 'section-ledger-s',
+  'cross-restart BindingStore load restores binding + placement ledger together',
+  JSON.stringify({ loaded }))
+  rmSync(file, { force: true })
 }
 {
   const server = makeServer()
@@ -677,6 +963,12 @@ for (const [label, options, expectRebuild] of [
   check(server.calls.length === 0, 'history-shape rejection sends no RPC', `${server.calls.length}`)
 }
 
+check(finishViolations.length === 0,
+  'global single-finish invariant: every successful 9d turn emitted exactly one finish chunk',
+  JSON.stringify(finishViolations))
+
 rmSync(FILE, { force: true })
+rmSync(MANAGED_FILE, { force: true })
+rmSync('/tmp/codexcli-binding-ack-failure-check.json', { force: true })
 console.log(failures === 0 ? '\nALL PASS' : `\n${failures} FAILED`)
 process.exitCode = failures === 0 ? 0 : 1

@@ -71,6 +71,22 @@ const DECLINE: Readonly<Record<string, unknown>> = Object.freeze({
 /** Notification handler registered by an owner of one thread. */
 export type NotificationHandler = (method: string, params: Record<string, unknown>) => void
 
+/** Terminal observation for a request that has been handed to the transport. */
+export type DetachedRpcTerminal =
+  | { readonly kind: 'response'; readonly value: unknown }
+  | { readonly kind: 'server_error'; readonly error: unknown }
+  | { readonly kind: 'transport_error'; readonly error: unknown }
+
+export type DetachedRpcRequest =
+  | { readonly state: 'not_sent' }
+  | {
+      readonly state: 'sent'
+      /** The underlying transport promise survives caller deadlines. */
+      readonly terminal: Promise<DetachedRpcTerminal>
+      /** Resolves only after the child process is confirmed terminated/stopped. */
+      readonly serverTerminated: Promise<void>
+    }
+
 /** One live app-server child. */
 /**
  * Reject after a deadline, naming the call.
@@ -119,6 +135,8 @@ export class CodexAppServer {
   private disposed = false
   private readonly handlers = new Set<NotificationHandler>()
   private peerVersion: string | undefined
+  private terminated = false
+  private readonly terminatedWaiters = new Set<() => void>()
 
   constructor(private readonly options: AppServerOptions) {}
 
@@ -169,6 +187,7 @@ export class CodexAppServer {
     })
     child.on('exit', () => {
       this.alive = false
+      this.markTerminated()
       // A dead child must not leave callers waiting on unanswerable requests: the
       // close below ends every in-flight turn instead of letting it idle out.
       this.announceClosure('the app-server exited')
@@ -260,6 +279,79 @@ export class CodexAppServer {
     return () => { this.handlers.delete(handler) }
   }
 
+  private markTerminated(): void {
+    if (this.terminated) return
+    this.terminated = true
+    for (const notify of [...this.terminatedWaiters]) notify()
+  }
+
+  /** True only once the child process has actually exited or stop completed. */
+  get processTerminated(): boolean {
+    if (this.terminated) return true
+    const child = this.child
+    return child !== undefined && (child.exitCode !== null || child.signalCode !== null)
+  }
+
+  /** Resolves once termination is positively confirmed; transport.close is not enough. */
+  private terminationWaiter(): { promise: Promise<void>; cancel: () => void } {
+    let settled = false
+    let resolvePromise!: () => void
+    const promise = new Promise<void>((resolve) => { resolvePromise = resolve })
+    const finish = (): void => {
+      if (settled) return
+      settled = true
+      resolvePromise()
+    }
+    const notify = (): void => {
+      this.terminatedWaiters.delete(notify)
+      finish()
+    }
+    if (this.processTerminated) finish()
+    else this.terminatedWaiters.add(notify)
+    return {
+      promise,
+      cancel: () => { this.terminatedWaiters.delete(notify) },
+    }
+  }
+
+  waitForTermination(): Promise<void> {
+    return this.terminationWaiter().promise
+  }
+
+  /**
+   * Send a request without coupling its transport lifetime to a local deadline.
+   * Callers that impose a budget retain the returned terminal promise so a late
+   * server response (or confirmed child termination) remains observable.
+   */
+  requestDetached(method: string, params: Record<string, unknown>, signal?: AbortSignal): DetachedRpcRequest {
+    const transport = this.transport
+    if (transport === undefined || this.disposed || !this.running) return { state: 'not_sent' }
+    let raw: Promise<unknown>
+    try {
+      raw = transport.request(method, params, signal) as Promise<unknown>
+    } catch (error) {
+      const termination = this.terminationWaiter()
+      return {
+        state: 'sent',
+        terminal: Promise.resolve({ kind: 'transport_error', error }),
+        serverTerminated: termination.promise,
+      }
+    }
+    const termination = this.terminationWaiter()
+    const terminal = raw.then(
+      (value): DetachedRpcTerminal => ({ kind: 'response', value }),
+      (error): DetachedRpcTerminal => error instanceof JsonRpcResponseError
+        ? { kind: 'server_error', error }
+        : { kind: 'transport_error', error },
+    )
+    // A definite response/server error no longer needs a child-exit watcher.
+    // Transport failures (no terminal) keep it until termination is confirmed.
+    void terminal.then((result) => {
+      if (result.kind !== 'transport_error') termination.cancel()
+    })
+    return { state: 'sent', terminal, serverTerminated: termination.promise }
+  }
+
   /** Send one request and await its result. */
   async request<T>(
     method: string,
@@ -303,12 +395,16 @@ export class CodexAppServer {
     // `exitCode` stays null when the child died from a signal, so a killed process
     // would look alive here and `stop()` would wait for an exit event that already
     // happened — forever.
-    if (child === undefined || child.exitCode !== null || child.signalCode !== null) return
+    if (child === undefined || child.exitCode !== null || child.signalCode !== null) {
+      this.markTerminated()
+      return
+    }
     const closed = new Promise<void>((resolve) => { child.once('exit', () => { resolve() }) })
     child.stdin?.end()
     const timer = setTimeout(() => { child.kill('SIGTERM') }, 5_000)
     const killTimer = setTimeout(() => { child.kill('SIGKILL') }, 10_000)
     await closed
+    this.markTerminated()
     clearTimeout(timer)
     clearTimeout(killTimer)
   }
