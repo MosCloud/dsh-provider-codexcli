@@ -12,6 +12,7 @@
 //
 // Run: node probe/scripts/9c-resume-binding-check.mjs
 import { CodexChatAdapter } from '../../lib/adapter.js'
+import { turnEnvironmentPreface } from '../../lib/request-projection.js'
 import { validateNotification, validateRequest, validateResponse } from '../../scripts/lib/codex-schema.mjs'
 import { threadResumeResponse, threadStartResponse } from '../../scripts/lib/codex-fixtures.mjs'
 
@@ -145,6 +146,7 @@ const threadStarts = server => server.calls.filter(call => call.method === 'thre
 const resumes = server => server.calls.filter(call => call.method === 'thread/resume')
 const deletes = server => server.calls.filter(call => call.method === 'thread/delete')
 const inputOf = call => call.params?.input?.[0]?.text ?? ''
+const ENV = body => `${turnEnvironmentPreface({ mode: 'read-only', cwd: '/tmp' })}\n\n${body}`
 
 // --- 1. an idle binding is resumed, not replaced ---------------------------------
 {
@@ -169,7 +171,7 @@ const inputOf = call => call.params?.input?.[0]?.text ?? ''
   check(turns.length === 3, 'all three turns ran', `${turns.length}`)
   check(new Set(turns.map(call => call.params.threadId)).size === 1, 'every turn used the same thread',
     [...new Set(turns.map(call => call.params.threadId))].join(', '))
-  check(inputOf(turns[2]) === 'third question', 'the resumed turn carried only the new question',
+  check(inputOf(turns[2]) === ENV('third question'), 'the resumed turn carried only the new question',
     JSON.stringify(inputOf(turns[2]).slice(0, 60)))
   check(deletes(server).length === 0, 'nothing was deleted')
 }

@@ -188,7 +188,7 @@ const ctx = {
     callback({
       effect: fn => { const disposer = fn(); disposers.push(disposer); return disposer },
       settings: { configure: () => {} },
-      sessions: { get: id => ({ id }) },
+      sessions: { get: id => ({ id, header: {} }) },
       get: name => name === 'sandboxPolicy'
         ? { resolve: () => ({ mode: 'read-only', workspaceRoot: '/tmp' }) }
         : undefined,

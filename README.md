@@ -105,10 +105,17 @@ grep -c llm-codex-cli ~/.dsh/profiles/<profile>/cordis.patch.yml   # 手动路�
 本版按**单插件实例、单写者**使用设计：热线程续聊不查询最新 turn，无法保证发现其他 Codex
 客户端对同一线程的并发推进；外部改动保护只在冷恢复/恢复校验或移组前实际回读并发现异常时生效。
 
+普通对话会按结构化来源投影 DSH 注入内容：清理本路由不可用的 DSH 工具/CUA/PTC/技能目录等说明，
+保留真实任务、子代理身份与汇报职责、项目指令、压缩摘要和工具结果；未知或第三方自定义提示原样保留。
+当前轮 cwd、文件策略、网络限制和变化的 runtime/time 事实只进入当轮 `turn/start.input`，不写入
+基础提示或绑定摘要；只有提醒没有新任务的请求会在任何 RPC 前被拒绝。绑定摘要采用投影后的
+`history:v3`（磁盘容器仍兼容 v2），旧摘要经校验后安全重建；线程删除/展示策略不变。
+辅助调用保持原 producer 提示，使用只读、无网络、无绑定的临时线程；本版不启用 compaction 提示裁剪。
+
 ## 开发
 
 ```bash
-npm run verify            # 28 步：typecheck、build、协议/生命周期探针、门禁、升级工具自检、包形态、fixture 摘要
+npm run verify            # 29 步：typecheck、build、协议/生命周期探针、上下文投影、门禁、升级工具自检、包形态、fixture 摘要
 npm run smoke             # 启动真实的 codex 子进程并读取模型目录（不调用模型）
 npm run upgrade:audit     # 候选 CLI 静态协议审计（不改仓库、不调用模型）
 npm run upgrade:check     # 静态审计 + 真实握手；加 -- --live 才跑一个真实隔离回合并消耗额度

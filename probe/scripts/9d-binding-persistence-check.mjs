@@ -15,9 +15,12 @@ import { SessionCoordinator } from '../../lib/session-coordinator.js'
 import { PlacementManager } from '../../lib/placement-manager.js'
 import { isPlacementSession } from '../../lib/placement.js'
 import {
-  FORMAT_VERSION, assistantDigest, historyDigest, isPersistedBinding,
+  FORMAT_VERSION, assistantDigest, historyDigest, isPersistedBinding, projectedHistoryDigest,
   loadBindings, mergeBindings, messageDigest, saveBindings,
 } from '../../lib/bindings.js'
+import {
+  PROJECTION_POLICY_VERSION, ROUTE_CAPABILITIES, turnEnvironmentPreface,
+} from '../../lib/request-projection.js'
 import { validateNotification, validateRequest, validateResponse } from '../../scripts/lib/codex-schema.mjs'
 import { threadResumeResponse, threadStartResponse } from '../../scripts/lib/codex-fixtures.mjs'
 
@@ -301,6 +304,16 @@ const turn = async (adapter, messages, sessionId, options = {}) => {
 const methodCalls = (server, method) => server.calls.filter(call => call.method === method)
 const inputOf = call => call.params?.input?.[0]?.text ?? ''
 const isSha = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)
+const ENV = body => `${turnEnvironmentPreface({ mode: 'read-only', cwd: '/tmp' })}\n\n${body}`
+const BASE = text => text === undefined ? ROUTE_CAPABILITIES : `${text}\n\n${ROUTE_CAPABILITIES}`
+const digestMessage = message => ({
+  role: message.role,
+  text: message.content.filter(block => block.type === 'text').map(block => block.text).join('\n'),
+  ...message.role === 'tool' ? { toolCallId: message.toolCallId, isError: message.isError === true } : {},
+})
+const digestWith = (systemText, messages) => projectedHistoryDigest(
+  BASE(systemText), messages.map(digestMessage), PROJECTION_POLICY_VERSION,
+)
 const MANAGED_FILE = '/tmp/codexcli-binding-lifecycle-check.json'
 
 async function makeManagedAdapter(server, { file = MANAGED_FILE, scope = 'DSH', reset = false } = {}) {
@@ -394,7 +407,7 @@ async function makeManagedAdapter(server, { file = MANAGED_FILE, scope = 'DSH', 
   await turn(adapter, [user('q1')], 'session-v1')
   check(methodCalls(server, 'thread/resume').length === 0 && methodCalls(server, 'thread/start').length === 1,
     'v1 first use starts a fresh thread instead of resuming the old one')
-  check(inputOf(methodCalls(server, 'turn/start')[0]) === 'User: q1',
+  check(inputOf(methodCalls(server, 'turn/start')[0]) === ENV('User: q1'),
     'v1 replacement receives the whole transcript')
   check(methodCalls(server, 'thread/delete').length === 0, 'v1 old thread is left alone')
   writeFileSync(FILE, '{ not json')
@@ -423,7 +436,7 @@ let restartBinding
   check(isDeepStrictEqual(Object.keys(key ?? {}).sort(), [
     'frontierDigest', 'frontierMessageCount', 'lastAnswerDigest', 'lastTurnId', 'lastUsed', 'threadId',
   ]), 'v2 export has exactly the field-complete shape', JSON.stringify(Object.keys(key ?? {}).sort()))
-  check(key?.threadId === 'thread-1' && key?.frontierMessageCount === 3
+  check(key?.threadId === 'thread-1' && key?.frontierMessageCount === 2
     && isSha(key?.frontierDigest) && isSha(key?.lastAnswerDigest)
     && key?.lastTurnId === 'turn-1' && typeof key?.lastUsed === 'number',
   'v2 frontier covers the pre-assistant request and answer/turn digests', JSON.stringify(key))
@@ -453,10 +466,10 @@ let restartBinding
       threadId: 'thread-1', limit: 1, sortDirection: 'desc',
     }),
   'restore checks the latest CLI turn with one descending page')
-  check(inputOf(methodCalls(second, 'turn/start')[0]) === 'q3\n\nq4',
+  check(inputOf(methodCalls(second, 'turn/start')[0]) === ENV('q3\n\nq4'),
     'restart appends only the new user messages after the matching assistant')
   const continued = b.exportBindings()['session-persist']
-  check(continued?.frontierMessageCount === 6 && continued?.lastTurnId === 'turn-2'
+  check(continued?.frontierMessageCount === 5 && continued?.lastTurnId === 'turn-2'
     && continued?.lastAnswerDigest === assistantDigest('second')
     && continued?.lastAnswerDigest !== key.lastAnswerDigest,
   'second turn commits a different turn id and the digest of its own different answer', JSON.stringify(continued))
@@ -469,7 +482,7 @@ let restartBinding
   await turn(adapter, [user('original')], 'session-edit')
   await turn(adapter, [user('edited'), assistant('ok'), user('next')], 'session-edit')
   check(methodCalls(server, 'thread/start').length === 2
-    && inputOf(methodCalls(server, 'turn/start')[1]) === 'User: edited\n\nAssistant: ok\n\nUser: next',
+    && inputOf(methodCalls(server, 'turn/start')[1]) === ENV('User: edited\n\nAssistant: ok\n\nUser: next'),
   'an edited earlier user message rebuilds from the full transcript')
 
   const editedAssistant = makeServer()
@@ -485,25 +498,24 @@ let restartBinding
   await turn(sys, [system('one'), user('q')], 'session-system-change')
   await turn(sys, [system('two'), user('q'), assistant('ok'), user('next')], 'session-system-change')
   check(methodCalls(changedSystem, 'thread/start').length === 2
-    && methodCalls(changedSystem, 'thread/start')[1].params.baseInstructions === 'two'
-    && inputOf(methodCalls(changedSystem, 'turn/start')[1]) === 'User: q\n\nAssistant: ok\n\nUser: next',
+    && methodCalls(changedSystem, 'thread/start')[1].params.baseInstructions === BASE('two')
+    && inputOf(methodCalls(changedSystem, 'turn/start')[1]) === ENV('User: q\n\nAssistant: ok\n\nUser: next'),
   'changed system/base instructions fail the frontier digest and rebuild with the new base')
 
   const optionSystem = makeServer()
   const opts = makeAdapter(optionSystem)
   await turn(opts, [user('q')], 'session-options-system', { system: 'sys-one' })
   const firstSystemBinding = opts.exportBindings()['session-options-system']
-  check(firstSystemBinding?.frontierDigest === historyDigest({ system: 'sys-one', messages: [user('q')] }),
+  check(firstSystemBinding?.frontierDigest === digestWith('sys-one', [user('q')]),
     'committed frontier digest includes options.system on the first request')
   await turn(opts, [user('q'), assistant('ok'), user('next')], 'session-options-system', { system: 'sys-two' })
   const secondSystemBinding = opts.exportBindings()['session-options-system']
   check(methodCalls(optionSystem, 'thread/start').length === 2
-    && methodCalls(optionSystem, 'thread/start')[1].params.baseInstructions === 'sys-two'
-    && inputOf(methodCalls(optionSystem, 'turn/start')[1]) === 'User: q\n\nAssistant: ok\n\nUser: next',
+    && methodCalls(optionSystem, 'thread/start')[1].params.baseInstructions === BASE('sys-two')
+    && inputOf(methodCalls(optionSystem, 'turn/start')[1]) === ENV('User: q\n\nAssistant: ok\n\nUser: next'),
   'changing options.system alone fails the frontier and rebuilds with the new base instructions')
-  check(secondSystemBinding?.frontierDigest === historyDigest({
-    system: 'sys-two', messages: [user('q'), assistant('ok'), user('next')],
-  }), 'committed frontier digest includes the changed options.system on the rebuilt thread')
+  check(secondSystemBinding?.frontierDigest === digestWith('sys-two', [user('q'), assistant('ok'), user('next')]),
+    'committed frontier digest includes the changed options.system on the rebuilt thread')
 
   const repeated = makeServer()
   const r = makeAdapter(repeated)
@@ -512,11 +524,11 @@ let restartBinding
   await turn(r, [user('same'), assistant('ok'), user('same'), assistant('ok'), user('same')], 'session-repeat')
   check(methodCalls(repeated, 'thread/start').length === 1
     && methodCalls(repeated, 'turn/start').length === 3
-    && inputOf(methodCalls(repeated, 'turn/start')[2]) === 'same',
+    && inputOf(methodCalls(repeated, 'turn/start')[2]) === ENV('same'),
   'repeated identical user text with a matching assistant/frontier appends on the same thread')
   await turn(r, [user('same'), assistant('ok'), user('same'), assistant('ok'), user('same'), assistant('ok')], 'session-repeat')
   check(methodCalls(repeated, 'thread/start').length === 2
-    && inputOf(methodCalls(repeated, 'turn/start').at(-1)) === 'User: same\n\nAssistant: ok\n\nUser: same\n\nAssistant: ok\n\nUser: same\n\nAssistant: ok',
+    && inputOf(methodCalls(repeated, 'turn/start').at(-1)) === ENV('User: same\n\nAssistant: ok\n\nUser: same\n\nAssistant: ok\n\nUser: same\n\nAssistant: ok'),
   'no new user after the same repeated history rebuilds instead of appending')
 }
 
@@ -541,7 +553,7 @@ let restartBinding
   ], 'session-rebuild')
   check(methodCalls(second, 'thread/start').length === 0 && methodCalls(second, 'thread/resume').length === 1,
     'rebuild + appends survive restart on the replacement thread')
-  check(inputOf(methodCalls(second, 'turn/start')[0]) === 'c', 'restart after rebuild appends only the new question')
+  check(inputOf(methodCalls(second, 'turn/start')[0]) === ENV('c'), 'restart after rebuild appends only the new question')
 }
 
 // --- 5. failure and abort retry leave the committed frontier intact ----------------
@@ -556,7 +568,7 @@ let restartBinding
     'a failed accepted turn does not replace the committed frontier')
   await turn(adapter, [user('base'), assistant('ok'), user('add')], 'session-fail')
   check(methodCalls(server, 'thread/start').length === 2
-    && inputOf(methodCalls(server, 'turn/start').at(-1)) === 'User: base\n\nAssistant: ok\n\nUser: add',
+    && inputOf(methodCalls(server, 'turn/start').at(-1)) === ENV('User: base\n\nAssistant: ok\n\nUser: add'),
   'retry after failure rebuilds from the full transcript')
 
   const abortServer = makeServer()
@@ -607,7 +619,7 @@ let restartBinding
     && rejectedCall?.params?.threadId !== oldThread
     && recovered?.params?.threadId !== rejectedCall?.params?.threadId
     && recovered?.params?.threadId !== oldThread
-    && inputOf(recovered) === 'User: q1\n\nAssistant: ok\n\nUser: q2',
+    && inputOf(recovered) === ENV('User: q1\n\nAssistant: ok\n\nUser: q2'),
   'recovering original history after a rejected replacement uses three distinct threads and full transcript',
   JSON.stringify({ starts: methodCalls(server, 'thread/start').length, oldThread, rejected: rejectedCall?.params?.threadId, recovered: recovered?.params?.threadId, input: inputOf(recovered) }))
 }
@@ -658,11 +670,11 @@ let restartBinding
   const asks = methodCalls(server, 'turn/start')
   const committed = adapter.exportBindings()['session-cancel-after-thread']
   const placement = store.getPlacement('session-cancel-after-thread')
-  check(starts.length === 2 && starts[1].params.baseInstructions === 'new-system'
+  check(starts.length === 2 && starts[1].params.baseInstructions === BASE('new-system')
     && asks.length === 1 && asks[0].params.threadId === 'thread-2'
-    && inputOf(asks[0]) === 'User: q'
+    && inputOf(asks[0]) === ENV('User: q')
     && committed?.threadId === 'thread-2'
-    && committed?.frontierDigest === historyDigest({ system: 'new-system', messages: [user('q')] })
+    && committed?.frontierDigest === digestWith('new-system', [user('q')])
     && placement?.confirmedCurrent?.threadId === 'thread-2'
     && placement.pendingPromotion === null
     && server.threads.get('thread-2')?.section?.name === 'DSH'
@@ -721,7 +733,7 @@ let restartBinding
     && retryCommitted?.threadId === 'thread-2'
     && retryPlacement?.confirmedCurrent?.threadId === 'thread-2'
     && retryPlacement.pendingPromotion === null
-    && retryAsks.length === 2 && inputOf(retryAsks[1]) === 'User: q1'
+    && retryAsks.length === 2 && inputOf(retryAsks[1]) === ENV('User: q1')
     && server.threads.get('thread-1')?.section?.name === 'DSH · 历史'
     && server.threads.get('thread-2')?.section?.name === 'DSH'
     && methodCalls(server, 'thread/delete').length === 0,
@@ -740,7 +752,7 @@ let restartBinding
   await store.load()
   const binding = {
     threadId: 'thread-ledger', frontierMessageCount: 1,
-    frontierDigest: historyDigest({ messages: [user('q1')] }),
+    frontierDigest: digestWith(undefined, [user('q1')]),
     lastAnswerDigest: assistantDigest('ok'), lastTurnId: 'turn-1', lastUsed: Date.now(),
   }
   const placement = {
@@ -825,7 +837,7 @@ let restartBinding
     && methodCalls(server, 'thread/start').length === 2
     && methodCalls(server, 'thread/delete').length === 0,
   'idle resume verifies the latest CLI turn and starts fresh instead of appending/deleting')
-  check(inputOf(methodCalls(server, 'turn/start').at(-1)) === 'User: base\n\nAssistant: ok\n\nUser: next',
+  check(inputOf(methodCalls(server, 'turn/start').at(-1)) === ENV('User: base\n\nAssistant: ok\n\nUser: next'),
     'fresh thread after an externally changed idle thread gets the whole transcript')
 }
 {
@@ -842,8 +854,8 @@ let restartBinding
   }
   const committed = adapter.exportBindings()['session-snapshot-mutation']
   check(committed?.frontierMessageCount === 1
-    && committed?.frontierDigest === historyDigest({ messages: [user('original')] })
-    && committed?.frontierDigest !== historyDigest({ messages: [user('mutated-after-finish')] }),
+    && committed?.frontierDigest === digestWith(undefined, [user('original')])
+    && committed?.frontierDigest !== digestWith(undefined, [user('mutated-after-finish')]),
   'post-finish caller mutation cannot change the committed frontier snapshot')
   const earlyServer = makeServer()
   const earlyAdapter = makeAdapter(earlyServer)
@@ -855,9 +867,9 @@ let restartBinding
   earlyMessages[0].content[0].text = 'mutated-before-await'
   await firstNext
   for await (const _chunk of iterator) { /* drain */ }
-  check(inputOf(methodCalls(earlyServer, 'turn/start')[0]) === 'User: before-await'
+  check(inputOf(methodCalls(earlyServer, 'turn/start')[0]) === ENV('User: before-await')
     && earlyAdapter.exportBindings()['session-mutate-early']?.frontierDigest
-      === historyDigest({ messages: [user('before-await')] }),
+      === digestWith(undefined, [user('before-await')]),
   'caller mutation during an async await cannot change what is sent or committed')
   const before = server.calls.length
   let encodeError
@@ -876,7 +888,7 @@ function restoredFixture() {
   return {
     'session-restore': {
       threadId: 'thread-old', frontierMessageCount: 1,
-      frontierDigest: historyDigest({ messages: [user('q1')] }),
+      frontierDigest: digestWith(undefined, [user('q1')]),
       lastAnswerDigest: assistantDigest('ok'), lastTurnId: 'turn-expected',
       lastUsed: Date.now(),
     },
@@ -888,7 +900,7 @@ function restoredFixture() {
   adapter.importBindings(restoredFixture())
   await turn(adapter, [user('q1'), assistant('ok'), user('q2')], 'session-restore')
   check(methodCalls(server, 'thread/resume').length === 1 && methodCalls(server, 'thread/start').length === 0
-    && inputOf(methodCalls(server, 'turn/start')[0]) === 'q2',
+    && inputOf(methodCalls(server, 'turn/start')[0]) === ENV('q2'),
   'restore: matching latest completed turn and frontier keeps the thread and appends q2')
 }
 for (const [label, options, expectRebuild] of [
@@ -903,7 +915,7 @@ for (const [label, options, expectRebuild] of [
   await turn(adapter, [user('q1'), assistant('ok'), user('q2')], 'session-restore')
   const started = methodCalls(server, 'thread/start').length
   const full = inputOf(methodCalls(server, 'turn/start')[0])
-  check(expectRebuild ? started === 1 && full.startsWith('User: q1\n\nAssistant: ok\n\nUser: q2') : started === 0,
+  check(expectRebuild ? started === 1 && full === ENV('User: q1\n\nAssistant: ok\n\nUser: q2') : started === 0,
     `restore: ${label} ${expectRebuild ? 'rebuilds from the full transcript' : 'keeps the thread'}`,
     JSON.stringify({ started, full }))
   check(methodCalls(server, 'thread/delete').length === 0, `restore: ${label} leaves the old thread alone`)
@@ -961,6 +973,70 @@ for (const [label, options, expectRebuild] of [
   check(doubleEmptyError?.code === 'INVALID_REQUEST' && /user message with no text/.test(String(doubleEmptyError?.message)),
     'two empty text blocks are rejected before their join can become a newline', JSON.stringify({ code: doubleEmptyError?.code, message: doubleEmptyError?.message }))
   check(server.calls.length === 0, 'history-shape rejection sends no RPC', `${server.calls.length}`)
+}
+
+// --- 9. legacy v2 digest migrates through the real store/placement lifecycle -----
+{
+  const file = '/tmp/codexcli-binding-v2-migration-check.json'
+  rmSync(file, { force: true })
+  const server = makeServer()
+  const first = await makeManagedAdapter(server, { file, reset: true })
+  await turn(first.adapter, [user('q1')], 'session-v2-migration')
+  const oldThread = first.adapter.exportBindings()['session-v2-migration']?.threadId
+  const beforePlacement = first.store.getPlacement('session-v2-migration')
+  check(oldThread === 'thread-1' && beforePlacement?.status === 'active'
+    && beforePlacement.target.threadId === oldThread && methodCalls(server, 'thread/delete').length === 0,
+  'v2 migration fixture commits an active managed v3 binding first')
+  first.store.close()
+  const raw = JSON.parse(readFileSync(file, 'utf8'))
+  raw.bindings['session-v2-migration'].frontierDigest = historyDigest({ messages: [user('q1')] })
+  writeFileSync(file, JSON.stringify(raw))
+
+  const restarted = await makeManagedAdapter(server, { file })
+  const loadedPlacement = restarted.store.getPlacement('session-v2-migration')
+  check(beforePlacement.generation === 1
+    && loadedPlacement?.status === 'active' && loadedPlacement.target.threadId === 'thread-1'
+    && loadedPlacement.generation === beforePlacement.generation,
+  'store loads the old v2 digest with its active generation-1 placement intact',
+  JSON.stringify({ beforePlacement, loadedPlacement }))
+  const startsBefore = methodCalls(server, 'thread/start').length
+  const resumesBefore = methodCalls(server, 'thread/resume').length
+  const listsBefore = methodCalls(server, 'thread/turns/list').length
+  await turn(restarted.adapter, [user('q1'), assistant('ok'), user('q2')], 'session-v2-migration')
+  const migrated = restarted.store.getPlacement('session-v2-migration')
+  const newThread = restarted.adapter.exportBindings()['session-v2-migration']?.threadId
+  const startsAfter = methodCalls(server, 'thread/start').length
+  check(newThread !== undefined && newThread !== oldThread
+    && startsAfter === startsBefore + 1
+    && methodCalls(server, 'thread/resume').length === resumesBefore + 1
+    && methodCalls(server, 'thread/turns/list').length > listsBefore
+    && migrated?.status === 'active'
+    && migrated.confirmedCurrent?.threadId === newThread
+    && migrated.target.threadId === newThread
+    && migrated.target.lastTurnId === 'turn-2'
+    && migrated.generation === beforePlacement.generation + 1
+    && migrated.unresolved.some(issue => issue.threadId === oldThread && issue.reason === 'clean_evidence_missing')
+    && restarted.store.getInFlight().length === 0
+    && methodCalls(server, 'thread/delete').length === 0
+    && server.calls.filter(call => call.method === 'thread/archive').length === 0,
+  'old v2 digest resumes/verifies then rebuilds/promotes with expected generation/unresolved and no delete',
+  JSON.stringify({ oldThread, newThread, startsBefore, startsAfter,
+    resumesBefore, resumes: methodCalls(server, 'thread/resume').length,
+    listsBefore, lists: methodCalls(server, 'thread/turns/list').length,
+    migrated }))
+  await turn(restarted.adapter, [
+    user('q1'), assistant('ok'), user('q2'), assistant('ok'), user('q3'),
+  ], 'session-v2-migration')
+  const continued = restarted.store.getPlacement('session-v2-migration')
+  check(methodCalls(server, 'thread/start').length === startsAfter
+    && restarted.adapter.exportBindings()['session-v2-migration']?.threadId === newThread
+    && inputOf(methodCalls(server, 'turn/start').at(-1)) === ENV('q3')
+    && continued?.target.threadId === newThread && continued.target.lastTurnId === 'turn-3'
+    && continued.generation === migrated.generation
+    && restarted.store.getInFlight().length === 0,
+  'subsequent turn appends to the migrated thread and advances placement target')
+  restarted.store.close()
+  rmSync(file, { force: true })
 }
 
 check(finishViolations.length === 0,

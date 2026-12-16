@@ -128,6 +128,13 @@ const steps = [
     args: ['probe/scripts/v011-execution-coordinator-check.mjs'],
   },
   {
+    // Projected context, per-turn environment, dynamic runtime/time boundaries,
+    // input classification, helper read-only and v3 binding migration.
+    name: 'v0.1.2 context projection check',
+    command: process.execPath,
+    args: ['probe/scripts/v012-context-projection-check.mjs'],
+  },
+  {
     // H staging, committed-only promote/retire, journal barriers, scope/user
     // takeover protection and no automatic delete/archive; fake server only.
     name: 'v0.1.1 display lifecycle check',

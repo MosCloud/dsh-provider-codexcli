@@ -14,7 +14,8 @@ import { CodexAppServer } from '../../lib/appserver.js'
 import { BindingStore } from '../../lib/binding-store.js'
 import { PlacementManager } from '../../lib/placement-manager.js'
 import { SessionCoordinator } from '../../lib/session-coordinator.js'
-import { assistantDigest, historyDigest } from '../../lib/bindings.js'
+import { assistantDigest, historyDigest, projectedHistoryDigest } from '../../lib/bindings.js'
+import { PROJECTION_POLICY_VERSION, ROUTE_CAPABILITIES } from '../../lib/request-projection.js'
 import { validateNotification, validateRequest, validateResponse } from '../../scripts/lib/codex-schema.mjs'
 import { threadResumeResponse, threadStartResponse } from '../../scripts/lib/codex-fixtures.mjs'
 
@@ -570,7 +571,14 @@ function bindingFor(threadId, turnId, frontier = [user('q1')], answer = 'a1') {
   return {
     threadId,
     frontierMessageCount: frontier.length,
-    frontierDigest: historyDigest({ system: undefined, messages: frontier }),
+    frontierDigest: projectedHistoryDigest(
+      ROUTE_CAPABILITIES,
+      frontier.map(message => ({
+        role: message.role,
+        text: message.content.filter(block => block.type === 'text').map(block => block.text).join('\n'),
+      })),
+      PROJECTION_POLICY_VERSION,
+    ),
     lastAnswerDigest: assistantDigest(answer),
     lastTurnId: turnId,
     lastUsed: Date.now(),
@@ -742,7 +750,11 @@ function managedSession(threadId, turnId, overrides = {}) {
   })
   const legacy = {
     threadId: 'legacy-thread', frontierMessageCount: 1,
-    frontierDigest: historyDigest({ system: undefined, messages: [user('q1')] }),
+    frontierDigest: projectedHistoryDigest(
+      ROUTE_CAPABILITIES,
+      [{ role: 'user', text: 'q1' }],
+      PROJECTION_POLICY_VERSION,
+    ),
     lastAnswerDigest: assistantDigest('a1'), lastTurnId: 'turn-legacy-1', lastUsed: Date.now(),
   }
   const seeded = await stack.store.commitBinding({ sessionId: 's-legacy', binding: legacy })

@@ -16,13 +16,14 @@
 
 ```bash
 npm run build              # src -> lib；lib 由 git 跟踪
-npm run verify -- --quiet  # 当前 28 步；包含真实 CLI 回合，可能消耗额度
+npm run verify -- --quiet  # 当前 29 步；包含真实 CLI 回合，可能消耗额度
 npm run upgrade:audit      # 候选 Codex CLI 静态协议审计，不调用模型
 npm run upgrade:check      # 静态审计 + 真实握手；不带 --live 不跑完整模型回合
 ```
 
 - `npm run verify` 同时跑类型检查、构建、协议/schema 门禁、v0.1.1 离线假服务/存储探针
-  （`v011-*`：协议契约、辅助所有权、store 契约、执行协调器、展示生命周期）、客户端渲染、
+  （`v011-*`：协议契约、辅助所有权、store 契约、执行协调器、展示生命周期）、v0.1.2 上下文
+  投影与辅助请求集成探针（`v012-context-projection-check.mjs`）、客户端渲染、
   设置/持久化探针、真实 CLI 回合（`9a-thread-filing-check`、`g0-settings-live-check` 等）
   与包形态检查；**完整 verify 本身不是零模型调用**，真实回合
   可能消耗账户额度。禁止真实模型调用时不要执行完整 verify；只运行明确的离线子集，并如实

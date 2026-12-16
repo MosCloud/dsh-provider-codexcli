@@ -27,6 +27,8 @@ src/index.ts        Bundle 入口：注册 model route/adapter、解析配置、
                     coordinator/placement manager 与进程/目录生命周期；对外发布设置与连接状态
 src/adapter.ts      CodexChatAdapter（LlmAdapter）：模型路由、历史快照/摘要、
                     文件策略与 cwd 解析、线程绑定/重建/辅助隔离、turn 流式、取消/超时、usage
+src/request-projection.ts 无 RPC 的请求投影：system/route/subagent 契约、runtime/time
+                    动态分区、输入分类与 TurnEnvironment 文案，输出 v3 语义 frontier
 src/binding-store.ts 绑定+placement ledger 的原子存储、per-session CAS、journal/Durable ack、
                     文件级只读保护与跨实例持久化
 src/placement.ts    持久 placement/scope/pending/journal 类型与严格校验
@@ -49,11 +51,15 @@ cordis.patch.yml    Bundle 默认 patch：挂载 provider 与 codex-cli-chat 配
 ```text
 DSH Agent loop
   └─ CodexChatAdapter.stream(options)
-       ├─ 快照当前请求历史，计算规范 frontier（messageCount + digest）
-       ├─ 通过 sessionId 查/恢复持久化 v2 binding；校验/重建 Codex thread
-       ├─ thread/start：baseInstructions、model、cwd、runtimeWorkspaceRoots、
+       ├─ raw 快照/preflight → projectChatRequest：投影 base/messages、动态 runtime/time、
+       │                          v3 语义 frontier（messageCount + digest）
+       ├─ classifyTurnInput 在做任何 RPC 前拒绝 reminder-only/no-content
+       ├─ 解析当前 surface；sessionId 存在时等待 bindingsReady/同步 coordinator，
+       │  查/恢复持久化 v2 binding，并校验/重建 Codex thread（raw assistant 原始块匹配）
+       ├─ thread/start：projected baseInstructions、model、cwd、runtimeWorkspaceRoots、
        │               sandbox、approvalPolicy:'never'、serviceTier；不带 dynamicTools
-       ├─ turn/start：输入文本、model、cwd、sandboxPolicy、effort
+       ├─ turn/start：TurnEnvironment + 当轮动态 runtime/time + fresh/完整 projected transcript，
+       │              model、cwd、sandboxPolicy、effort
        ├─ 消费 Codex 通知：agentMessage delta、token usage、turn completed 等
        ├─ 流式交付正文；仅在 finish 完整交付成功后提交 binding+placement（durable ack）
        ├─ 取消/错误/提前断开走 interrupt/清理，不提交成功
@@ -66,8 +72,9 @@ DSH Agent loop
   Codex `sandboxPolicy`；每轮携带 `cwd` 与 `runtimeWorkspaceRoots:[cwd]`，让目录/权限变化在下一轮
   生效。`approvalPolicy` 固定 `never`，DSH 不参与 Codex 原生工具审批。
 - **线程复用与展示**：同一 DSH session 对应一个持久 Codex thread；`maxThreads` 只移出本进程缓存，
-  持久 store 记录不丢；冷恢复会核对 latest turn，匹配则复用同 thread，仅缺失/不匹配/不可验证时
-  新建并重发历史。v0.1.1 不再自动 `thread/delete` 或 archive。普通受管候选先在
+  持久 store 记录不丢；冷恢复会核对 latest turn，匹配后还须通过 v3 projected frontier 与原始
+  assistant 内容摘要校验才复用同 thread，缺失/不匹配/不可验证时新建并重发历史。v0.1.1 不再自动
+  `thread/delete` 或 archive。普通受管候选先在
   `<threadSection> · 历史` staging，完整回答交付且 binding+placement durable ack、回读确认后才
   promote 到配置的 S；换代时仅 clean、completed、精确 turnId 且无用户接管/scope 变化的旧受管线程
   才 retire 到 H。已有受管记录时的失败/取消/未知保留并记未决；首次失败/取消及 legacy 绑定原样
@@ -75,12 +82,18 @@ DSH Agent loop
   latest-turn，不能保证发现其他 Codex 客户端的并发/先行推进，随后本路由成功 append 会成为最新
   记录；外部变化保护仅适用于冷恢复/resume、重载以及 retire 实际校验 latest 且发现异常的场景，
   不是跨客户端锁。
+- **上下文投影与每轮环境**：`src/request-projection.ts` 按结构化来源投影 system/runtime/time 与
+  角色消息，清理本 route 不可用的 DSH 工具/CUA/PTC/技能目录等说明，保留子代理身份/汇报职责、
+  项目/技能/工具结果与未知自定义段；固定 RouteContract 与按真实 Session `origin` 派生的
+  SubagentContract 进入 base。当前 cwd/文件策略/网络限制只进入 `turn/start.input` 的 TurnEnvironment；
+  runtime/time 只在有效变化时按 raw 边界交付，重建只带最新有效状态，均不进入 v3 digest。
+  只有提醒而无新任务的尾部在任何 server/RPC 前被拒绝；畸形快照成为状态屏障并强制安全重建。
 - **并发与辅助隔离**：同一 session 的普通带 `sessionId` turn 由共享 gate 串行；辅助 purpose
   （无论是否携带 `sessionId`）与 sessionless 调用始终使用独立 ephemeral thread，不占 binding、
   pool、session gate 或 placement，也不参与分组；辅助 purpose 取消/超时按所有权 interrupt 而不
-  停止共享 child。sessionless 普通聊天也 ephemeral 且仍走 chat 路径（包括其取消/超时行为），
-  不因无 `sessionId` 就当作辅助 purpose，但不持久绑定。只读、环境事实与上下文投影增量仍属
-  v0.1.2 后续范围（见 [ROADMAP.md](ROADMAP.md)）。
+  停止共享 child。辅助调用保留 producer system/messages，强制 read-only/no-network surface 和
+  TurnEnvironment，不读取/修改 chat binding；sessionless 普通聊天也 ephemeral 且仍走 chat 路径
+  （包括其取消/超时行为），不因无 `sessionId` 就当作辅助 purpose，但不持久绑定。
 - **协议升级**：Codex app-server 的协议 schema 由生成的证据锚定；更新 CLI 不靠猜字段。
   流程见 [`CODEX-UPGRADE.md`](CODEX-UPGRADE.md)。
 
@@ -90,13 +103,15 @@ DSH Agent loop
 - CLI 协议不提供采样参数（`temperature`/`top_p`/`max_tokens`/`stop`）；推理内容不透传。
 - 原生工具执行不受 DSH 审批/日志管理；`danger-full-access` 包含 `~/.codex/auth.json`。
 - DSH 的 `options.tools` 当前不发送给 Codex，但 DSH UI/上下文估算仍会记录并统计这些工具定义。
-- 当前绑定格式是 **v2**；存储文件同时包含顶层 placement ledger（scope、pending、inFlight journal），
-  旧纯 v2 文件合法可读且不追认为受管；损坏/未知 placement 保留原样并禁用管理。完整原子语义由
+- 当前持久化容器仍是 **v2**（`PersistedBinding` 字段与顶层 placement ledger 不变）；前沿摘要使用
+  投影后的 `dsh-provider-codexcli:history:v3`（含 policyVersion、projected base/messages），
+  assistant 摘要仍覆盖最终单文本回答。旧 v2-digest binding 仍可 load/resume/verify，摘要不匹配时
+  经既有 placement 生命周期安全重建；文件损坏/未知 placement 保留原样并禁用管理。完整原子语义由
   `src/binding-store.ts`、`src/placement.ts` 与对应探针固定。
 
 ## 5. 验证与证据
 
-`npm run verify` 是交付门禁（当前 **28 步**，以 `scripts/verify.mjs` 为准）。**完整 verify 包含
+`npm run verify` 是交付门禁（当前 **29 步**，以 `scripts/verify.mjs` 为准）。**完整 verify 包含
 真实 CLI/模型回合（例如 `9a-thread-filing-check`），会通过本机 Codex 登录态产生推理请求，
 可能消耗账户额度**；它不是完全离线/零模型测试：
 
@@ -104,6 +119,8 @@ DSH Agent loop
 - DSH 版本/声明/tarball 兼容基线（`compat/`、`verified-compat.json`）；
 - Codex 协议 schema 自检与升级探针自检；
 - v0.1.1 离线假服务/存储探针：协议契约、辅助所有权、store 契约、执行协调器、展示生命周期；
+- v0.1.2 上下文投影离线探针：纯投影/v3 digest、`TurnEnvironment`、动态 runtime/time、输入分类、
+  子代理严格模板、helper 只读与旧 v2 digest 经真实 placement 的迁移；
 - 假/真实 CLI 冒烟、模型策略、会话输入、绑定恢复/持久化、策略应用、RPC deadline；
 - 客户端渲染烟测、设置页实时检查、安装包形态、fixture 摘要。
 
@@ -136,6 +153,7 @@ DSH Agent loop
 - `v0.1.1` 在不改变外部路由名称和权限语义的前提下，实现共享 durable store/协调器、辅助请求
   所有权隔离与受管展示生命周期：同一 session 稳定复用/安全换代，成功提交的线程唯一进入 S，
   旧受管线程按证据退休到 H，且不自动删除/归档；公开高层范围见 [ROADMAP.md](ROADMAP.md)。
-- `v0.1.2` 计划在其后处理请求上下文投影以及辅助请求的只读/上下文处理；当前尚未实现。
+- `v0.1.2` 已实现请求上下文投影、动态 runtime/time 增量、子代理/路由稳定契约、辅助请求
+  read-only/TurnEnvironment 与 `history:v3`（保持 v2 持久化容器）；compaction 裁剪不在本版启用。
 - `v0.2.0` 计划新增本地可点击的 Codex 子智能体路由；本仓库当前**不包含**该实现。
 - 后续拆分适配器、整理文档/测试目录的候选项记录在本地开发清单，不构成本文承诺的接口。

@@ -49,6 +49,7 @@ export interface HistoryForDigest {
 export const FORMAT_VERSION = 2
 
 const FRONTIER_FORMAT = 'dsh-provider-codexcli:history:v2'
+const PROJECTED_FRONTIER_FORMAT = 'dsh-provider-codexcli:history:v3'
 const MESSAGE_FORMAT = 'dsh-provider-codexcli:message:v2'
 const SHA256_HEX = /^[0-9a-f]{64}$/
 
@@ -114,6 +115,53 @@ export function historyDigest(options: HistoryForDigest): string {
     format: FRONTIER_FORMAT,
     baseInstructions: foldedBaseInstructions(options),
     messages: body,
+  })
+  return createHash('sha256').update(encoded, 'utf8').digest('hex')
+}
+
+/**
+ * Preflight the raw request for non-finite/unsupported JSON values without
+ * deriving the v3 frontier from raw presentation data.
+ */
+export function assertHistoryEncodable(options: { readonly system?: string; readonly messages: readonly unknown[] }): void {
+  canonicalJson({ system: options.system, messages: options.messages })
+}
+
+/** Canonical message shape used by the v3 projected-history digest. */
+export interface ProjectedDigestMessage {
+  readonly role: 'user' | 'assistant' | 'tool'
+  readonly text: string
+  readonly toolCallId?: string
+  readonly isError?: boolean
+}
+
+/**
+ * Canonical digest of a v3 projected conversation frontier.
+ *
+ * The enclosing binding store/container version stays unchanged; this digest
+ * format is versioned in its own hash input so old v2 records simply fail the
+ * prefix check and rebuild through the normal lifecycle.
+ */
+export function projectedHistoryDigest(
+  baseInstructions: string,
+  messages: readonly ProjectedDigestMessage[],
+  policyVersion: number,
+): string {
+  const encoded = canonicalJson({
+    format: PROJECTED_FRONTIER_FORMAT,
+    policyVersion,
+    baseInstructions,
+    messages: messages.map(message => message.role === 'tool'
+      ? {
+          role: 'tool',
+          text: message.text,
+          toolCallId: message.toolCallId ?? '',
+          isError: message.isError === true,
+        }
+      : {
+          role: message.role,
+          text: message.text,
+        }),
   })
   return createHash('sha256').update(encoded, 'utf8').digest('hex')
 }

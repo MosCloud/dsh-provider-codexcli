@@ -17,6 +17,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { validateNotification, validateRequest, validateResponse } from '../../scripts/lib/codex-schema.mjs'
 import { threadStartResponse } from '../../scripts/lib/codex-fixtures.mjs'
+import { turnEnvironmentPreface } from '../../lib/request-projection.js'
 
 // The probe drives the *built* adapter, so a stale `lib/` would happily pass while
 // the source says something else. Refuse to run in that state.
@@ -192,6 +193,7 @@ function inputText(params) {
 const user = text => ({ role: 'user', content: [{ type: 'text', text }] })
 const assistant = (text = 'ok') => ({ role: 'assistant', content: [{ type: 'text', text }] })
 const system = text => ({ role: 'system', content: [{ type: 'text', text }] })
+const ENV = body => `${turnEnvironmentPreface({ mode: 'read-only', cwd: '/tmp' })}\n\n${body}`
 
 function startResponse(turnId) {
   const value = { turn: { id: turnId, status: 'inProgress', items: [] } }
@@ -264,20 +266,20 @@ const last = () => server.turns.at(-1)
 
 // 1. A fresh thread has no history, so the transcript goes in one turn.
 await turn(adapter, [system('be brief'), user('hello')], S)
-check(last()?.text === 'User: hello' && last()?.threadId === 'thread-1',
+check(last()?.text === ENV('User: hello') && last()?.threadId === 'thread-1',
   'first turn carries the transcript', `-> ${JSON.stringify(last())}`)
 
 // 2. A retry repeats the history: nothing is fresh, so the thread is rebuilt
 //    instead of receiving the same question twice.
 await turn(adapter, [system('be brief'), user('hello')], S)
-check(last()?.threadId === 'thread-2' && last()?.text === 'User: hello',
+check(last()?.threadId === 'thread-2' && last()?.text === ENV('User: hello'),
   'a retry rebuilds the thread', `-> ${JSON.stringify(last())}`)
 
 // 3. An appended message is appended, and nothing else is.
 await turn(adapter, [system('be brief'), user('hello'), assistant(), user('second')], S)
 // The model goes with every turn, not only when it changes: a sticky override that is
 // only sent on change would leave a thread on the wrong model after one missed turn.
-check(last()?.threadId === 'thread-2' && last()?.text === 'second' && last()?.model === 'gpt-6.3-astra',
+check(last()?.threadId === 'thread-2' && last()?.text === ENV('second') && last()?.model === 'gpt-6.3-astra',
   'an unchanged model is still sent', `-> ${JSON.stringify(last())}`)
 
 // 4. A rejected turn must not consume the message: the replayed attempt still has
@@ -291,7 +293,7 @@ try {
 }
 check(rejected, 'a rejected turn surfaces as a failure', `-> ${rejected ? 'threw' : 'silently continued'}`)
 await turn(adapter, [system('be brief'), user('hello'), assistant(), user('second'), assistant(), user('third')], S)
-check(last()?.text === 'User: hello\n\nAssistant: ok\n\nUser: second\n\nAssistant: ok\n\nUser: third'
+check(last()?.text === ENV('User: hello\n\nAssistant: ok\n\nUser: second\n\nAssistant: ok\n\nUser: third')
   && last()?.threadId === 'thread-3',
   'the retry still has the message', `-> ${JSON.stringify(last())}`)
 
@@ -304,14 +306,14 @@ check(server.deleted.length === 0,
 
 // 5. A shorter history (compaction) no longer matches the thread: rebuild.
 await turn(adapter, [system('be brief'), user('hello')], S)
-check(last()?.threadId === 'thread-4' && last()?.text === 'User: hello',
+check(last()?.threadId === 'thread-4' && last()?.text === ENV('User: hello'),
   'a compacted history rebuilds the thread', `-> ${JSON.stringify(last())}`)
 check(server.deleted.length === 0 && !server.deleted.includes('thread-3'),
   'compacted/abandoned thread is not deleted', `-> ${JSON.stringify(server.deleted)}`)
 
 // 6. Several fresh messages are joined in one turn.
 await turn(adapter, [system('be brief'), user('hello'), assistant(), user('a'), user('b')], S)
-check(last()?.text === 'a\n\nb' && last()?.threadId === 'thread-4',
+check(last()?.text === ENV('a\n\nb') && last()?.threadId === 'thread-4',
   'every fresh message is sent', `-> ${JSON.stringify(last())}`)
 
 // 7. A turn the child accepted and then failed. The retry must not append a second
@@ -323,7 +325,7 @@ const failedKind = await turn(adapter, failedMessages, S)
 check(failedKind === 'error', 'a failed turn reports an error finish', `-> ${failedKind}`)
 await turn(adapter, failedMessages, S)
 check(last()?.threadId === 'thread-5'
-  && last()?.text === 'User: hello\n\nAssistant: ok\n\nUser: a\n\nUser: b\n\nAssistant: ok\n\nUser: c',
+  && last()?.text === ENV('User: hello\n\nAssistant: ok\n\nUser: a\n\nUser: b\n\nAssistant: ok\n\nUser: c'),
   'the retry after a failed turn rebuilds', `-> ${JSON.stringify(last())}`)
 
 // 8. No thread may ever receive the same text twice, and no turn may carry ".".
@@ -359,7 +361,7 @@ check(attachmentError?.code === 'INVALID_REQUEST' && /text only/.test(String(att
 // 11. Without a session id the thread is stateless and gets the flattened history.
 const stateless = makeAdapter(server)
 await turn(stateless, [system('be brief'), user('hello'), user('second')], undefined)
-check(last()?.text === 'User: hello\n\nUser: second',
+check(last()?.text === ENV('User: hello\n\nUser: second'),
   'a stateless turn carries the transcript', `-> ${JSON.stringify(last()?.text)}`)
 
 // 11b. Two streams for one session must not both rebuild: the second is refused
@@ -411,7 +413,7 @@ try {
 check(!server.deleted.includes(oldThread) && server.deleted.length === deletedBefore,
   'a rejected rebuild keeps the old rollout', `-> deleted ${JSON.stringify(server.deleted)}`)
 await turn(keepOld, [user('alpha')], 'session-9')
-check(last()?.threadId !== oldThread && last()?.text === 'User: alpha',
+check(last()?.threadId !== oldThread && last()?.text === ENV('User: alpha'),
   'the next attempt rebuilds cleanly', `-> ${JSON.stringify(last())}`)
 
 // 11c. A rejected FIRST turn must be retried with the transcript, not with the user
@@ -475,7 +477,7 @@ for (const [index, path] of paths.entries()) {
   // nothing was rebuilt, because the failing attempt opens a thread too.
   await turn(failingPath, messages, session)
   const retry = last()
-  check(retry.threadId !== failedTurn?.threadId && retry.text === 'User: one\n\nUser: two',
+  check(retry.threadId !== failedTurn?.threadId && retry.text === ENV('User: one\n\nUser: two'),
     `${path.label} retry rebuilds`, `-> ${JSON.stringify(retry)}`)
   const sessionTexts = server.turns.filter(entry => entry.threadId === failedTurn?.threadId).map(entry => entry.text)
   check(new Set(sessionTexts).size === sessionTexts.length, `${path.label} leaves no duplicate`,
@@ -732,7 +734,7 @@ check(server.threadStarts.length > 0 && server.threadStarts.every(model => model
   const firstThread = server.turns.at(-1)?.threadId
   await first.return(undefined)
   await turn(interrupted, [user('one'), user('two')], 'session-uncommitted')
-  check(last()?.threadId !== firstThread && last()?.text === 'User: one\n\nUser: two',
+  check(last()?.threadId !== firstThread && last()?.text === ENV('User: one\n\nUser: two'),
     'a turn left before finish rebuilds instead of appending',
     `-> thread ${last()?.threadId}, text ${JSON.stringify(last()?.text)}`)
 }
@@ -885,7 +887,7 @@ check(server.threadStarts.length > 0 && server.threadStarts.every(model => model
     'a malformed turn reply marks the binding dirty',
     `-> ${malformedError?.code ?? 'no error'}, dirty ${malformed.threads.get('session-malformed')?.dirty}`)
   await turn(malformed, [user('one'), assistant(), user('two')], 'session-malformed')
-  check(last()?.threadId !== oldThread && last()?.text === 'User: one\n\nAssistant: ok\n\nUser: two'
+  check(last()?.threadId !== oldThread && last()?.text === ENV('User: one\n\nAssistant: ok\n\nUser: two')
     && !server.deleted.includes(oldThread),
     'the next attempt after a malformed reply rebuilds from the transcript',
     `-> thread ${last()?.threadId}, old deleted ${server.deleted.includes(oldThread)}`)
