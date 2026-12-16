@@ -1,0 +1,37 @@
+{
+  "codexVersion": "0.178.0",
+  "anchorCodexVersion": "0.178.0",
+  "results": [
+    {
+      "arm": "adapter-turn-A",
+      "threadId": "01a27c91-b3a6-7481-a635-a54d924a8f25",
+      "turnId": "01a27c91-c77c-7ac1-9f03-d1fabfae040a",
+      "finishKind": "stop",
+      "turnCompleted": true,
+      "commandFound": true,
+      "commandStatus": "completed",
+      "commandExit": 0,
+      "commandCwdExpected": true,
+      "outputExpected": true,
+      "writeCreated": true,
+      "denyCreated": false,
+      "text": "I’ll run the command once.WRITE=OK\nOLD=DENY\nCWD=<root>/A\nCONTROL_OK"
+    },
+    {
+      "arm": "adapter-turn-B",
+      "threadId": "01a27c91-b3a6-7481-a635-a54d924a8f25",
+      "turnId": "01a27c92-12ea-73c3-a49f-8e4c0e2a80f0",
+      "finishKind": "stop",
+      "turnCompleted": true,
+      "commandFound": true,
+      "commandStatus": "completed",
+      "commandExit": 0,
+      "commandCwdExpected": true,
+      "outputExpected": true,
+      "writeCreated": true,
+      "denyCreated": false,
+      "text": "I’ll run the command once.WRITE=OK\nOLD=DENY\nCWD=<root>/B\nCONTROL_OK"
+    }
+  ],
+  "failed": 0
+}

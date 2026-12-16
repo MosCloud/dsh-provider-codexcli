@@ -15,7 +15,7 @@ export function threadStartResponse(threadId, options = {}) {
     sandbox: { type: 'readOnly', networkAccess: false },
     thread: {
       id: threadId,
-      cliVersion: '0.177.4',
+      cliVersion: '0.178.0',
       createdAt: 0,
       cwd,
       ephemeral: options.ephemeral ?? true,

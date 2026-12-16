@@ -19,10 +19,11 @@
 // Run: node probe/scripts/i1-abort-cleanup-check.mjs
 import { mkdirSync, rmSync, symlinkSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { JsonRpcResponseError } from '@deepseek-ai/dsh-sdk-protocol'
 import { CodexAppServer } from '../../lib/appserver.js'
 import { codexBin } from '../../scripts/lib/codex-bin.mjs'
+import { readCodexAnchor } from '../../scripts/lib/codex-anchor.mjs'
 
 let failed = 0
 const check = (ok, label, detail = '') => {
@@ -38,7 +39,10 @@ symlinkSync(join(homedir(), '.codex', 'auth.json'), join(home, 'auth.json'))
 process.env.CODEX_HOME = home
 
 const logger = { debug: () => {}, warn: message => { console.log('[warn]', message) } }
-const server = new CodexAppServer({ bin: codexBin(), cwd: '/tmp', logger, clientVersion: '0.177.4' })
+const server = new CodexAppServer({
+  bin: codexBin(), cwd: '/tmp', logger,
+  clientVersion: readCodexAnchor(resolve(import.meta.dirname, '../..')).codexVersion,
+})
 const completions = []
 server.onNotification((method, params) => {
   if (method === 'turn/completed') completions.push(params)

@@ -107,6 +107,10 @@ npm run smoke      # 启动真实的 codex 子进程并执行一轮
 DPR、打包安装——要在发布前按 [`docs/P2-7-MANUAL-WALK.md`](docs/P2-7-MANUAL-WALK.md) 做一次
 简短的手动走查。[`probe/README.md`](probe/README.md) 说明了哪些探针是门禁、哪些只是调查快照。
 
+DSH 版本、本地声明和已审核的发行 tarball 是硬门禁；安装运行时文件与你本地安装的上游基线不同只会
+作为信息性诊断列出，因为本地修补宿主是正常用法。需要确认纳入审核基线的运行时文件字节与上游一致时，再运行
+`node scripts/check-versions.mjs --strict-runtime`。
+
 仓库坚持两条规则：
 
 - **`lib/` 被跟踪，且必须与源码一致**——原因见安装章节，检查方式见门禁。

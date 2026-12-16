@@ -51,12 +51,14 @@ tokens. `.gitignore` keeps them out; a committed secret cannot be removed by a l
 
 ```bash
 codex app-server generate-ts --out probe/app-server-ts
-codex app-server generate-json-schema --out probe/codex-schema
+codex app-server generate-json-schema --experimental --out probe/codex-schema
 ```
 
 These are tracked, not ignored: the protocol reports cite them by line, and a line number
 only means something for the version it came from. They were generated against
-`codex-cli 0.177.4`, the version this bundle was verified on.
+`codex-cli 0.178.0`, the version this bundle was verified on. TypeScript bindings use
+the default (non-experimental) surface; the JSON wire authority includes experimental
+methods because the route carries an explicit sandbox policy.
 
 **On a CLI upgrade, regenerate and replace the whole directory in one commit.** Leaving a
 mixed tree is worse than either version alone: half the citations would resolve against

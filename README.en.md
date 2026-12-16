@@ -125,6 +125,12 @@ see — real rendering, real DPR, a packed install — is a short manual walk in
 [`probe/README.md`](probe/README.md) explains which probes are gates and which are snapshots
 of an investigation.
 
+DSH versions, local declarations and reviewed distribution tarballs are hard gates. An
+installed runtime file that differs from your local copy of the reviewed upstream baseline
+is reported as an informational diagnostic, because locally patching the host is normal.
+Run `node scripts/check-versions.mjs --strict-runtime` when you specifically need to confirm
+that the audited runtime baseline files are byte-for-byte identical to upstream.
+
 Two rules this repository keeps:
 
 - **`lib/` is tracked and must match the sources** — see Install for why, and the gate for

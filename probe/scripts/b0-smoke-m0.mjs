@@ -4,6 +4,8 @@
 import { CodexAppServer } from '../../lib/appserver.js'
 import { ModelCatalog } from '../../lib/catalog.js'
 import { codexBin } from '../../scripts/lib/codex-bin.mjs'
+import { readCodexAnchor } from '../../scripts/lib/codex-anchor.mjs'
+import { resolve } from 'node:path'
 
 const logger = {
   debug: (m) => console.log('[debug]', m),
@@ -14,7 +16,7 @@ const server = new CodexAppServer({
   bin: codexBin(),
   cwd: '/tmp',
   logger,
-  clientVersion: '0.177.4',
+  clientVersion: readCodexAnchor(resolve(import.meta.dirname, '../..')).codexVersion,
 })
 
 const t0 = Date.now()
