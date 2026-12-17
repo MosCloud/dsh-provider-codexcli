@@ -8,9 +8,10 @@
   and storage deadlines are unchanged and documented in the timeout audit.
 - Recorded the v0.2.0 `codex-cli-agent` direction in the Roadmap: local DSH Codex subagent
   using Codex's own tools, not DSH tools, with no change to `codex-cli-chat`.
-- Documented known issue KI-001: section grouping does not remove DSH threads, including
-  DSH-delegated child-agent sessions, from ChatGPT's Recents list; no runtime behavior
-  changed.
+- Documented known issue KI-001 and the decision to keep current display behavior:
+  section grouping does not guarantee exclusion from ChatGPT's Recents list, and
+  DSH-delegated child-agent sessions are ordinary persisted Codex threads without a
+  native Codex parent relationship. No runtime behavior changed.
 
 ## 0.1.4
 
