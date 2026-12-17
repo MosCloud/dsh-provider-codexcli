@@ -753,7 +753,7 @@ window.__ModuleLoader__.load({
         : []
       const routeIdsKey = routeEntries.map(([id]) => id).join('\n')
       const publicRouteIdsKey = routeEntries
-        .filter(([, route]) => route?.mode !== 'agent')
+        .filter(([id, route]) => id !== 'codex-cli-agent' && route?.mode !== 'agent')
         .map(([id]) => id)
         .join('\n')
       const hasPublicRoutes = publicRouteIdsKey !== ''
@@ -923,7 +923,7 @@ window.__ModuleLoader__.load({
        */
       const loadCatalogue = React.useCallback(async () => {
         if (routeIdsKey === '') {
-          setCatalogue({ status: 'ready', models: [] })
+          if (snapshot.status === 'ready') setCatalogue({ status: 'ready', models: [] })
           return []
         }
         if (!hasPublicRoutes) {
@@ -954,7 +954,7 @@ window.__ModuleLoader__.load({
           setCatalogue({ status: 'failed', error: error instanceof Error ? error.message : String(error) })
           return undefined
         }
-      }, [modelsFace, routeIdsKey, hasPublicRoutes, publicRouteIdsKey])
+      }, [modelsFace, routeIdsKey, hasPublicRoutes, publicRouteIdsKey, snapshot.status])
 
       /**
        * Re-probe the CLI, then re-read.

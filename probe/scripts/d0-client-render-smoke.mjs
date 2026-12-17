@@ -553,6 +553,48 @@ try {
     && agentOnlyButton?.props?.disabled === true
   console.log(`agent-only profile is not reported broken and does not refresh the hidden catalog: ${agentOnlyOk}`)
   if (!agentOnlyOk) process.exitCode = 1
+  const reservedAgentOnly = renderWith({
+    catalogue: { status: 'ready', models: [] },
+    snapshot: {
+      ...READY_SETTINGS,
+      value: {
+        ...READY_SETTINGS.value,
+        // Old profiles may omit mode; schema projection materializes chat on
+        // the reserved id. Both forms must stay non-public in the panel.
+        routes: {
+          'codex-cli-agent': { displayName: 'My custom agent', tools: false, serviceTier: 'default' },
+        },
+      },
+    },
+  })
+  const previousCatalogFace = ctx.remote.models.catalog
+  const previousMutate = ctx.remote.settings.mutate
+  let reservedCatalogCalls = 0
+  let reservedMutateCalls = 0
+  ctx.remote.models.catalog = async () => { reservedCatalogCalls += 1; return { ok: false } }
+  ctx.remote.settings.mutate = async (...args) => { reservedMutateCalls += 1; return previousMutate(...args) }
+  for (const effect of reservedAgentOnly.effects) await effect?.()
+  const reservedRefresh = reservedAgentOnly.buttons.find(node => textOf(node).includes('fetchModels'))
+  await reservedRefresh?.props?.onClick?.()
+  ctx.remote.models.catalog = previousCatalogFace
+  ctx.remote.settings.mutate = previousMutate
+  const reservedOk = reservedAgentOnly.joined.includes('routesUnknown')
+    && reservedAgentOnly.joined.includes('modelsDelegatedOnly')
+    && !reservedAgentOnly.joined.includes('gpt-6.2-sol')
+    && reservedCatalogCalls === 0 && reservedMutateCalls === 0
+    && reservedRefresh?.props?.disabled === true
+  console.log(`customized/omitted reserved Agent is non-public, ignores cache and performs zero catalog/write calls: ${reservedOk}`, JSON.stringify({ calls: reservedCatalogCalls, writes: reservedMutateCalls }))
+  if (!reservedOk) process.exitCode = 1
+  const loadingBagsAgain = renderWith({ snapshot: { status: 'loading' }, catalogue: { status: 'loading' } })
+  const beforeLoadEffect = { catalog: reservedCatalogCalls, writes: stateWrites.length }
+  let loadingCatalogCalls = 0
+  const previousCatalogForLoad = ctx.remote.models.catalog
+  ctx.remote.models.catalog = async () => { loadingCatalogCalls += 1; return { ok: true, value: { groups: [] } } }
+  await loadingBagsAgain.effects[1]?.()
+  ctx.remote.models.catalog = previousCatalogForLoad
+  const loadingDoesNotPreempt = loadingCatalogCalls === 0 && stateWrites.length === beforeLoadEffect.writes
+  console.log(`initial loading snapshot does not preemptively mark the catalogue ready: ${loadingDoesNotPreempt}`)
+  if (!loadingDoesNotPreempt) process.exitCode = 1
   const noRoutes = renderWith({
     catalogue: { status: 'ready', models: [] },
     snapshot: { ...READY_SETTINGS, value: { ...READY_SETTINGS.value, routes: {} } },

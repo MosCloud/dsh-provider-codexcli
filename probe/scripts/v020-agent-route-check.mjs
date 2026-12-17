@@ -706,7 +706,7 @@ rmSync(bindDir, { recursive: true, force: true })
   check(projected.mode === 'chat' && projected.tools === false && projected.serviceTier === 'default',
   'the route schema alone would materialize an omitted custom Agent mode as chat')
 
-  const runCase = async rawRoutes => {
+  const runCase = async (rawRoutes, resolvedMode = 'chat') => {
     const registered = []
     const logs = []
     const disposers = []
@@ -725,7 +725,7 @@ rmSync(bindDir, { recursive: true, force: true })
       injectThirdPartyProfile: { get: () => false },
       refreshToken: { get: () => 0 },
       routes: { get: () => ({
-        'codex-cli-agent': { displayName: rawRoutes['codex-cli-agent'].displayName, mode: 'chat', tools: false, serviceTier: 'default' },
+        'codex-cli-agent': { displayName: rawRoutes['codex-cli-agent'].displayName, mode: resolvedMode, tools: false, serviceTier: 'default' },
       }) },
       routeDefaultsVersion: { get: () => 3 },
       disabledDefaultRoutes: { get: () => [] },
@@ -780,6 +780,22 @@ rmSync(bindDir, { recursive: true, force: true })
     && explicit.logs.some(line => line.includes('explicit non-agent mode')),
   'an explicit chat mode on the reserved Agent id warns and is safely refused',
   JSON.stringify({ error: explicit.error?.message, providers: explicit.registered.map(entry => entry.providers), logs: explicit.logs }))
+  const dynamicAgent = await runCase({
+    'codex-cli-agent': { displayName: 'Dynamic Agent', mode: { __jsExpr: "'agent'" } },
+  }, 'agent')
+  check(dynamicAgent.error === undefined && dynamicAgent.registered.length === 1
+    && dynamicAgent.activityInjected
+    && dynamicAgent.registered[0].adapter.providerRetryPolicy().maxRetries === 0,
+  'an explicitly declared dynamic Agent mode is judged by its resolved agent value',
+  JSON.stringify({ error: dynamicAgent.error?.message, providers: dynamicAgent.registered.map(entry => entry.providers), logs: dynamicAgent.logs }))
+  const dynamicChat = await runCase({
+    'codex-cli-agent': { displayName: 'Dynamic Chat', mode: { __jsExpr: "'chat'" } },
+  }, 'chat')
+  check(dynamicChat.error === undefined && dynamicChat.registered.length === 0
+    && !dynamicChat.activityInjected
+    && dynamicChat.logs.some(line => line.includes('explicit non-agent mode')),
+  'an explicitly declared dynamic mode resolving to chat is safely refused',
+  JSON.stringify({ error: dynamicChat.error?.message, providers: dynamicChat.registered.map(entry => entry.providers), logs: dynamicChat.logs }))
 }
 
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)
