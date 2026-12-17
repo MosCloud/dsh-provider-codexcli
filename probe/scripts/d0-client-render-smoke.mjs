@@ -553,6 +553,16 @@ try {
     && agentOnlyButton?.props?.disabled === true
   console.log(`agent-only profile is not reported broken and does not refresh the hidden catalog: ${agentOnlyOk}`)
   if (!agentOnlyOk) process.exitCode = 1
+  const noRoutes = renderWith({
+    catalogue: { status: 'ready', models: [] },
+    snapshot: { ...READY_SETTINGS, value: { ...READY_SETTINGS.value, routes: {} } },
+  })
+  const noRoutesOk = noRoutes.joined.includes('routesBroken')
+    && noRoutes.joined.includes('modelsNoRoutes')
+    && !noRoutes.joined.includes('modelsLoading')
+    && !noRoutes.joined.includes('modelsDelegatedOnly')
+  console.log(`zero-route profile shows an explicit inapplicable catalogue instead of loading forever: ${noRoutesOk}`)
+  if (!noRoutesOk) process.exitCode = 1
   const customRoutes = {
     ...READY_SETTINGS,
     value: {

@@ -58,6 +58,7 @@ window.__ModuleLoader__.load({
       modelsFailed: '读不到模型目录',
       modelsEmpty: 'CLI 当前没有报告任何可见模型。',
       modelsDelegatedOnly: '当前只配置了委派 Agent；它不出现在普通模型目录，由委派工具固定使用。',
+      modelsNoRoutes: '当前没有配置任何路由；模型目录不适用。',
       enabledCount: '已启用',
       fetchModels: '获取可用模型',
       fetchUnsaved: '先保存或撤销才能刷新',
@@ -120,6 +121,7 @@ window.__ModuleLoader__.load({
       modelsFailed: 'The model catalogue is unavailable',
       modelsEmpty: 'The CLI reports no visible models right now.',
       modelsDelegatedOnly: 'Only the delegation Agent is configured; it is not published to the ordinary model catalog and is used by the fixed delegation tool.',
+      modelsNoRoutes: 'No routes are configured, so there is no model catalogue to read.',
       enabledCount: 'enabled',
       fetchModels: 'Fetch available models',
       fetchUnsaved: 'Save or revert first',
@@ -920,7 +922,10 @@ window.__ModuleLoader__.load({
        * by `refreshCatalogue` bumping `refreshToken`.
        */
       const loadCatalogue = React.useCallback(async () => {
-        if (routeIdsKey === '') return undefined
+        if (routeIdsKey === '') {
+          setCatalogue({ status: 'ready', models: [] })
+          return []
+        }
         if (!hasPublicRoutes) {
           setCatalogue({ status: 'ready', models: [] })
           return []
@@ -1351,7 +1356,9 @@ window.__ModuleLoader__.load({
             ? h('div', { style: cardRow }, h('p', { style: muted }, t('modelsLoading')))
             : null,
           rows.length === 0 && catalogue.status === 'ready'
-            ? h('div', { style: cardRow }, h('p', { style: muted }, t(hasPublicRoutes ? 'modelsEmpty' : 'modelsDelegatedOnly')))
+            ? h('div', { style: cardRow }, h('p', { style: muted }, t(
+                hasPublicRoutes ? 'modelsEmpty' : routeIdsKey === '' ? 'modelsNoRoutes' : 'modelsDelegatedOnly',
+              )))
             : null,
           rows.length === 0 ? null : h(ModelPicker, {
             t,

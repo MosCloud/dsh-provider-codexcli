@@ -697,5 +697,90 @@ rmSync(bindDir, { recursive: true, force: true })
   rmSync(emptyDir, { recursive: true, force: true })
 }
 
+// The reserved Agent id carries Agent semantics even when the profile omits
+// `mode` (schema materializes chat); an explicit non-agent mode is refused.
+{
+  const { apply, Config } = await import('../../lib/index.js')
+  // Exercise the real route schema projection through an in-memory object.
+  const projected = Config.dict.routes.inner({ displayName: 'My custom agent' })
+  check(projected.mode === 'chat' && projected.tools === false && projected.serviceTier === 'default',
+  'the route schema alone would materialize an omitted custom Agent mode as chat')
+
+  const runCase = async rawRoutes => {
+    const registered = []
+    const logs = []
+    const disposers = []
+    let activityInjected = false
+    const previous = process.env.DSH_CODEXCLI_BINDINGS
+    const dir = mkdtempSync(join(tmpdir(), 'v020-reserved-agent-'))
+    process.env.DSH_CODEXCLI_BINDINGS = join(dir, 'bindings.json')
+    const getters = {
+      codexBin: { get: () => join(root, 'probe/scripts/v020-fake-codex.mjs') },
+      cwd: { get: () => undefined },
+      modelCacheTtlMinutes: { get: () => 60 },
+      idleRecycleMinutes: { get: () => 10 },
+      maxThreads: { get: () => 8 },
+      models: { get: () => [] },
+      threadSection: { get: () => '' },
+      injectThirdPartyProfile: { get: () => false },
+      refreshToken: { get: () => 0 },
+      routes: { get: () => ({
+        'codex-cli-agent': { displayName: rawRoutes['codex-cli-agent'].displayName, mode: 'chat', tools: false, serviceTier: 'default' },
+      }) },
+      routeDefaultsVersion: { get: () => 3 },
+      disabledDefaultRoutes: { get: () => [] },
+    }
+    const ctx = {
+      fiber: { entry: { options: { id: 'llm-codex-cli', config: { routes: rawRoutes, routeDefaultsVersion: 3 } } } },
+      provide: () => {},
+      reflect: { provide: () => {} },
+      inject: (names, callback) => {
+        if (names.includes('storageDomain')) {
+          activityInjected = true
+          return
+        }
+        return callback({
+          effect: fn => { const disposer = fn(); disposers.push(disposer); return disposer },
+          settings: { configure: () => {} },
+          sessions: { get: () => undefined },
+          get: () => undefined,
+        })
+      },
+      effect: fn => { const disposer = fn(); disposers.push(disposer); return disposer },
+      on: () => {},
+      logger: { debug: () => {}, info: () => {}, warn: message => logs.push(message), error: () => {} },
+      llm: {
+        registerAdapter: (providers, adapter) => { registered.push({ providers, adapter }); return () => {} },
+        registerConfigurableProviders: () => () => {},
+      },
+    }
+    let error
+    try { apply(ctx, getters) } catch (caught) { error = caught }
+    await new Promise(resolve => setTimeout(resolve, 30))
+    for (const dispose of disposers.reverse()) {
+      try { dispose?.() } catch { /* best effort */ }
+    }
+    if (previous === undefined) delete process.env.DSH_CODEXCLI_BINDINGS
+    else process.env.DSH_CODEXCLI_BINDINGS = previous
+    rmSync(dir, { recursive: true, force: true })
+    return { registered, logs, error, activityInjected }
+  }
+
+  const implicit = await runCase({ 'codex-cli-agent': { displayName: 'My custom agent' } })
+  const agent = implicit.registered[0]
+  check(implicit.error === undefined && implicit.registered.length === 1
+    && agent?.adapter?.providerRetryPolicy().maxRetries === 0
+    && (await agent.adapter.listModels('codex-cli-agent')).length === 0
+    && implicit.activityInjected,
+  'customized reserved Agent without mode still registers as Agent-only and stays out of the catalog',
+  JSON.stringify({ error: implicit.error?.message, providers: implicit.registered.map(entry => entry.providers), logs: implicit.logs }))
+  const explicit = await runCase({ 'codex-cli-agent': { displayName: 'Bad explicit chat', mode: 'chat' } })
+  check(explicit.error === undefined && explicit.registered.length === 0
+    && !explicit.activityInjected
+    && explicit.logs.some(line => line.includes('explicit non-agent mode')),
+  'an explicit chat mode on the reserved Agent id warns and is safely refused',
+  JSON.stringify({ error: explicit.error?.message, providers: explicit.registered.map(entry => entry.providers), logs: explicit.logs }))
+}
+
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)
 process.exitCode = failed === 0 ? 0 : 1

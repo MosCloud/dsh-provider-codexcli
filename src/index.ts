@@ -23,6 +23,7 @@ import { BindingStore } from './binding-store.ts'
 import { ModelCatalog } from './catalog.ts'
 import { PlacementManager } from './placement-manager.ts'
 import {
+  AGENT_ROUTE_ID,
   LEGACY_CHAT_ROUTE_ID,
   migrateRouteDefaults,
   planRouteDefaults,
@@ -357,13 +358,39 @@ export function apply(ctx: Context, config: Config): void {
     throw new Error('codex-cli: app-server failed to start')
   }
 
+  const rawEntryRecord = rawEntryConfig !== null && typeof rawEntryConfig === 'object'
+    && !Array.isArray(rawEntryConfig)
+    ? rawEntryConfig as Record<string, unknown>
+    : undefined
+  const rawRoutesValue = rawEntryRecord?.['routes']
+  const rawRoutesRecord = rawRoutesValue !== null && typeof rawRoutesValue === 'object'
+    && !Array.isArray(rawRoutesValue)
+    ? rawRoutesValue as Record<string, unknown>
+    : undefined
+  const rawReservedAgent = rawRoutesRecord?.[AGENT_ROUTE_ID]
+  const rawReservedAgentRecord = rawReservedAgent !== null && typeof rawReservedAgent === 'object'
+    && !Array.isArray(rawReservedAgent)
+    ? rawReservedAgent as Record<string, unknown>
+    : undefined
+  const rawReservedAgentMode = rawReservedAgentRecord !== undefined
+    && Object.hasOwn(rawReservedAgentRecord, 'mode')
+    ? rawReservedAgentRecord['mode']
+    : undefined
+  const reservedAgentModeConflict = rawReservedAgentMode !== undefined && rawReservedAgentMode !== 'agent'
+  if (reservedAgentModeConflict) {
+    ctx.logger.warn('codex-cli: route "codex-cli-agent" has an explicit non-agent mode; refusing to register the reserved delegation route')
+  }
   const routes = Object.entries(routeConfig)
-  const profiles: RouteProfile[] = routes.map(([provider, route]) => ({
-    provider,
-    displayName: route.displayName,
-    serviceTier: route.serviceTier,
-    mode: route.mode ?? 'chat',
-  }))
+  const profiles: RouteProfile[] = routes
+    .filter(([provider]) => provider !== AGENT_ROUTE_ID || !reservedAgentModeConflict)
+    .map(([provider, route]) => ({
+      provider,
+      displayName: route.displayName,
+      serviceTier: route.serviceTier,
+      // The reserved id has an execution identity as well as a name: schema
+      // defaults must never turn a customised Agent entry into a chat route.
+      mode: provider === AGENT_ROUTE_ID ? 'agent' : route.mode ?? 'chat',
+    }))
   const hasAgentRoute = profiles.some(profile => profile.mode === 'agent')
 
   // The reader picks one of three file policies in the conversation; the harness keeps it
