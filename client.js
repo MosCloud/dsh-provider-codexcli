@@ -36,8 +36,8 @@ window.__ModuleLoader__.load({
       routesBroken: 'Codex CLI 能力未生效',
       routesUnknown: '暂时无法确认 Codex CLI 状态',
       hiddenNote: '工作目录、缓存与线程池见配置文件。',
-      routeWorkHelp: '普通对话使用 · 可使用 Codex 原生工具，不调用 DSH 工具',
-      routeAgentHelp: '子智能体使用 · 由支持 DSH 工具的父 Agent 通过 subagent_codex_local 委派 · Codex 不接收 DSH 工具',
+      routeWorkHelp: '普通会话可直接选择 · 可使用 Codex 原生工具，不调用 DSH 工具',
+      routeAgentHelp: '仅供子智能体委派 · 由支持 DSH 工具的父 Agent 通过 subagent_codex_local 启动，不在普通模型菜单显示',
       cli: 'CLI',
       codexBin: 'codex 可执行文件',
       codexBinHint: '留空则使用 PATH 上的 codex',
@@ -57,6 +57,7 @@ window.__ModuleLoader__.load({
       modelsLoading: '正在读取模型目录…',
       modelsFailed: '读不到模型目录',
       modelsEmpty: 'CLI 当前没有报告任何可见模型。',
+      modelsDelegatedOnly: '当前只配置了委派 Agent；它不出现在普通模型目录，由委派工具固定使用。',
       enabledCount: '已启用',
       fetchModels: '获取可用模型',
       fetchUnsaved: '先保存或撤销才能刷新',
@@ -97,8 +98,8 @@ window.__ModuleLoader__.load({
       routesBroken: 'The Codex CLI is not answering',
       routesUnknown: 'The Codex CLI state cannot be confirmed right now',
       hiddenNote: 'Working directory, cache and thread pool live in the configuration file.',
-      routeWorkHelp: 'Ordinary chat · Codex-native tools allowed, no DSH tool calls',
-      routeAgentHelp: 'Child agents · delegated by a DSH-tool-capable parent through subagent_codex_local · no DSH tools are sent to Codex',
+      routeWorkHelp: 'Ordinary sessions can select it · Codex-native tools allowed, no DSH tool calls',
+      routeAgentHelp: 'Delegated child sessions only · started by a DSH-tool-capable parent through subagent_codex_local · hidden from the ordinary model menu',
       cli: 'CLI',
       codexBin: 'codex executable',
       codexBinHint: 'Blank uses codex from PATH',
@@ -118,6 +119,7 @@ window.__ModuleLoader__.load({
       modelsLoading: 'Reading the model catalogue…',
       modelsFailed: 'The model catalogue is unavailable',
       modelsEmpty: 'The CLI reports no visible models right now.',
+      modelsDelegatedOnly: 'Only the delegation Agent is configured; it is not published to the ordinary model catalog and is used by the fixed delegation tool.',
       enabledCount: 'enabled',
       fetchModels: 'Fetch available models',
       fetchUnsaved: 'Save or revert first',
@@ -744,9 +746,15 @@ window.__ModuleLoader__.load({
       const recoveryAttempted = React.useRef(false)
       // A stable string key over the route ids the settings value carries; an
       // array here would change identity every render and loop the effect.
-      const routeIdsKey = snapshot.status === 'ready'
-        ? Object.keys(snapshot.value?.routes ?? {}).join('\n')
-        : ''
+      const routeEntries = snapshot.status === 'ready'
+        ? Object.entries(snapshot.value?.routes ?? {})
+        : []
+      const routeIdsKey = routeEntries.map(([id]) => id).join('\n')
+      const publicRouteIdsKey = routeEntries
+        .filter(([, route]) => route?.mode !== 'agent')
+        .map(([id]) => id)
+        .join('\n')
+      const hasPublicRoutes = publicRouteIdsKey !== ''
       const [catalogue, setCatalogue] = React.useState({ status: 'loading' })
       // Every model this panel has seen. A model switched off disappears from
       // the Host catalogue, so without this record it could never be restored.
@@ -913,6 +921,10 @@ window.__ModuleLoader__.load({
        */
       const loadCatalogue = React.useCallback(async () => {
         if (routeIdsKey === '') return undefined
+        if (!hasPublicRoutes) {
+          setCatalogue({ status: 'ready', models: [] })
+          return []
+        }
         if (modelsFace === undefined) {
           setCatalogue({ status: 'failed', error: 'catalogue face is unavailable' })
           return undefined
@@ -924,7 +936,7 @@ window.__ModuleLoader__.load({
             return
           }
           const groups = response.value?.groups ?? []
-          const routeIds = routeIdsKey.split('\n').filter(item => item.length > 0)
+          const routeIds = publicRouteIdsKey.split('\n').filter(item => item.length > 0)
           const group = groups.find(item => routeIds.includes(String(item?.id ?? '')))
           const models = (group?.models ?? []).map(item => ({
             id: String(item?.id ?? ''),
@@ -937,7 +949,7 @@ window.__ModuleLoader__.load({
           setCatalogue({ status: 'failed', error: error instanceof Error ? error.message : String(error) })
           return undefined
         }
-      }, [modelsFace, routeIdsKey])
+      }, [modelsFace, routeIdsKey, hasPublicRoutes, publicRouteIdsKey])
 
       /**
        * Re-probe the CLI, then re-read.
@@ -951,6 +963,7 @@ window.__ModuleLoader__.load({
         // The button is disabled when read-only, but the handler is reachable on
         // its own (the render smoke calls it directly), so the refusal lives here too.
         if (settings === undefined || snapshot.status !== 'ready' || snapshot.writable === false) return
+        if (!hasPublicRoutes) return
         // Same reason as the disabled button: a refresh writes a selection, so it must not
         // carry an unsaved one.
         if (Object.keys(draft).length > 0) return
@@ -1135,7 +1148,7 @@ window.__ModuleLoader__.load({
         } finally {
           setRefreshing(false)
         }
-      }, [settings, snapshot.status, snapshot.writable, mutate, loadCatalogue, t])
+      }, [settings, snapshot.status, snapshot.writable, mutate, loadCatalogue, t, hasPublicRoutes])
 
       React.useEffect(() => { void load() }, [load])
       React.useEffect(() => { void loadCatalogue() }, [loadCatalogue])
@@ -1189,6 +1202,9 @@ window.__ModuleLoader__.load({
        */
       const routeHealth = () => {
         if (routeIdsKey === '') return 'routesBroken'
+        // Agent deliberately publishes no public model catalog; its fixed
+        // delegation still resolves models, so this emptiness is not a fault.
+        if (!hasPublicRoutes) return 'routesUnknown'
         const failed = catalogue.status === 'failed'
         const empty = catalogue.status === 'ready' && (catalogue.models ?? []).length === 0
         if (failed || empty) {
@@ -1246,7 +1262,9 @@ window.__ModuleLoader__.load({
       }
 
       const models = Array.isArray(catalogue.models) ? catalogue.models : []
-      const rows = mergeCatalogue(known, models)
+      // A delegated-only profile publishes no public catalog; a remembered
+      // cache is not evidence of a currently selectable model set.
+      const rows = hasPublicRoutes ? mergeCatalogue(known, models) : []
       // Published after the rows exist, so the refresh callback can tell whether
       // a re-read actually found anything new.
       valuesRef.current = { models: effective('models'), catalogModels: models }
@@ -1317,12 +1335,12 @@ window.__ModuleLoader__.load({
                 // A refresh writes the whole selection, so offering it while a tick is
                 // unsaved would quietly commit that tick: the button means "probe", not
                 // "save".
-                disabled: refreshing === true || locked || dirty,
+                disabled: refreshing === true || locked || dirty || !hasPublicRoutes,
                 style: {
                   ...smallGhostButton,
-                  cursor: refreshing === true || locked || dirty ? 'default' : 'pointer',
+                  cursor: refreshing === true || locked || dirty || !hasPublicRoutes ? 'default' : 'pointer',
                   // System buttons use 0.4 when disabled (Button.module.css:18-21).
-                  opacity: refreshing === true || locked || dirty ? 0.4 : 1,
+                  opacity: refreshing === true || locked || dirty || !hasPublicRoutes ? 0.4 : 1,
                 },
               }, refreshing === true ? t('fetching') : dirty ? t('fetchUnsaved') : t('fetchModels'))),
           },
@@ -1333,7 +1351,7 @@ window.__ModuleLoader__.load({
             ? h('div', { style: cardRow }, h('p', { style: muted }, t('modelsLoading')))
             : null,
           rows.length === 0 && catalogue.status === 'ready'
-            ? h('div', { style: cardRow }, h('p', { style: muted }, t('modelsEmpty')))
+            ? h('div', { style: cardRow }, h('p', { style: muted }, t(hasPublicRoutes ? 'modelsEmpty' : 'modelsDelegatedOnly')))
             : null,
           rows.length === 0 ? null : h(ModelPicker, {
             t,

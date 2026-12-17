@@ -132,7 +132,7 @@ const READY_SETTINGS = {
   value: {
     routes: {
       'codex-cli-work': { displayName: 'OpenAI (Codex CLI) · Work', tools: false, serviceTier: 'default' },
-      'codex-cli-agent': { displayName: 'OpenAI (Codex CLI) · Agent', tools: false, serviceTier: 'default' },
+      'codex-cli-agent': { displayName: 'OpenAI (Codex CLI) · Agent', mode: 'agent', tools: false, serviceTier: 'default' },
     },
     codexBin: undefined,
     cwd: undefined,
@@ -490,12 +490,14 @@ try {
     && zhCopy.intro.includes('模型路由') && enCopy.intro.includes('Model routes')
   console.log(`intro describes both route kinds neutrally: ${neutralIntro}`)
   if (!neutralIntro) process.exitCode = 1
-  const routeHelpLocales = zhCopy.routeWorkHelp.includes('普通对话')
+  const routeHelpLocales = zhCopy.routeWorkHelp.includes('普通会话')
     && !zhCopy.routeWorkHelp.includes('subagent_codex_local')
     && zhCopy.routeAgentHelp.includes('子智能体')
     && zhCopy.routeAgentHelp.includes('subagent_codex_local')
-    && enCopy.routeWorkHelp.includes('Ordinary chat')
+    && zhCopy.routeAgentHelp.includes('不在普通模型菜单显示')
+    && enCopy.routeWorkHelp.includes('Ordinary sessions')
     && enCopy.routeAgentHelp.includes('subagent_codex_local')
+    && enCopy.routeAgentHelp.includes('hidden from the ordinary model menu')
   console.log(`route help has distinct zh/en copy: ${routeHelpLocales}`)
   if (!routeHelpLocales) process.exitCode = 1
   const bothRoutes = joined.includes('codex-cli-work') && joined.includes('codex-cli-agent')
@@ -530,6 +532,27 @@ try {
     && !chatOnly.includes('codex-cli-agent') && !chatOnly.includes('routeAgentHelp')
   console.log(`chat-only profile shows no fictional agent row: ${chatOnlyOk}`)
   if (!chatOnlyOk) process.exitCode = 1
+  const agentOnlyRoutes = {
+    ...READY_SETTINGS,
+    value: {
+      ...READY_SETTINGS.value,
+      routes: { 'codex-cli-agent': READY_SETTINGS.value.routes['codex-cli-agent'] },
+    },
+  }
+  const agentOnly = renderWith({
+    catalogue: { status: 'ready', models: [] },
+    snapshot: agentOnlyRoutes,
+  })
+  const agentOnlyButton = agentOnly.buttons.find(node => textOf(node).includes('fetchModels'))
+  const agentOnlyOk = agentOnly.joined.includes('codex-cli-agent')
+    && agentOnly.joined.includes('routeAgentHelp')
+    && agentOnly.joined.includes('routesUnknown')
+    && !agentOnly.joined.includes('routesBroken')
+    && agentOnly.joined.includes('modelsDelegatedOnly')
+    && !agentOnly.joined.includes('modelsEmpty')
+    && agentOnlyButton?.props?.disabled === true
+  console.log(`agent-only profile is not reported broken and does not refresh the hidden catalog: ${agentOnlyOk}`)
+  if (!agentOnlyOk) process.exitCode = 1
   const customRoutes = {
     ...READY_SETTINGS,
     value: {

@@ -132,6 +132,29 @@ const defaultAdapter = adapter(undefined)
 const agentAdapter = adapter('agent')
 check(defaultAdapter.providerRetryPolicy().maxRetries === 2, 'omitted mode keeps chat retry policy', `-> ${defaultAdapter.providerRetryPolicy().maxRetries}`)
 check(agentAdapter.providerRetryPolicy().maxRetries === 0, 'agent mode disables automatic retry', `-> ${agentAdapter.providerRetryPolicy().maxRetries}`)
+{
+  const model = { provider: 'codex-cli-agent', id: 'gpt-6.3-astra', name: 'GPT-6.3-Astra' }
+  const catalog = {
+    ensureFilled: async () => {},
+    current: () => [{ info: model }],
+    resolve: () => model,
+  }
+  const visible = new CodexChatAdapter(
+    { provider: 'codex-cli-work', displayName: 'Work', serviceTier: 'default' },
+    () => server, catalog, runtime(), 2_000, { warn: () => {} },
+  )
+  const hidden = new CodexChatAdapter(
+    { provider: 'codex-cli-agent', displayName: 'Agent', serviceTier: 'default', mode: 'agent' },
+    () => server, catalog, runtime(), 2_000, { warn: () => {} },
+  )
+  const listedWork = await visible.listModels('codex-cli-work')
+  const listedAgent = await hidden.listModels('codex-cli-agent')
+  const resolvedAgent = await hidden.resolveModel('codex-cli-agent', 'gpt-6.3-astra')
+  check(listedWork.length === 1 && listedWork[0].id === 'gpt-6.3-astra' && listedAgent.length === 0,
+    'Work is published to the public model catalog while Agent is hidden', JSON.stringify({ listedWork, listedAgent }))
+  check(resolvedAgent.id === 'gpt-6.3-astra' && resolvedAgent.provider === 'codex-cli-agent',
+    'fixed Agent delegation still resolves its strict catalog model while hidden from listing')
+}
 
 const chatProjection = projectChatRequest({ provider: 'p', model: 'm', messages: [user('hi')] })
 const agentProjection = projectChatRequest({ provider: 'p', model: 'm', messages: [user('hi')] }, { route: 'agent' })

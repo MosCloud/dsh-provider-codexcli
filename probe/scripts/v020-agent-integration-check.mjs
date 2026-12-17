@@ -108,6 +108,7 @@ function sessionSummaries(home) {
   const home = setupHome()
   const parentTrace = join(home.home, 'parent.jsonl')
   const codexTrace = join(home.home, 'codex.jsonl')
+  const catalogTrace = join(home.home, 'catalog.jsonl')
   const overlayFile = join(home.home, 'overlay.yml')
   const overlayYaml = stringify([
     { id: 'llm-codex-cli', config: routeConfig(fakeCodexBin) },
@@ -118,6 +119,7 @@ function sessionSummaries(home) {
   const result = runHeadless({
     parentTrace, codexTrace, task: 'v020 parent task',
     overlay: { ...home, home: home.home, codexHome: home.codexHome, work: home.work, file: overlayFile },
+    extraEnv: { V020_MODEL_CATALOG_TRACE: catalogTrace },
   })
   const out = result.stdout.trim().split('\n').filter(Boolean).map(line => { try { return JSON.parse(line) } catch { return undefined } }).filter(Boolean)
   if (result.status !== 0) console.log('dsh stderr:', result.stderr.slice(-2500))
@@ -144,6 +146,13 @@ function sessionSummaries(home) {
     && starts[0].ephemeral === false && starts[0].cwd === realpathSync(home.work)
     && starts[0].approvalPolicy === 'never' && ['read-only', 'workspace-write', 'danger-full-access'].includes(starts[0].sandbox),
     'child uses built codex-cli-agent route against fake app-server without DSH dynamic tools', JSON.stringify(starts))
+  const catalog = lines(catalogTrace)[0]
+  check(catalog?.providers?.includes('codex-cli-work') && catalog?.providers?.includes('codex-cli-agent')
+    && catalog?.configurable?.includes('codex-cli-work') && catalog?.configurable?.includes('codex-cli-agent')
+    && Array.isArray(catalog?.agentModels) && catalog.agentModels.length === 0
+    && Array.isArray(catalog?.workModels) && catalog.workModels.includes('codex-cli-work/gpt-6.3-astra'),
+  'real DSH registry hides Agent from public model listing while Work lists models and Agent stays configurable',
+  JSON.stringify(catalog))
   check(turns.length === 2 && turns[0].threadId === turns[1].threadId && turns[0].answer === 'CHILD_OK'
     && turns[1].answer === 'CHILD_FOLLOWUP_OK' && turns.every(turn => turn.containsDepthNotice === false),
     'child follow-up reuses the same managed Codex thread', JSON.stringify(turns))
