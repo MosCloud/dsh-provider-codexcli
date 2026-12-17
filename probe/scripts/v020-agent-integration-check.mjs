@@ -43,10 +43,10 @@ function setupHome() {
   const work = join(home, 'work')
   mkdirSync(codexHome, { recursive: true })
   mkdirSync(work, { recursive: true })
-  return { home, codexHome, work }
+  return { home, profile, codexHome, work }
 }
 
-function runHeadless({ parentTrace, codexTrace, overlay, task, extraEnv = {} }) {
+function runHeadless({ parentTrace, codexTrace, overlay, task, extraEnv = {}, includeRepoPatch = true }) {
   const env = {
     ...process.env,
     DSH_HOME: overlay.home,
@@ -57,7 +57,11 @@ function runHeadless({ parentTrace, codexTrace, overlay, task, extraEnv = {} }) 
     V020_CODEX_TRACE: codexTrace,
     ...extraEnv,
   }
-  return spawnSync('dsh', ['--profile', 'headless', '--patch', repoPatch, '--patch', overlay.file, '--json', task], {
+  return spawnSync('dsh', [
+    '--profile', 'headless',
+    ...includeRepoPatch ? ['--patch', repoPatch] : [],
+    '--patch', overlay.file, '--json', task,
+  ], {
     cwd: overlay.work, env, encoding: 'utf8', timeout: 30_000,
   })
 }
@@ -155,6 +159,79 @@ function sessionSummaries(home) {
     'route creates no delete/archive requests')
   if (process.env.KEEP_HOME !== '1') rmSync(home.home, { recursive: true, force: true })
   else console.log('kept home', home.home)
+}
+
+// 1b. Real DSH upgrade path: a profile saved with only the old chat route and
+// no routeDefaultsVersion must load the new agent route immediately and persist
+// the versioned migration while preserving the user's chat customization.
+{
+  const home = setupHome()
+  const parentTrace = join(home.home, 'parent.jsonl')
+  const codexTrace = join(home.home, 'codex.jsonl')
+  const overlayFile = join(home.home, 'overlay.yml')
+  writeFileSync(join(home.profile, 'package.json'), JSON.stringify({
+    name: 'dsh-profile-headless',
+    private: true,
+    dependencies: {},
+    dsh: {
+      profile: {
+        bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-headless', 'dsh-provider-codexcli'],
+      },
+    },
+  }, null, 2))
+  writeFileSync(overlayFile, stringify([
+    { id: 'agent-default-model', config: { provider: 'v020fake', model: 'parent' } },
+    { insert: [{ id: 'v020-fake-parent-llm', name: parentPlugin }] },
+  ]))
+  const legacyFile = join(home.profile, 'cordis.patch.yml')
+  writeFileSync(legacyFile, stringify([{
+    id: 'llm-codex-cli',
+    config: {
+      routes: {
+        'codex-cli-chat': {
+          displayName: 'My Codex CLI Chat',
+          tools: false,
+          serviceTier: 'default',
+        },
+      },
+      codexBin: fakeCodexBin,
+      cwd: null,
+      modelCacheTtlMinutes: 60,
+      idleRecycleMinutes: 60,
+      maxThreads: 32,
+      threadSection: '',
+    },
+  }]))
+  const result = runHeadless({
+    parentTrace, codexTrace, task: 'v020 legacy profile migration task',
+    overlay: { ...home, file: overlayFile }, includeRepoPatch: false,
+  })
+  if (result.status !== 0) console.log('legacy migration stderr:', result.stderr.slice(-2500))
+  const out = result.stdout.trim().split('\n').filter(Boolean).map(line => { try { return JSON.parse(line) } catch { return undefined } }).filter(Boolean)
+  const final = out.findLast(event => event.type === 'final')
+  const calls = out.filter(event => event.type === 'tool_call').map(event => event.tool)
+  const persisted = existsSync(legacyFile) ? parse(readFileSync(legacyFile, 'utf8')) : undefined
+  const row = Array.isArray(persisted) ? persisted.find(entry => entry?.id === 'llm-codex-cli') : undefined
+  const config = row?.config
+  check(result.status === 0 && calls.includes('subagent_codex_local') && calls.includes('send_message') && final?.text === 'PARENT_DONE',
+    'legacy chat-only profile runs delegated agent immediately without manual edit or restart', JSON.stringify({ status: result.status, calls, final: final?.text }))
+  check(config?.routes?.['codex-cli-chat']?.displayName === 'My Codex CLI Chat'
+    && config?.routes?.['codex-cli-agent']?.displayName === 'OpenAI (Codex CLI) · Agent'
+    && config?.routes?.['codex-cli-agent']?.mode === 'agent'
+    && config?.routes?.['codex-cli-agent']?.tools === false
+    && config?.routeDefaultsVersion === 2,
+  'real settings migration persists agent default + version marker and preserves existing chat customization', JSON.stringify({ routes: config?.routes, version: config?.routeDefaultsVersion }))
+  const second = runHeadless({
+    parentTrace, codexTrace, task: 'v020 already migrated profile task',
+    overlay: { ...home, file: overlayFile }, includeRepoPatch: false,
+  })
+  const secondPersisted = existsSync(legacyFile) ? parse(readFileSync(legacyFile, 'utf8')) : undefined
+  const secondRow = Array.isArray(secondPersisted) ? secondPersisted.find(entry => entry?.id === 'llm-codex-cli') : undefined
+  check(second.status === 0 && secondRow?.config?.routeDefaultsVersion === 2
+    && Object.keys(secondRow?.config?.routes ?? {}).length === 2,
+  'second restart sees the persisted marker and stays idempotent', JSON.stringify({ status: second.status, version: secondRow?.config?.routeDefaultsVersion, routes: Object.keys(secondRow?.config?.routes ?? {}) }))
+  if (process.env.KEEP_HOME !== '1') rmSync(home.home, { recursive: true, force: true })
+  else console.log('kept migration home', home.home)
 }
 
 // 2. Missing model: strict agent resolution rejects before a child can start a turn.

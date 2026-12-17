@@ -1824,3 +1824,29 @@ Step 2A 还更新了 `README.md` 的 `verify` 步数（17→21）、`probe/READM
   answer 23、activity 30、integration 16、UI 25，全部 ALL PASS；`verify` 新增5个离线步骤，共
   34步。**未运行完整 verify/真实模型、未安装/重启真实桌面 profile 做视觉走查**（仍需单独授权），
   不宣称已验证 live 模型或实际桌面主题/窄屏体验。
+
+## v0.2.1：修复旧 profile 无法自动获得 `codex-cli-agent` 的升级迁移（2026-12-17）
+
+- **现象与根因**：v0.2.0 合入后，用户重启时先遇到本地 `main` 旧 `node_modules` 缺少
+  `@deepseek-ai/dsh-storage-domain`（`npm ci` 修复插件加载）；随后发现旧 `desktop` profile
+  已显式保存 `llm-codex-cli.config.routes` 只含 `codex-cli-chat`。DSH 的“bundle 默认 < 用户
+  patch”使新版 bundle 的 Agent 默认永远被旧用户快照覆盖，要求手改 profile 不符合升级预期。
+- **实现**：新增 `src/route-migration.ts`：code-owned `BUILT_IN_ROUTE_DEFAULTS`（chat introduced
+  v1、agent introduced v2）；schema `routeDefaultsVersion` 默认1、`disabledDefaultRoutes` 默认[]，
+  bundle patch 声明当前2。旧配置（无 marker）按 legacy1，运行时在注册 adapter 前立即合并缺失
+  的 v2 agent default；已有 route（含自定义显示名/tools/serviceTier）不覆盖，其他 profile 字段
+  保留。settings 可用时 apply 后 microtask 调用 `settings.mutate(ns, ops, revision)` 原子写回
+  缺失的 `routes.<id>` 与 marker；`SETTINGS_CONFLICT` 至多重读重试3次，其他写失败只 warn，
+  不阻断加载；第二次启动 marker=2 为 no-op。`disabledDefaultRoutes` 让旧/自定义 profile 显式
+  opt-out；当前 marker 后删除 route 不再回填；未覆盖 routes 的 profile 继承 bundle 默认不写。
+- **回归**：route 探针新增纯函数/迁移 ops/disabled/当前版本权威/冲突重试/最小 host 无 settings
+  API 等断言；真实隔离 DSH integration 新增旧 chat-only profile 场景：无需手改/重启即成功
+  `subagent_codex_local` + `send_message`，写回 agent 默认与 marker2 且保留 `My Codex CLI Chat`
+  自定义名，第二次启动幂等保持2 routes。初版测试夹具因合成 profile 未启用 plugin bundle，
+  DSH 报 `entry llm-codex-cli not found`；改为真实 bundle profile 后通过（非产品假绿）。
+- **文档/版本**：版本升至 `0.2.1`；README 中英手动示例显式 `routeDefaultsVersion:2` +
+  `disabledDefaultRoutes:[codex-cli-agent]` 保持 chat-only，并说明旧 profile 自动迁移；
+  DETAIL/ARCHITECTURE/ROADMAP/CHANGELOG 同步 versioned defaults、冲突写回与 opt-out。
+- **验证**：typecheck/build、`check-defaults`（新增 legacy schema1/current patch2 guard）、route
+  25 PASS、integration 19 PASS、d0 39 PASS、其余离线回归与包形态（27 files）；迁移 PR 不运行真实模型（此前用户已授权并完成 v0.2.0
+  真实 Terra low E2E 与桌面可见调用，修复不改变模型运行路径）。
