@@ -8,8 +8,9 @@
       name: dsh-provider-codexcli
       config:
         routes:
-          codex-cli-chat:
-            displayName: OpenAI (Codex CLI) · Chat
+          codex-cli-work:
+            displayName: OpenAI (Codex CLI) · Work
+            mode: chat
             tools: false
             serviceTier: default
           codex-cli-agent:
@@ -17,7 +18,7 @@
             mode: agent
             tools: false
             serviceTier: default
-        routeDefaultsVersion: 2
+        routeDefaultsVersion: 3
         codexBin: null
         cwd: null
         modelCacheTtlMinutes: 60

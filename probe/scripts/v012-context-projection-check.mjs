@@ -44,7 +44,7 @@ const toolResult = (id, text, isError = false) => ({
 })
 const developer = types => ({ role: 'developer', content: types.map(type => ({ type })) })
 const request = (messages, extra = {}) => ({
-  provider: 'codex-cli-chat', model: 'gpt-6.3-astra', messages, ...extra,
+  provider: 'codex-cli-work', model: 'gpt-6.3-astra', messages, ...extra,
 })
 const project = (messages, context, extra = {}) => projectChatRequest(request(messages, extra), context)
 
@@ -104,7 +104,7 @@ const identityChild = (parent, self, root = 'lead') =>
 {
   const expectedRoute = [
     '[Codex route capabilities]',
-    'This request uses the codex-cli-chat route inside DeepSeek Harness. DSH tools,',
+    'This request uses the codex-cli-work route inside DeepSeek Harness. DSH tools,',
     'the DSH skill loader, DSH workflows, goals, schedules, and DSH-side approval or',
     'sandbox escalation are not available in this request. Codex-native tools operate',
     'only under the Codex sandbox policy sent for this turn. If an operation is denied,',
@@ -1018,7 +1018,7 @@ const identityChild = (parent, self, root = 'lead') =>
         : runtimeState.injectThirdPartyProfile === true
     }
     return new CodexChatAdapter(
-      { provider: 'codex-cli-chat', displayName: 'probe', serviceTier: 'default' },
+      { provider: 'codex-cli-work', displayName: 'probe', serviceTier: 'default' },
       () => server,
       {},
       runtime,

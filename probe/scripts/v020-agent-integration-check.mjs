@@ -219,19 +219,20 @@ function sessionSummaries(home) {
   const config = row?.config
   check(result.status === 0 && calls.includes('subagent_codex_local') && calls.includes('send_message') && final?.text === 'PARENT_DONE',
     'legacy chat-only profile runs delegated agent immediately without manual edit or restart', JSON.stringify({ status: result.status, calls, final: final?.text }))
-  check(config?.routes?.['codex-cli-chat']?.displayName === 'My Codex CLI Chat'
+  check(config?.routes?.['codex-cli-work']?.displayName === 'My Codex CLI Chat'
     && config?.routes?.['codex-cli-agent']?.displayName === 'OpenAI (Codex CLI) · Agent'
     && config?.routes?.['codex-cli-agent']?.mode === 'agent'
     && config?.routes?.['codex-cli-agent']?.tools === false
-    && config?.routeDefaultsVersion === 2,
-  'real settings migration persists agent default + version marker and preserves existing chat customization', JSON.stringify({ routes: config?.routes, version: config?.routeDefaultsVersion }))
+    && !Object.hasOwn(config?.routes ?? {}, 'codex-cli-chat')
+    && config?.routeDefaultsVersion === 3,
+  'real settings migration renames legacy Chat to Work, adds Agent and marker 3 while preserving customization', JSON.stringify({ routes: config?.routes, version: config?.routeDefaultsVersion }))
   const second = runHeadless({
     parentTrace, codexTrace, task: 'v020 already migrated profile task',
     overlay: { ...home, file: overlayFile }, includeRepoPatch: false,
   })
   const secondPersisted = existsSync(legacyFile) ? parse(readFileSync(legacyFile, 'utf8')) : undefined
   const secondRow = Array.isArray(secondPersisted) ? secondPersisted.find(entry => entry?.id === 'llm-codex-cli') : undefined
-  check(second.status === 0 && secondRow?.config?.routeDefaultsVersion === 2
+  check(second.status === 0 && secondRow?.config?.routeDefaultsVersion === 3
     && Object.keys(secondRow?.config?.routes ?? {}).length === 2,
   'second restart sees the persisted marker and stays idempotent', JSON.stringify({ status: second.status, version: secondRow?.config?.routeDefaultsVersion, routes: Object.keys(secondRow?.config?.routes ?? {}) }))
   if (process.env.KEEP_HOME !== '1') rmSync(home.home, { recursive: true, force: true })
@@ -266,10 +267,10 @@ function sessionSummaries(home) {
   const persisted = existsSync(profileFile) ? parse(readFileSync(profileFile, 'utf8')) : undefined
   const row = Array.isArray(persisted) ? persisted.find(entry => entry?.id === 'llm-codex-cli') : undefined
   check(result.status === 0 && calls.includes('subagent_codex_local') && final?.text === 'PARENT_DONE'
-    && row?.config?.routes?.['codex-cli-chat']?.displayName === 'OpenAI (Codex CLI) · Chat'
+    && row?.config?.routes?.['codex-cli-work']?.displayName === 'OpenAI (Codex CLI) · Work'
     && row?.config?.routes?.['codex-cli-agent']?.mode === 'agent'
-    && row?.config?.routeDefaultsVersion === 2,
-  'profile omitting routes initializes and persists complete chat+agent defaults', JSON.stringify({ status: result.status, calls, final: final?.text, routes: row?.config?.routes, version: row?.config?.routeDefaultsVersion }))
+    && row?.config?.routeDefaultsVersion === 3,
+  'profile omitting routes initializes and persists complete Work+Agent defaults', JSON.stringify({ status: result.status, calls, final: final?.text, routes: row?.config?.routes, version: row?.config?.routeDefaultsVersion }))
   if (process.env.KEEP_HOME !== '1') rmSync(home.home, { recursive: true, force: true })
   else console.log('kept omitted-routes home', home.home)
 }
@@ -283,7 +284,7 @@ function sessionSummaries(home) {
   const codexTrace = join(home.home, 'codex.jsonl')
   const overlayFile = join(home.home, 'overlay.yml')
   writeFileSync(overlayFile, stringify([
-    { id: 'agent-default-model', config: { provider: 'codex-cli-chat', model: 'gpt-6.3-astra' } },
+    { id: 'agent-default-model', config: { provider: 'codex-cli-work', model: 'gpt-6.3-astra' } },
   ]))
   const profileFile = join(home.profile, 'cordis.patch.yml')
   writeFileSync(profileFile, stringify([{
@@ -307,11 +308,11 @@ function sessionSummaries(home) {
   const row = Array.isArray(persisted) ? persisted.find(entry => entry?.id === 'llm-codex-cli') : undefined
   check(result.status === 0 && final?.text === 'CHILD_OK'
     && primaryChatThread && chatTurns.length >= 1 && chatTurns.every(turn => turn.answer === 'CHILD_OK')
-    && Object.keys(row?.config?.routes ?? {}).join(',') === 'codex-cli-chat'
-    && row?.config?.routes?.['codex-cli-chat']?.displayName === 'OpenAI (Codex CLI) · Chat'
-    && row?.config?.routeDefaultsVersion === 2
+    && Object.keys(row?.config?.routes ?? {}).join(',') === 'codex-cli-work'
+    && row?.config?.routes?.['codex-cli-work']?.displayName === 'OpenAI (Codex CLI) · Work'
+    && row?.config?.routeDefaultsVersion === 3
     && row?.config?.disabledDefaultRoutes?.includes('codex-cli-agent'),
-  'omitted routes + disabled agent initializes chat only and reaches real chat adapter + fake Codex', JSON.stringify({ status: result.status, final: final?.text, chatTurns, routes: row?.config?.routes, disabled: row?.config?.disabledDefaultRoutes, version: row?.config?.routeDefaultsVersion }))
+  'omitted routes + disabled agent initializes Work only and reaches real Work adapter + fake Codex', JSON.stringify({ status: result.status, final: final?.text, chatTurns, routes: row?.config?.routes, disabled: row?.config?.disabledDefaultRoutes, version: row?.config?.routeDefaultsVersion }))
   if (process.env.KEEP_HOME !== '1') rmSync(home.home, { recursive: true, force: true })
   else console.log('kept disabled-agent home', home.home)
 }
@@ -430,7 +431,7 @@ function sessionSummaries(home) {
 }
 
 // 6. Missing-registry negative: bundled rows wait for the preset service while the
-// original codex-cli-chat route still completes a headless task.
+// renamed codex-cli-work route still completes a headless task.
 {
   const home = setupHome()
   const parentTrace = join(home.home, 'parent.jsonl')
@@ -439,7 +440,7 @@ function sessionSummaries(home) {
   const overlayYaml = stringify([
     { id: 'agent-preset-registry', disabled: true },
     { id: 'llm-codex-cli', config: routeConfig(fakeCodexBin) },
-    { id: 'agent-default-model', config: { provider: 'codex-cli-chat', model: 'gpt-6.3-astra' } },
+    { id: 'agent-default-model', config: { provider: 'codex-cli-work', model: 'gpt-6.3-astra' } },
   ])
   writeFileSync(overlayFile, overlayYaml)
   const result = runHeadless({
@@ -449,10 +450,10 @@ function sessionSummaries(home) {
   const out = result.stdout.trim().split('\n').filter(Boolean).map(line => { try { return JSON.parse(line) } catch { return undefined } }).filter(Boolean)
   const final = out.findLast(event => event.type === 'final')
   if (result.status !== 0) console.log('negative stderr:', result.stderr.slice(-2000))
-  check(result.status === 0 && final?.text === 'CHAT_OK', 'without preset registry, chat route still loads and completes', JSON.stringify({ status: result.status, text: final?.text }))
+  check(result.status === 0 && final?.text === 'CHAT_OK', 'without preset registry, Work route still loads and completes', JSON.stringify({ status: result.status, text: final?.text }))
   const codex = lines(codexTrace)
   check(codex.some(entry => entry.kind === 'thread-start') && codex.some(entry => entry.kind === 'turn-start' && entry.answer === 'CHAT_OK'),
-    'chat path alone reached fake Codex app-server in no-registry profile')
+    'Work path alone reached fake Codex app-server in no-registry profile')
   rmSync(home.home, { recursive: true, force: true })
 }
 

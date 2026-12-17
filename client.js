@@ -36,7 +36,7 @@ window.__ModuleLoader__.load({
       routesBroken: 'Codex CLI 能力未生效',
       routesUnknown: '暂时无法确认 Codex CLI 状态',
       hiddenNote: '工作目录、缓存与线程池见配置文件。',
-      routeChatHelp: '普通对话使用 · 不调用 DSH 工具',
+      routeWorkHelp: '普通对话使用 · 可使用 Codex 原生工具，不调用 DSH 工具',
       routeAgentHelp: '子智能体使用 · 由支持 DSH 工具的父 Agent 通过 subagent_codex_local 委派 · Codex 不接收 DSH 工具',
       cli: 'CLI',
       codexBin: 'codex 可执行文件',
@@ -97,7 +97,7 @@ window.__ModuleLoader__.load({
       routesBroken: 'The Codex CLI is not answering',
       routesUnknown: 'The Codex CLI state cannot be confirmed right now',
       hiddenNote: 'Working directory, cache and thread pool live in the configuration file.',
-      routeChatHelp: 'Ordinary chat · no DSH tool calls',
+      routeWorkHelp: 'Ordinary chat · Codex-native tools allowed, no DSH tool calls',
       routeAgentHelp: 'Child agents · delegated by a DSH-tool-capable parent through subagent_codex_local · no DSH tools are sent to Codex',
       cli: 'CLI',
       codexBin: 'codex executable',
@@ -454,10 +454,10 @@ window.__ModuleLoader__.load({
     }
     const routeItem = { display: 'grid', gap: 4 }
     const routeHelp = { margin: 0, fontSize: 12, lineHeight: '18px', color: T.tertiary }
-    const routeHelpKey = id => id === 'codex-cli-chat'
-      ? 'routeChatHelp'
+    const routeHelpKey = id => id === 'codex-cli-work'
+      ? 'routeWorkHelp'
       : id === 'codex-cli-agent' ? 'routeAgentHelp' : undefined
-    const routeOrder = id => id === 'codex-cli-chat' ? 0 : id === 'codex-cli-agent' ? 1 : 2
+    const routeOrder = id => id === 'codex-cli-work' ? 0 : id === 'codex-cli-agent' ? 1 : 2
     const codeStyle = { fontFamily: T.code, fontSize: 12, color: T.label }
 
     /** One settings card: a head line, then hairline-separated rows. */

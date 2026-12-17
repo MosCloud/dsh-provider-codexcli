@@ -1,19 +1,23 @@
 /**
- * Versioned built-in route defaults and the one-time profile migration.
+ * Versioned built-in route defaults and profile migration.
  *
- * DSH profiles may contain an explicit `routes` snapshot from an older plugin
- * version. Patch layering keeps that user snapshot over the bundle defaults, so
- * adding a route only to `cordis.patch.yml` is invisible after an upgrade.
- * This module merges new built-ins into the runtime view immediately and asks
- * the settings service to persist the same merge atomically.
+ * DSH profile blocks replace bundle blocks, so an older explicit `routes`
+ * snapshot can mask newer built-ins. v3 also renames the original Chat route
+ * to Work without changing its execution semantics or touching Agent.
  */
 
+import { isDeepStrictEqual } from 'node:util'
 import type { RouteMode } from './adapter.ts'
 
 /** First released built-in table: old profiles without a marker are treated as this. */
 export const LEGACY_ROUTE_DEFAULTS_VERSION = 1
-/** Current built-in table. Bump when a new bundled route default is introduced. */
-export const ROUTE_DEFAULTS_VERSION = 2
+/** Current built-in table and route-name generation. */
+export const ROUTE_DEFAULTS_VERSION = 3
+export const LEGACY_CHAT_ROUTE_ID = 'codex-cli-chat'
+export const WORK_ROUTE_ID = 'codex-cli-work'
+export const AGENT_ROUTE_ID = 'codex-cli-agent'
+export const LEGACY_CHAT_DISPLAY_NAME = 'OpenAI (Codex CLI) · Chat'
+export const WORK_DISPLAY_NAME = 'OpenAI (Codex CLI) · Work'
 
 export interface RouteDefaultConfig {
   readonly displayName: string
@@ -29,24 +33,23 @@ export interface BuiltInRouteDefault {
 }
 
 /**
- * Code-owned defaults. A route is introduced at one version and never
- * re-added after that version, so an explicit deletion at the current version
- * remains authoritative. `disabledDefaultRoutes` additionally protects a
- * legacy or custom profile that wants to opt out of a specific built-in.
+ * Code-owned defaults. Work is the renamed v1 Chat route; Agent was introduced
+ * at v2. A route is only added when crossing its introduction version and when
+ * it is absent and not explicitly disabled.
  */
 export const BUILT_IN_ROUTE_DEFAULTS: readonly BuiltInRouteDefault[] = Object.freeze([
   {
-    id: 'codex-cli-chat',
+    id: WORK_ROUTE_ID,
     sinceVersion: 1,
     config: Object.freeze({
-      displayName: 'OpenAI (Codex CLI) · Chat',
+      displayName: WORK_DISPLAY_NAME,
       mode: 'chat',
       tools: false,
       serviceTier: 'default',
     }),
   },
   {
-    id: 'codex-cli-agent',
+    id: AGENT_ROUTE_ID,
     sinceVersion: 2,
     config: Object.freeze({
       displayName: 'OpenAI (Codex CLI) · Agent',
@@ -92,7 +95,18 @@ export interface RouteMigrationOptions {
   readonly routesDeclared?: boolean
 }
 
+export interface RouteDefaultsPlan<T extends RouteLike = RouteLike> {
+  readonly routes: Record<string, T | RouteDefaultConfig>
+  readonly disabledDefaultRoutes: readonly string[]
+  readonly conflicts: readonly string[]
+}
+
 export type RouteMigrationResult = 'migrated' | 'not-needed' | 'unavailable' | 'failed'
+
+interface MigrationDecision {
+  readonly ops: readonly SettingsPathOpLike[]
+  readonly conflicts: readonly string[]
+}
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -128,12 +142,57 @@ export function mergeRouteDefaults<T extends RouteLike>(
   return merged
 }
 
-/** Pure path operations for one migration decision; empty means no write is needed. */
-export function routeDefaultsMigrationOps(
-  descriptor: RouteSettingsDescriptorLike,
+/**
+ * Upgrade a route snapshot in one pure step. Crossing v3 renames an explicit
+ * legacy Chat route to Work (preserving customizations and updating only the
+ * exact old default label), remaps its disabled entry, then adds any built-in
+ * defaults introduced after the starting version. Conflicting legacy/canonical
+ * routes are reported rather than overwritten.
+ */
+export function planRouteDefaults<T extends RouteLike>(
+  routes: Readonly<Record<string, T>>,
+  fromVersion: number,
+  disabledDefaultRoutes: readonly string[] = [],
   toVersion: number = ROUTE_DEFAULTS_VERSION,
-  options: RouteMigrationOptions = {},
-): SettingsPathOpLike[] {
+): RouteDefaultsPlan<T> {
+  let nextRoutes: Record<string, T | RouteDefaultConfig> = { ...routes }
+  const nextDisabled: string[] = []
+  const conflicts: string[] = []
+  for (const id of disabledDefaultRoutes) {
+    const mapped = fromVersion < 3 && id === LEGACY_CHAT_ROUTE_ID ? WORK_ROUTE_ID : id
+    if (!nextDisabled.includes(mapped)) nextDisabled.push(mapped)
+  }
+  if (fromVersion < 3 && toVersion >= 3 && Object.hasOwn(nextRoutes, LEGACY_CHAT_ROUTE_ID)) {
+    const legacy = nextRoutes[LEGACY_CHAT_ROUTE_ID] as T
+    const role = legacy.mode ?? 'chat'
+    if (role === 'chat') {
+      if (!Object.hasOwn(nextRoutes, WORK_ROUTE_ID)) {
+        delete nextRoutes[LEGACY_CHAT_ROUTE_ID]
+        nextRoutes[WORK_ROUTE_ID] = {
+          ...legacy,
+          displayName: legacy.displayName === LEGACY_CHAT_DISPLAY_NAME ? WORK_DISPLAY_NAME : legacy.displayName,
+        }
+      } else if (isDeepStrictEqual(legacy, nextRoutes[WORK_ROUTE_ID])) {
+        delete nextRoutes[LEGACY_CHAT_ROUTE_ID]
+      } else {
+        conflicts.push('legacy-chat-and-custom-work-conflict')
+      }
+    } else {
+      conflicts.push('legacy-chat-route-is-not-a-chat-route')
+    }
+  }
+  if (conflicts.length > 0) {
+    return { routes: { ...routes }, disabledDefaultRoutes: [...disabledDefaultRoutes], conflicts }
+  }
+  nextRoutes = mergeRouteDefaults(nextRoutes, fromVersion, nextDisabled, toVersion)
+  return { routes: nextRoutes, disabledDefaultRoutes: nextDisabled, conflicts: [] }
+}
+
+function migrationDecision(
+  descriptor: RouteSettingsDescriptorLike,
+  toVersion: number,
+  options: RouteMigrationOptions,
+): MigrationDecision {
   const user = asRecord(descriptor.user)
   const descriptorRoutesDeclared = user !== undefined && Object.hasOwn(user, 'routes')
   // A re-read after conflict reflects newer user intent: once it explicitly
@@ -142,33 +201,43 @@ export function routeDefaultsMigrationOps(
   const explicit = user !== undefined && Object.hasOwn(user, 'routeDefaultsVersion')
     ? routeDefaultsVersionOf(user['routeDefaultsVersion'])
     : undefined
-  // A current-version profile that explicitly declared routes stays authoritative.
-  if (routesDeclared && explicit !== undefined && explicit >= toVersion) return []
-  // DSH replaces the bundle config block with the profile block. If the raw
-  // profile omitted `routes`, schema defaults produce {}, so start from the
-  // complete built-in table rather than treating absence as an empty snapshot.
+  if (routesDeclared && explicit !== undefined && explicit >= toVersion) {
+    return { ops: [], conflicts: [] }
+  }
   const fromVersion = routesDeclared ? (explicit ?? LEGACY_ROUTE_DEFAULTS_VERSION) : 0
-
   const value = asRecord(descriptor.value)
   const routes = asRecord(value?.['routes']) ?? {}
   const disabled = Array.isArray(value?.['disabledDefaultRoutes'])
     ? value['disabledDefaultRoutes'].filter((entry): entry is string => typeof entry === 'string')
     : []
-  const merged = mergeRouteDefaults(routes as Record<string, RouteDefaultConfig>, fromVersion, disabled, toVersion)
+  const plan = planRouteDefaults(routes as Record<string, RouteDefaultConfig>, fromVersion, disabled, toVersion)
+  if (plan.conflicts.length > 0) return { ops: [], conflicts: plan.conflicts }
   const ops: SettingsPathOpLike[] = []
-  for (const entry of BUILT_IN_ROUTE_DEFAULTS) {
-    if (!Object.hasOwn(merged, entry.id) || Object.hasOwn(routes, entry.id)) continue
-    ops.push({ op: 'set', path: ['routes', entry.id], value: { ...entry.config } })
+  if (!isDeepStrictEqual(routes, plan.routes)) {
+    ops.push({ op: 'set', path: ['routes'], value: plan.routes })
+  }
+  if (!isDeepStrictEqual(disabled, plan.disabledDefaultRoutes)) {
+    ops.push({ op: 'set', path: ['disabledDefaultRoutes'], value: plan.disabledDefaultRoutes })
   }
   if (explicit === undefined || explicit < toVersion) {
     ops.push({ op: 'set', path: ['routeDefaultsVersion'], value: toVersion })
   }
-  return ops
+  return { ops, conflicts: [] }
+}
+
+/** Pure path operations for one migration decision; empty means no write is needed. */
+export function routeDefaultsMigrationOps(
+  descriptor: RouteSettingsDescriptorLike,
+  toVersion: number = ROUTE_DEFAULTS_VERSION,
+  options: RouteMigrationOptions = {},
+): SettingsPathOpLike[] {
+  return migrationDecision(descriptor, toVersion, options).ops as SettingsPathOpLike[]
 }
 
 /**
- * Persist the route-default migration once. A concurrent settings edit causes
- * a bounded re-read; any other failure is reported and never blocks plugin load.
+ * Persist the route migration once. A concurrent settings edit causes a
+ * bounded re-read; conflicts and other failures are reported without blocking
+ * plugin load.
  */
 export async function migrateRouteDefaults(
   settings: RouteSettingsLike | undefined,
@@ -185,20 +254,24 @@ export async function migrateRouteDefaults(
     try {
       descriptor = settings.describe().find(entry => entry.ns === ns)
     } catch (error) {
-      logger?.warn(`codex-cli: route defaults migration could not read settings: ${error instanceof Error ? error.message : String(error)}`)
+      logger?.warn(`codex-cli: route migration could not read settings: ${error instanceof Error ? error.message : String(error)}`)
       return 'failed'
     }
     if (descriptor === undefined) return 'unavailable'
-    const ops = routeDefaultsMigrationOps(descriptor, toVersion, options)
-    if (ops.length === 0) return 'not-needed'
+    const decision = migrationDecision(descriptor, toVersion, options)
+    if (decision.conflicts.length > 0) {
+      logger?.warn(`codex-cli: route migration left unresolved conflict: ${decision.conflicts.join(', ')}`)
+      return 'failed'
+    }
+    if (decision.ops.length === 0) return 'not-needed'
     try {
-      await settings.mutate(ns, ops, descriptor.revision)
-      logger?.info?.(`codex-cli: migrated built-in route defaults through version ${toVersion}`)
+      await settings.mutate(ns, decision.ops, descriptor.revision)
+      logger?.info?.(`codex-cli: migrated route defaults through version ${toVersion}`)
       return 'migrated'
     } catch (error) {
       const code = asRecord(error)?.['code']
       if (code === 'SETTINGS_CONFLICT' && attempt < 2) continue
-      logger?.warn(`codex-cli: route defaults migration failed: ${error instanceof Error ? error.message : String(error)}`)
+      logger?.warn(`codex-cli: route migration failed: ${error instanceof Error ? error.message : String(error)}`)
       return 'failed'
     }
   }

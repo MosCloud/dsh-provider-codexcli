@@ -23,8 +23,8 @@ import { BindingStore } from './binding-store.ts'
 import { ModelCatalog } from './catalog.ts'
 import { PlacementManager } from './placement-manager.ts'
 import {
-  mergeRouteDefaults,
   migrateRouteDefaults,
+  planRouteDefaults,
   ROUTE_DEFAULTS_VERSION,
   routeDefaultsVersionOf,
   type RouteMigrationLogger,
@@ -33,13 +33,19 @@ import {
 import { SessionCoordinator } from './session-coordinator.ts'
 
 export {
+  AGENT_ROUTE_ID,
   BUILT_IN_ROUTE_DEFAULTS,
+  LEGACY_CHAT_ROUTE_ID,
+  LEGACY_CHAT_DISPLAY_NAME,
   LEGACY_ROUTE_DEFAULTS_VERSION,
   mergeRouteDefaults,
   migrateRouteDefaults,
+  planRouteDefaults,
   ROUTE_DEFAULTS_VERSION,
   routeDefaultsMigrationOps,
   routeDefaultsVersionOf,
+  WORK_DISPLAY_NAME,
+  WORK_ROUTE_ID,
 } from './route-migration.ts'
 
 /** The file policy the harness keeps per session, as far as this route needs it. */
@@ -232,11 +238,11 @@ export function apply(ctx: Context, config: Config): void {
     : []
   const routeConfig = routeDefaultsVersion === undefined
     ? configuredRoutes
-    : mergeRouteDefaults(
+    : planRouteDefaults(
         configuredRoutes,
         routesDeclared ? routeDefaultsVersion : 0,
         disabledDefaultRoutes,
-      )
+      ).routes
   /**
    * Re-probe the CLI when the configuration surface asks for a refresh.
    *
