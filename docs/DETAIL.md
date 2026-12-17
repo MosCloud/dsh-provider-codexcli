@@ -40,6 +40,11 @@ no OAuth window, no second credential store, no separate refresh cycle.
   explicit runtime root (`[cwd]`), policy object and no-approval choice; a directory or
   policy change applies without waiting for reattach. The answer already in flight still
   runs under the previous setting — to stop it, interrupt and send again.
+- **Turn inactivity watchdog is 30 minutes.** A turn that emits no turn-scoped Codex event
+  for 30 minutes is interrupted with `TIMEOUT`; this is not a cap on total turn duration.
+  Control RPCs keep shorter fixed ceilings (`thread/start` 60 s, `thread/resume` and
+  `thread/turns/list` 30 s, ordinary `turn/start` confirmation 10 s); they are not user
+  settings in this release.
 - **An unreadable or invalid session surface fails that request.** If a session is named
   but the harness policy service or workspace directory is missing, unknown or invalid,
   no thread or turn request is sent and the previous turn's permission is not retained.

@@ -1758,3 +1758,22 @@ Step 2A 还更新了 `README.md` 的 `verify` 步数（17→21）、`probe/READM
   （typecheck/build、built output 与 commit 一致、version guard、schema、全部 v0.1.1/v0.1.2
   离线/假服务探针、model policy、thread filing、client injection、settings live、package
   shape、fixture digests，含真实 CLI/模型探针）。本记录的文档 follow-up 不改变已验证代码与测试。
+
+## 后续修复：turn 空闲超时 180s → 1800s（2026-12-17）
+
+- **触发**：v0.1.4 真实 `gpt-6.3-astra / high` 子代理长任务在 Codex 已执行多次原生工具调用后，出现
+  约 184 秒无新 turn 事件（rollout 14:34:19→14:37:23），触发 adapter 既有硬编码
+  `idleTimeoutMs=180_000` 的 `TIMEOUT`（`no activity for 180s`），DSH 自动重试；短 Terra low
+  调用仍正常。v0.1.3→v0.1.4 diff 无超时逻辑变化，属既有超时策略偏紧。
+- **实现**：`src/adapter.ts` 导出 `DEFAULT_IDLE_TIMEOUT_MS = 1_800_000`（30 分钟），构造默认值
+  使用该常量并暴露 `idleBudgetMs` getter；`src/index.ts` 生产注入改传该常量（不再写死
+  `180_000`）；`appserver.ts` 注释同步。其它控制面/存储期限未改，审计记录在仓库外
+  `dsh-provider-codexcli-local/TIMEOUT-AUDIT.md`（thread/start 60s、resume/list 30s、
+  turn/start 10s、initialize/RPC 60s、abort 1s、binding 4s、placement 4s/6s、catalog 6s 等）。
+- **测试**：f0 新增默认常量与默认构造 adapter 预算断言（1800000ms），保留短超时 watchdog 路径；
+  e0 测试桩统一改用 `DEFAULT_IDLE_TIMEOUT_MS`；g0 复核真实 `apply()` 注册 adapter 的
+  `idleBudgetMs === 1_800_000`。结果：`npm run typecheck`、`npm run build`、f0、g0、e0、
+  v012（223 PASS/0 FAIL）、smoke:client 全部通过。GPT-6.3-Astra High 审核子代理
+  `astra-timeout-reviewer` 审核 APPROVE，建议的默认构造/生产实例预算断言与审计表修正已落实。
+- **边界**：未运行完整 29 步 verify（本次未获真实模型调用授权）；运行中的 DSH 需重启才加载
+  新的 1800s 预算。`docs/ROADMAP.md` / `docs/ARCHITECTURE.md` 的 v0.2.0 规划更新一并提交。

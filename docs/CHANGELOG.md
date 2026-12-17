@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Raised the default per-turn Codex inactivity timeout from 180 seconds to **1,800 seconds
+  (30 minutes)**, shared through `DEFAULT_IDLE_TIMEOUT_MS`; the watchdog still only fires
+  after a continuous silent interval, not as a total turn-duration cap. Other control-plane
+  and storage deadlines are unchanged and documented in the timeout audit.
+- Recorded the v0.2.0 `codex-cli-agent` direction in the Roadmap: local DSH Codex subagent
+  using Codex's own tools, not DSH tools, with no change to `codex-cli-chat`.
+
 ## 0.1.4
 
 - Added the opt-in `injectThirdPartyProfile` setting (default `false`): by default the

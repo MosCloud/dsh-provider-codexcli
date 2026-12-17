@@ -15,6 +15,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ModelCatalog } from '../../lib/catalog.js'
 import { CodexAppServer } from '../../lib/appserver.js'
+import { DEFAULT_IDLE_TIMEOUT_MS } from '../../lib/adapter.js'
 import { apply } from '../../lib/index.js'
 import { codexBin, codexCliVersion } from '../../scripts/lib/codex-bin.mjs'
 
@@ -234,6 +235,10 @@ const warm = logs.some(entry => entry.includes('app-server ready'))
 check(warm, 'a blank binary falls back to PATH during activation',
   `-> ${warm ? 'ready' : logs.slice(-2).join(' | ') || 'no log'}`)
 check(adapters.length === 1, 'one adapter is registered per route', `-> ${adapters.length}`)
+check(DEFAULT_IDLE_TIMEOUT_MS === 1_800_000
+  && adapters.every(adapter => adapter.idleBudgetMs === 1_800_000),
+'registered adapter uses the 1800s idle budget',
+`-> ${adapters.map(adapter => adapter.idleBudgetMs).join(',')}`)
 
 // The instance the plugin built must answer with the setting, not a snapshot of it:
 // nothing here widens a production interface, the instance is read through `refresh`.

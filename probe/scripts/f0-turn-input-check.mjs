@@ -27,7 +27,7 @@ if (statSync(join(root, 'src/adapter.ts')).mtimeMs > statSync(join(root, 'lib/ad
   process.exit(1)
 }
 
-const { CodexChatAdapter } = await import('../../lib/adapter.js')
+const { CodexChatAdapter, DEFAULT_IDLE_TIMEOUT_MS } = await import('../../lib/adapter.js')
 
 /** One codex child's request surface, reduced to what the adapter uses. */
 class FakeServer {
@@ -927,6 +927,19 @@ check(server.threadStarts.length > 0 && server.threadStarts.every(model => model
     'consecutive failures never promote a candidate to committed',
     `-> ${JSON.stringify(isolated.exportBindings()['session-export-c'])}, notifications ${persisted}`)
 }
+
+check(DEFAULT_IDLE_TIMEOUT_MS === 1_800_000,
+  'default idle timeout allows 30 minutes between turn events',
+  `-> ${DEFAULT_IDLE_TIMEOUT_MS} ms`)
+const defaultBudgetAdapter = new CodexChatAdapter(
+  { provider: 'codex-cli-chat', displayName: 'probe', serviceTier: 'default' },
+  () => server,
+  {},
+  runtime,
+)
+check(defaultBudgetAdapter.idleBudgetMs === 1_800_000,
+  'adapter default constructor uses 30-minute idle budget',
+  `-> ${defaultBudgetAdapter.idleBudgetMs} ms`)
 
 console.log(failed === 0 ? 'ALL PASS' : `${failed} CHECK(S) FAILED`)
 process.exitCode = failed === 0 ? 0 : 1
