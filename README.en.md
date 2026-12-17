@@ -32,7 +32,7 @@ DSH runs a linked directory as shipped, so `lib/` is committed and the gate keep
 to the sources — you still have to build after a fresh checkout:
 
 ```bash
-git clone <this repository> dsh-provider-codexcli
+git clone https://github.com/MosCloud/dsh-provider-codexcli.git dsh-provider-codexcli
 cd dsh-provider-codexcli
 npm ci --include=peer --no-audit --no-fund
 npm run build

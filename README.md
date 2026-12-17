@@ -29,7 +29,7 @@ DSH 会直接按发布形态运行链接目录，因此 `lib/` 已被提交，�
 仍需要构建：
 
 ```bash
-git clone <this repository> dsh-provider-codexcli
+git clone https://github.com/MosCloud/dsh-provider-codexcli.git dsh-provider-codexcli
 cd dsh-provider-codexcli
 npm ci --include=peer --no-audit --no-fund
 npm run build
