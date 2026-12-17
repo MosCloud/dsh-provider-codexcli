@@ -283,8 +283,7 @@ function sessionSummaries(home) {
   const codexTrace = join(home.home, 'codex.jsonl')
   const overlayFile = join(home.home, 'overlay.yml')
   writeFileSync(overlayFile, stringify([
-    { id: 'agent-default-model', config: { provider: 'v020fake', model: 'parent' } },
-    { insert: [{ id: 'v020-fake-parent-llm', name: parentPlugin }] },
+    { id: 'agent-default-model', config: { provider: 'codex-cli-chat', model: 'gpt-6.3-astra' } },
   ]))
   const profileFile = join(home.profile, 'cordis.patch.yml')
   writeFileSync(profileFile, stringify([{
@@ -298,18 +297,21 @@ function sessionSummaries(home) {
   const result = runHeadless({
     parentTrace, codexTrace, task: 'v020 omitted routes chat-only opt-out task',
     overlay: { ...home, file: overlayFile }, includeRepoPatch: false,
-    extraEnv: { V020_PARENT_MODE: 'direct' },
   })
   const out = result.stdout.trim().split('\n').filter(Boolean).map(line => { try { return JSON.parse(line) } catch { return undefined } }).filter(Boolean)
   const final = out.findLast(event => event.type === 'final')
+  const chatTrace = lines(codexTrace)
+  const chatTurns = chatTrace.filter(entry => entry.kind === 'turn-start')
+  const primaryChatThread = chatTrace.some(entry => entry.kind === 'thread-start' && entry.ephemeral === false)
   const persisted = existsSync(profileFile) ? parse(readFileSync(profileFile, 'utf8')) : undefined
   const row = Array.isArray(persisted) ? persisted.find(entry => entry?.id === 'llm-codex-cli') : undefined
-  check(result.status === 0 && final?.text === 'DIRECT_CHAT_OK'
+  check(result.status === 0 && final?.text === 'CHILD_OK'
+    && primaryChatThread && chatTurns.length >= 1 && chatTurns.every(turn => turn.answer === 'CHILD_OK')
     && Object.keys(row?.config?.routes ?? {}).join(',') === 'codex-cli-chat'
     && row?.config?.routes?.['codex-cli-chat']?.displayName === 'OpenAI (Codex CLI) · Chat'
     && row?.config?.routeDefaultsVersion === 2
     && row?.config?.disabledDefaultRoutes?.includes('codex-cli-agent'),
-  'omitted routes + disabled agent initializes chat only and keeps chat operational', JSON.stringify({ status: result.status, final: final?.text, routes: row?.config?.routes, disabled: row?.config?.disabledDefaultRoutes, version: row?.config?.routeDefaultsVersion }))
+  'omitted routes + disabled agent initializes chat only and reaches real chat adapter + fake Codex', JSON.stringify({ status: result.status, final: final?.text, chatTurns, routes: row?.config?.routes, disabled: row?.config?.disabledDefaultRoutes, version: row?.config?.routeDefaultsVersion }))
   if (process.env.KEEP_HOME !== '1') rmSync(home.home, { recursive: true, force: true })
   else console.log('kept disabled-agent home', home.home)
 }

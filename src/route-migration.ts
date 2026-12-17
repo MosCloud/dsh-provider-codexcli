@@ -135,8 +135,10 @@ export function routeDefaultsMigrationOps(
   options: RouteMigrationOptions = {},
 ): SettingsPathOpLike[] {
   const user = asRecord(descriptor.user)
-  const routesDeclared = options.routesDeclared
-    ?? (user !== undefined && Object.hasOwn(user, 'routes'))
+  const descriptorRoutesDeclared = user !== undefined && Object.hasOwn(user, 'routes')
+  // A re-read after conflict reflects newer user intent: once it explicitly
+  // declares routes, the startup snapshot must not override that declaration.
+  const routesDeclared = descriptorRoutesDeclared || options.routesDeclared === true
   const explicit = user !== undefined && Object.hasOwn(user, 'routeDefaultsVersion')
     ? routeDefaultsVersionOf(user['routeDefaultsVersion'])
     : undefined

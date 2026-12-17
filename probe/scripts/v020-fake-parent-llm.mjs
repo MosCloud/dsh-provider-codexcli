@@ -16,7 +16,6 @@ class ParentFixture extends LlmAdapter {
       purpose: options.purpose, tools,
     }) + '\n')
     if (options.purpose !== undefined) { yield* text('S0'); return }
-    if (process.env.V020_PARENT_MODE === 'direct') { yield* text('DIRECT_CHAT_OK'); return }
     const key = options.sessionId ?? 'sessionless'
     const count = this.calls.get(key) ?? 0
     this.calls.set(key, count + 1)

@@ -346,6 +346,45 @@ rmSync(bindDir, { recursive: true, force: true })
     && conflictState.user.routes['codex-cli-agent'].mode === 'agent',
   'concurrent settings edit is re-read once and migration succeeds against the fresh revision',
   JSON.stringify({ retried, conflicts, revision: conflictState.revision }))
+
+  let switchedCalls = 0
+  let switchedState = {
+    revision: 11,
+    user: { codexBin: 'codex' },
+    value: { routes: {}, disabledDefaultRoutes: [] },
+  }
+  const switchedSettings = {
+    describe: () => [{
+      ns: 'llm-codex-cli',
+      revision: switchedState.revision,
+      user: structuredClone(switchedState.user),
+      value: structuredClone(switchedState.value),
+    }],
+    async mutate() {
+      switchedCalls += 1
+      // The concurrent user save wins the revision and explicitly chooses
+      // current-version chat-only before our stale startup snapshot retries.
+      switchedState = {
+        revision: 12,
+        user: {
+          routes: { 'codex-cli-chat': { displayName: 'User Saved Chat', tools: false, serviceTier: 'default' } },
+          routeDefaultsVersion: 2,
+        },
+        value: {
+          routes: { 'codex-cli-chat': { displayName: 'User Saved Chat', tools: false, serviceTier: 'default' } },
+          disabledDefaultRoutes: [],
+          routeDefaultsVersion: 2,
+        },
+      }
+      throw { code: 'SETTINGS_CONFLICT' }
+    },
+  }
+  const switched = await migrateRouteDefaults(switchedSettings, 'llm-codex-cli', undefined, { routesDeclared: false })
+  check(switched === 'not-needed' && switchedCalls === 1 && switchedState.user.routeDefaultsVersion === 2
+    && Object.keys(switchedState.user.routes).join(',') === 'codex-cli-chat',
+  'conflict re-read observes user-saved current chat-only routes and performs no stale second write',
+  JSON.stringify({ switched, calls: switchedCalls, user: switchedState.user }))
+
   check(await migrateRouteDefaults(undefined, 'llm-codex-cli') === 'unavailable'
     && await migrateRouteDefaults({}, 'llm-codex-cli') === 'unavailable',
   'minimal hosts without the settings API keep loading without migration')

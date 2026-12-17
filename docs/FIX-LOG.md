@@ -1848,7 +1848,7 @@ Step 2A 还更新了 `README.md` 的 `verify` 步数（17→21）、`probe/READM
   `disabledDefaultRoutes:[codex-cli-agent]` 保持 chat-only，并说明旧 profile 自动迁移；
   DETAIL/ARCHITECTURE/ROADMAP/CHANGELOG 同步 versioned defaults、冲突写回与 opt-out。
 - **验证**：typecheck/build、`check-defaults`（新增 legacy schema1/current patch2 guard）、route
-  28 PASS、integration 21 PASS、d0 39 PASS、其余离线回归与包形态（27 files）；迁移 PR 不运行真实模型（此前用户已授权并完成 v0.2.0
+  29 PASS、integration 21 PASS、d0 39 PASS、其余离线回归与包形态（27 files）；迁移 PR 不运行真实模型（此前用户已授权并完成 v0.2.0
   真实 Terra low E2E 与桌面可见调用，修复不改变模型运行路径）。
 - **评审 B-01 修正**：初版把“无用户 routes”误当继承 bundle 默认，但 DSH 以 profile config 块
   替换 bundle 块，schema 的 routes 默认 `{}` 会导致只注册新 agent、丢失 chat。现用原始
@@ -1858,3 +1858,8 @@ Step 2A 还更新了 `README.md` 的 `verify` 步数（17→21）、`probe/READM
   integration 新增真实 DSH“仅 codexBin/threadSection”双路由委派与“未声明 routes + 禁 agent”
   chat 可用两组场景（21 PASS）。同时记录 disabled 仅移除路由、独立工具行仍可能列出并在调用
   时 NO_ADAPTER 的非阻塞边界。
+- **评审 B-02 修正**：冲突重试后重新读取的 `descriptor.user` 若已显式声明 routes，必须以最新
+  声明为准，启动时 `routesDeclared=false` 仅作缺失时的补充；新增“启动未声明 routes→冲突期间
+  用户保存 marker2 chat-only→重读后 no-op，仅一次 mutate”纯反例。integration 1d 也改为默认
+  model 真正经过 `codex-cli-chat → fake Codex`（断言 persistent thread/start + turn/start +
+  final CHILD_OK），不再用父 fixture 的文本冒充 chat 可用，最终 29/21 PASS。
