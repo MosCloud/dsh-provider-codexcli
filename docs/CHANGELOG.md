@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.1.4
+
+- Added the opt-in `injectThirdPartyProfile` setting (default `false`): by default the
+  seven recognized third-party profile system sections (`dsh-purge`, `dsh-purge-tail`,
+  `dsh-purge-boost`, `dsh-purge:probe`, `dsh-purge:post`, `dshpg-capabilities`,
+  `agent-teams:usage`) are omitted from ordinary chat projection; enabling the switch
+  restores them verbatim. Unknown/similar names, `dsh-im:*`, official sections and
+  always-dropped DSH tool/CUA/PTC/skill/depth guidance are unaffected.
+- The settings page now exposes the switch with a default-off checkbox, zh/en labels and
+  help text; missing config is treated as `false`, and explicit `false` saves as a set
+  operation. The panel intro wording now says DSH tools are not forwarded.
+- The switch is read once per normal chat request; controlled sections changing projected
+  base/digest trigger the existing safe rebuild path, while histories with a controlled
+  mid-system update keep the safe `INVALID_REQUEST` behavior when enabled. Projection
+  policy version and storage containers are unchanged.
+- Extended the existing v012 projection/integration and d0 client-render probes,
+  `check-defaults` boolean default check, and g0/i6 config stubs; verification remains
+  29 steps.
+
 ## 0.1.3
 
 Delegation-depth cleanup and visible client version:

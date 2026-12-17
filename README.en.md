@@ -99,14 +99,21 @@ answering**, the CLI is the thing to look at, not the plugin.
 
 ## Settings the panel shows
 
-`codexBin` and the model ticks. The working directory, the catalogue cache, the idle
-re-attach window and the thread pool ceiling live in the configuration file, because a
-reader would not want to change any of them.
+`codexBin`, the model ticks and the **third-party profile prompt injection** switch. The
+working directory, the catalogue cache, the idle re-attach window and the thread pool
+ceiling live in the configuration file, because a reader would not want to change any of
+them.
 
 **Ticking nothing means every model is available**, not none — the same convention the
 harness uses elsewhere.
 
-The page header shows the current plugin version (for example `v0.1.3`), identifying the
+**Third-party profile prompt injection is off by default**: recognized third-party plugin
+prompts are not sent to Codex. Enable it explicitly in Settings to forward them; only the
+exact recognized third-party profile system sections change, while unknown sections,
+official prompts, project instructions and IM context remain untouched. It takes effect
+on the next turn and may recreate the current Codex thread.
+
+The page header shows the current plugin version (for example `v0.1.4`), identifying the
 loaded client build rather than the DSH or Codex CLI version. The value is synced from
 `package.json` into the client by `npm run build`.
 
@@ -135,8 +142,9 @@ restore/resume or pre-retirement readback actually verifies and finds a mismatch
 
 Normal chat projects DSH-injected context by structure: unavailable DSH tool, CUA, PTC and
 skill-catalog instructions are omitted, while real tasks, subagent identity/reporting duties,
-project instructions, compact checkpoints and tool results are retained. Unknown or third-party
-custom prompt sections stay intact. Current cwd, file policy, network limits and changed
+project instructions, compact checkpoints and tool results are retained. Unknown custom
+prompt sections stay intact; recognized third-party profile sections are omitted by default
+and kept verbatim when the switch is enabled. Current cwd, file policy, network limits and changed
 runtime/time facts travel in that turn's `turn/start.input` only, never in base instructions or
 the binding digest; a reminder with no new task is refused before any RPC. The frontier digest
 uses the projected `history:v3` format while the on-disk container remains v2; an old digest
@@ -149,8 +157,9 @@ raw DSH session and request header. Its panel can include DSH tool definitions, 
 text and uncut third-party profile sections that this route does not actually send; those
 numbers are not the request sent to OpenAI. What goes to Codex is the projected
 `baseInstructions` plus the current-turn input, with unavailable DSH tools, CUA, PTC and
-skill-catalog instructions removed; the current release still keeps recognized third-party custom prompts
-(a default-off third-party Profile injection switch is planned for v0.1.4). See
+skill-catalog instructions removed; recognized third-party profile sections are omitted by
+default (and can be enabled in Settings), while the DSH panel may still count the raw
+sections. See
 [`docs/DETAIL.md`](docs/DETAIL.md) for the measured Terra subagent comparison.
 
 ## Development

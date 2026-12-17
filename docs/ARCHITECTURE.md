@@ -26,9 +26,10 @@
 src/index.ts        Bundle 入口：注册 model route/adapter、解析配置、共享 durable store/
                     coordinator/placement manager 与进程/目录生命周期；对外发布设置与连接状态
 src/adapter.ts      CodexChatAdapter（LlmAdapter）：模型路由、历史快照/摘要、
-                    文件策略与 cwd 解析、线程绑定/重建/辅助隔离、turn 流式、取消/超时、usage
-src/request-projection.ts 无 RPC 的请求投影：system/route/subagent 契约、runtime/time
-                    动态分区、输入分类与 TurnEnvironment 文案，输出 v3 语义 frontier
+                    文件策略与 cwd 解析、线程绑定/重建/辅助隔离、turn 流式、取消/超时、usage；
+                    每个普通请求读取一次可选的第三方 profile 注入开关快照
+src/request-projection.ts 无 RPC 的请求投影：system/route/subagent 契约、可选第三方 profile
+                    精确过滤、runtime/time 动态分区、输入分类与 TurnEnvironment 文案，输出 v3 语义 frontier
 src/binding-store.ts 绑定+placement ledger 的原子存储、per-session CAS、journal/Durable ack、
                     文件级只读保护与跨实例持久化
 src/placement.ts    持久 placement/scope/pending/journal 类型与严格校验
@@ -40,8 +41,8 @@ src/appserver.ts    单个长驻 codex app-server 子进程：启动参数、JSO
 src/catalog.ts      将 codex model/list + 本机 models_cache.json 映射为 DSH 模型/推理档位
 src/bindings.ts     v2 绑定类型/规范历史指纹与旧文件兼容工具（探针与维护脚本仍用）；
                     生产端持久化与 CAS 统一走 src/binding-store.ts
-client.js           设置页与连接状态 UI（随包跟踪的客户端 bundle；页头显示由 package.json
-                    经 scripts/sync-client-version.mjs 同步的当前插件版本）
+client.js           设置页与连接状态 UI（随包跟踪的客户端 bundle；含第三方 profile 注入开关；
+                    页头显示由 package.json 经 scripts/sync-client-version.mjs 同步的当前插件版本）
 scripts/sync-client-version.mjs  构建时幂等同步 client.js 的 PLUGIN_VERSION 常量
 cordis.patch.yml    Bundle 默认 patch：挂载 provider 与 codex-cli-chat 配置
 ```

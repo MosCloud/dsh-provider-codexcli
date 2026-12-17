@@ -22,6 +22,8 @@ export interface ProjectionContext {
   readonly sessionRole?: SessionRole
   /** Only isolated unit tests may let the strict identity template imply a role. */
   readonly allowTemplateRoleFallback?: boolean
+  /** Forward the recognized third-party profile sections; off by default. */
+  readonly injectThirdPartyProfile?: boolean
 }
 
 export type ProjectedMessage =
@@ -211,6 +213,16 @@ const DROP_SYSTEM_SECTIONS: ReadonlySet<string> = new Set([
   'timeline:maintenance',
 ])
 
+const THIRD_PARTY_PROFILE_SECTIONS: ReadonlySet<string> = new Set([
+  'dsh-purge',
+  'dsh-purge-tail',
+  'dsh-purge-boost',
+  'dsh-purge:probe',
+  'dsh-purge:post',
+  'dshpg-capabilities',
+  'agent-teams:usage',
+])
+
 const RUNTIME_DROP_SECTIONS: ReadonlySet<string> = new Set([
   'approval:policy',
   'sandbox:policy',
@@ -221,6 +233,11 @@ const RUNTIME_DROP_SECTIONS: ReadonlySet<string> = new Set([
   'tool:subagent:depth',
   'tool:subagent_fork:depth',
 ])
+
+function isDroppedSystemSection(name: string, injectThirdPartyProfile: boolean): boolean {
+  return DROP_SYSTEM_SECTIONS.has(name)
+    || (!injectThirdPartyProfile && THIRD_PARTY_PROFILE_SECTIONS.has(name))
+}
 
 /**
  * Sources whose user-role text is passive context, not a task continuation.
@@ -360,7 +377,7 @@ function parseSystemSections(
   return { sections, referenced }
 }
 
-function isDroppableMidSystem(message: unknown): boolean {
+function isDroppableMidSystem(message: unknown, injectThirdPartyProfile: boolean): boolean {
   const source = sourceOf(message)
   if (source?.kind !== 'system-prompt' || !Array.isArray(source.sections)) return false
   if (source.reset === true || source.complete === true) return false
@@ -368,7 +385,7 @@ function isDroppableMidSystem(message: unknown): boolean {
   if (content === undefined) return false
   const parsed = parseSystemSections(source, content)
   if (parsed === undefined) return false
-  if (!parsed.sections.every(section => DROP_SYSTEM_SECTIONS.has(section.name))) return false
+  if (!parsed.sections.every(section => isDroppedSystemSection(section.name, injectThirdPartyProfile))) return false
   return parsed.referenced.size === content.length
 }
 
@@ -472,6 +489,7 @@ export function projectChatRequest(
   options: GenerateOptions,
   context: ProjectionContext = {},
 ): ProjectedChatRequest {
+  const injectThirdPartyProfile = context.injectThirdPartyProfile === true
   const rawMessages: readonly unknown[] = Array.isArray(options.messages) ? options.messages : []
   const activeSections = new Map<string, ActiveSection>()
   const opaqueLeading: string[] = []
@@ -523,7 +541,7 @@ export function projectChatRequest(
         }
         continue
       }
-      if (isDroppableMidSystem(message)) continue
+      if (isDroppableMidSystem(message, injectThirdPartyProfile)) continue
       throw new ProjectionError('codex-cli: system messages after the leading system block are not supported on this route')
     }
 
@@ -626,7 +644,7 @@ export function projectChatRequest(
   const orderedSections = [...activeSections.values()].sort(compareSections)
   for (const section of orderedSections) {
     if (section.text.length === 0) continue
-    if (DROP_SYSTEM_SECTIONS.has(section.name)) continue
+    if (isDroppedSystemSection(section.name, injectThirdPartyProfile)) continue
     if (section.name === 'tool:structured_output') {
       throw new ProjectionError('codex-cli: effective system instructions require tool:structured_output, which this route does not provide')
     }

@@ -174,6 +174,7 @@ const config = {
   maxThreads: { get: () => 8 },
   models: { get: () => [] },
   threadSection: { get: () => '' },
+  injectThirdPartyProfile: { get: () => false },
   refreshToken: { get: () => refreshToken },
   routes: {
     get: () => ({

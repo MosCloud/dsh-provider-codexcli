@@ -140,7 +140,7 @@ const identityChild = (parent, self, root = 'lead') =>
       { name: 'ui:deliverable-file-references', text: 'call present', order: 3 },
       { name: 'team:policy', text: 'call send_message', order: 4 },
       { name: 'tool:schedule', text: 'Only create a schedule when asked.', order: 5 },
-      { name: 'dsh-purge', text: 'custom profile text', order: 6 },
+      { name: 'dsh-purge-custom', text: 'custom profile text', order: 6 },
       { name: 'deployment:persona-prefix', text: 'persona prefix', order: 7 },
     ]),
     user('hello'),
@@ -165,6 +165,53 @@ const identityChild = (parent, self, root = 'lead') =>
 
   const optionSystem = project([systemMessage([{ name: 'dsh:keep', text: 'leading section', order: 2 }]), user('q')], { sessionRole: 'ordinary' }, { system: 'options system' })
   check(optionSystem.history.baseInstructions.startsWith('options system\n\nleading section\n\n[Codex route capabilities]'), 'options.system and retained leading systems keep order before route note')
+
+  const thirdPartyNames = [
+    'dsh-purge',
+    'dsh-purge-tail',
+    'dsh-purge-boost',
+    'dsh-purge:probe',
+    'dsh-purge:post',
+    'dshpg-capabilities',
+    'agent-teams:usage',
+  ]
+  const thirdPartySystem = systemMessage([
+    ...thirdPartyNames.map((name, index) => ({ name, text: `THIRD_PARTY_SENTINEL[${name}]`, order: index + 1 })),
+    { name: 'tool:read', text: 'ALWAYS_DROP_READ_SENTINEL', order: 20 },
+    { name: 'computer-use:dsh-cua', text: 'ALWAYS_DROP_CUA_SENTINEL', order: 21 },
+    { name: 'dsh-im:group-history', text: 'IM_GROUP_HISTORY_SENTINEL', order: 30 },
+    { name: 'dsh-im:source-guidance', text: 'IM_SOURCE_GUIDANCE_SENTINEL', order: 31 },
+    { name: 'dshpg-capabilities-extra', text: 'SIMILAR_CAPABILITIES_SENTINEL', order: 32 },
+    { name: 'agent-teams:usage-extra', text: 'SIMILAR_TEAMS_SENTINEL', order: 33 },
+  ])
+  const profileDefaultOff = project([thirdPartySystem, user('q')], { sessionRole: 'ordinary' })
+  const profileExplicitOff = project([thirdPartySystem, user('q')], { sessionRole: 'ordinary', injectThirdPartyProfile: false })
+  const profileOn = project([thirdPartySystem, user('q')], { sessionRole: 'ordinary', injectThirdPartyProfile: true })
+  for (const name of thirdPartyNames) {
+    const sentinel = `THIRD_PARTY_SENTINEL[${name}]`
+    check(!profileDefaultOff.history.baseInstructions.includes(sentinel)
+      && !profileExplicitOff.history.baseInstructions.includes(sentinel),
+    `third-party profile section ${name} is dropped by default and when false`)
+    check(profileOn.history.baseInstructions.includes(sentinel),
+      `third-party profile section ${name} is preserved verbatim when enabled`)
+  }
+  check(!profileDefaultOff.history.baseInstructions.includes('ALWAYS_DROP_READ_SENTINEL')
+    && !profileDefaultOff.history.baseInstructions.includes('ALWAYS_DROP_CUA_SENTINEL')
+    && !profileOn.history.baseInstructions.includes('ALWAYS_DROP_READ_SENTINEL')
+    && !profileOn.history.baseInstructions.includes('ALWAYS_DROP_CUA_SENTINEL'),
+  'always-dropped sections stay dropped whether third-party profile injection is on or off')
+  for (const sentinel of [
+    'IM_GROUP_HISTORY_SENTINEL',
+    'IM_SOURCE_GUIDANCE_SENTINEL',
+    'SIMILAR_CAPABILITIES_SENTINEL',
+    'SIMILAR_TEAMS_SENTINEL',
+  ]) {
+    check(profileDefaultOff.history.baseInstructions.includes(sentinel)
+      && profileOn.history.baseInstructions.includes(sentinel),
+    `non-controlled section ${sentinel} is preserved in both switch states`)
+  }
+  check(profileDefaultOff.frontier.digest !== profileOn.frontier.digest,
+    'controlled third-party sections change the projected digest when enabled')
 
   const opaque = project([
     { role: 'system', content: [block('legacy opaque system')], source: { kind: 'legacy-prompt' } },
@@ -369,6 +416,54 @@ const identityChild = (parent, self, root = 'lead') =>
   expectReject(() => project([user('q1'), assistant('a1'), unowned], { sessionRole: 'ordinary' }), 'mid-system with unowned content block is rejected')
   const resetMid = { ...pureRetired, source: { ...pureRetired.source, reset: true } }
   expectReject(() => project([user('q1'), assistant('a1'), resetMid], { sessionRole: 'ordinary' }), 'mid-system reset is rejected')
+
+  const thirdPartyActive = {
+    role: 'system',
+    content: [block('updated third-party rule'), block('third-party notice')],
+    source: {
+      kind: 'system-prompt',
+      sections: [{ name: 'dsh-purge', state: 'active', order: 1, contentIndex: 0, noticeIndex: [1] }],
+    },
+  }
+  const thirdPartyRetired = {
+    role: 'system',
+    content: [block('third-party retired notice')],
+    source: {
+      kind: 'system-prompt',
+      sections: [{ name: 'dsh-purge', state: 'retired', noticeIndex: [0] }],
+    },
+  }
+  const dropWithThirdParty = {
+    role: 'system',
+    content: [block('tool text'), block('tool notice'), block('profile rule'), block('profile notice')],
+    source: {
+      kind: 'system-prompt',
+      sections: [
+        { name: 'tool:read', state: 'active', order: 1, contentIndex: 0, noticeIndex: [1] },
+        { name: 'dsh-purge', state: 'active', order: 2, contentIndex: 2, noticeIndex: [3] },
+      ],
+    },
+  }
+  const projectMid = (message, injectThirdPartyProfile) => project([
+    systemMessage([{ name: 'dsh:keep', text: 'keep', order: 1 }]),
+    user('q1'), assistant('a1'), message,
+  ], { sessionRole: 'ordinary', injectThirdPartyProfile })
+  const projectMidDrop = (message, injectThirdPartyProfile) => {
+    try {
+      return projectMid(message, injectThirdPartyProfile)
+    } catch {
+      return undefined
+    }
+  }
+  check(projectMidDrop(thirdPartyActive, false)?.history.messages.length === 2, 'mid-system controlled third-party active update is dropped when off')
+  check(projectMidDrop(thirdPartyRetired, false)?.history.messages.length === 2, 'mid-system controlled third-party retired update is dropped when off')
+  expectReject(() => projectMid(thirdPartyActive, true), 'mid-system controlled third-party active update is rejected when on', 'system messages after')
+  expectReject(() => projectMid(thirdPartyRetired, true), 'mid-system controlled third-party retired update is rejected when on', 'system messages after')
+  check(projectMidDrop(dropWithThirdParty, false)?.history.messages.length === 2, 'always-drop + controlled third-party mid-system is dropped when off')
+  expectReject(() => projectMid(dropWithThirdParty, true), 'always-drop + controlled third-party mid-system is rejected when on', 'system messages after')
+  expectReject(() => projectMid(mixed, true), 'mid-system with retained section is rejected when on', 'system messages after')
+  expectReject(() => projectMid({ ...thirdPartyActive, source: { ...thirdPartyActive.source, reset: true } }, false), 'mid-system reset is rejected even for third-party', 'system messages after')
+  expectReject(() => projectMid({ ...thirdPartyActive, source: { ...thirdPartyActive.source, complete: true } }, false), 'mid-system complete is rejected even for third-party', 'system messages after')
 }
 
 // 4. User/context/tool/developer projection
@@ -416,6 +511,8 @@ const identityChild = (parent, self, root = 'lead') =>
   const depthCleared = project([runtime(depthSections)], { sessionRole: 'ordinary' })
   check(depthCleared.latestRuntime?.rendered === CLEARED, 'depth-only runtime snapshot becomes CLEARED')
   check(depthCleared.history.messages.length === 0, 'cleared depth-only snapshot is not a semantic message')
+  const depthOn = project([runtime(depthSections)], { sessionRole: 'ordinary', injectThirdPartyProfile: true })
+  check(depthOn.latestRuntime?.rendered === CLEARED, 'delegation-depth runtime sections stay filtered when third-party profile injection is on')
 
   const depthMixed = project([runtime([
     ...depthSections,
@@ -908,9 +1005,15 @@ const identityChild = (parent, self, root = 'lead') =>
       bindingsReady: async () => {},
       ensureServer: async () => {
         runtimeState.ensureCalls += 1
+        runtimeState.onEnsureServer?.()
         return server
       },
       serverStopNotice: () => undefined,
+    }
+    if (runtimeState.injectThirdPartyProfile !== undefined) {
+      runtime.injectThirdPartyProfile = () => typeof runtimeState.injectThirdPartyProfile === 'function'
+        ? runtimeState.injectThirdPartyProfile()
+        : runtimeState.injectThirdPartyProfile === true
     }
     return new CodexChatAdapter(
       { provider: 'codex-cli-chat', displayName: 'probe', serviceTier: 'default' },
@@ -1228,6 +1331,143 @@ const identityChild = (parent, self, root = 'lead') =>
       'ordinary chat success tool result is not mislabeled as User')
     check(input.includes('Tool result (callId=tool-8, status=error):') && !input.includes('User: ERR_BODY'),
       'ordinary chat error tool result is neither mislabeled nor forced to success')
+  }
+
+  // 10h. Third-party profile switch: default off, request-scoped snapshot,
+  //      effective-base rebuilds, no-op without controlled sections, history refusal.
+  {
+    // Absent runtime getter defaults to off.
+    state.surface = { mode: 'read-only', cwd: '/tmp' }
+    state.role = 'ordinary'
+    state.ensureCalls = 0
+    state.injectThirdPartyProfile = undefined
+    state.onEnsureServer = undefined
+    const defaultServer = new ProbeServer(['D1'])
+    const defaultAdapter = makeAdapter(defaultServer)
+    const defaultResult = await drive(defaultAdapter, {
+      sessionId: 's-profile-default',
+      messages: [systemMessage([{ name: 'dsh-purge', text: 'DEFAULT_PROFILE_SENTINEL', order: 1 }]), user('D')],
+    })
+    check(defaultResult.finish?.kind === 'stop'
+      && !callsOf(defaultServer, 'thread/start')[0]?.params.baseInstructions.includes('DEFAULT_PROFILE_SENTINEL'),
+    'adapter defaults third-party profile injection to off when runtime getter is absent')
+
+    // Getter reads once before the await; flipping inside ensureServer affects only the next turn.
+    let enabled = false
+    let injectReads = 0
+    let flipped = false
+    state.ensureCalls = 0
+    state.injectThirdPartyProfile = () => { injectReads += 1; return enabled }
+    state.onEnsureServer = () => { if (!flipped) { enabled = true; flipped = true } }
+    const toggleServer = new ProbeServer(['P1', 'P2', 'P3'])
+    const toggleAdapter = makeAdapter(toggleServer)
+    const profileSystem = systemMessage([
+      { name: 'dsh-purge', text: 'PROFILE_ON_SENTINEL', order: 1 },
+      { name: 'dsh:keep', text: 'PROFILE_KEEP_BASE', order: 2 },
+    ])
+    const p1 = [profileSystem, user('P_TASK_ONE')]
+    const first = await drive(toggleAdapter, { sessionId: 's-profile-toggle', messages: p1 })
+    check(first.finish?.kind === 'stop' && first.text === 'P1' && injectReads === 1,
+      'profile switch first request reads the flag once and uses the pre-await value',
+      JSON.stringify({ code: first.code, text: first.text, reads: injectReads }))
+    const starts1 = callsOf(toggleServer, 'thread/start')
+    check(starts1.length === 1
+      && starts1[0]?.params.baseInstructions.includes('PROFILE_KEEP_BASE')
+      && !starts1[0]?.params.baseInstructions.includes('PROFILE_ON_SENTINEL')
+      && !callsOf(toggleServer, 'turn/start')[0]?.params.input[0].text.includes('PROFILE_ON_SENTINEL'),
+    'default-off request uses the old flag value despite ensureServer flipping config')
+    const expectedOffBase = project([profileSystem, user('P_TASK_ONE')], { sessionRole: 'ordinary' }).history.baseInstructions
+    const expectedOffDigest = projectedHistoryDigest(expectedOffBase, [{ role: 'user', text: 'P_TASK_ONE' }], 1)
+    check(toggleAdapter.exportBindings()['s-profile-toggle']?.frontierDigest === expectedOffDigest,
+      'committed frontier digest uses the pre-await off snapshot after ensureServer flips config')
+    state.onEnsureServer = undefined
+    const p2 = [...p1, assistant('P1'), user('P_TASK_TWO')]
+    const second = await drive(toggleAdapter, { sessionId: 's-profile-toggle', messages: p2 })
+    const starts2 = callsOf(toggleServer, 'thread/start')
+    check(second.finish?.kind === 'stop' && second.text === 'P2' && injectReads === 2
+      && starts2.length === 2
+      && starts2[1]?.params.baseInstructions.includes('PROFILE_ON_SENTINEL')
+      && starts2[1]?.params.baseInstructions.includes('PROFILE_KEEP_BASE')
+      && starts2[1]?.threadId !== starts1[0]?.threadId,
+    'enabling the switch changes base and rebuilds on the next turn',
+    JSON.stringify({ code: second.code, reads: injectReads, starts: starts2.map(s => s.threadId) }))
+    enabled = false
+    const p3 = [...p2, assistant('P2'), user('P_TASK_THREE')]
+    const third = await drive(toggleAdapter, { sessionId: 's-profile-toggle', messages: p3 })
+    const starts3 = callsOf(toggleServer, 'thread/start')
+    check(third.finish?.kind === 'stop' && third.text === 'P3' && injectReads === 3
+      && starts3.length === 3
+      && !starts3[2]?.params.baseInstructions.includes('PROFILE_ON_SENTINEL')
+      && starts3[2]?.threadId !== starts2[1]?.threadId
+      && toggleServer.deletes === 0,
+    'disabling the switch changes base back, rebuilds, and never deletes old threads',
+    JSON.stringify({ code: third.code, reads: injectReads, starts: starts3.map(s => s.threadId) }))
+
+    // Toggle without controlled sections: base/digest unchanged, same thread is reused.
+    state.ensureCalls = 0
+    enabled = false
+    let plainReads = 0
+    state.injectThirdPartyProfile = () => { plainReads += 1; return enabled }
+    const plainServer = new ProbeServer(['Q1', 'Q2'])
+    const plainAdapter = makeAdapter(plainServer)
+    const q1 = [systemMessage([{ name: 'dsh:keep', text: 'PLAIN_KEEP_BASE', order: 1 }]), user('PLAIN_ONE')]
+    await drive(plainAdapter, { sessionId: 's-profile-plain', messages: q1 })
+    enabled = true
+    const q2 = [...q1, assistant('Q1'), user('PLAIN_TWO')]
+    const plainSecond = await drive(plainAdapter, { sessionId: 's-profile-plain', messages: q2 })
+    const plainStarts = callsOf(plainServer, 'thread/start')
+    const plainTurns = callsOf(plainServer, 'turn/start')
+    check(plainSecond.finish?.kind === 'stop' && plainReads === 2
+      && plainStarts.length === 1
+      && plainTurns.length === 2
+      && plainTurns[1]?.params.threadId === plainStarts[0]?.threadId,
+    'toggle without controlled sections does not rebuild and keeps the same thread')
+
+    // History containing a controlled mid-system update works OFF, refuses ON before RPC,
+    // keeps the binding unchanged, and continues ON->OFF on the same thread.
+    state.ensureCalls = 0
+    enabled = false
+    state.injectThirdPartyProfile = () => enabled
+    const historyServer = new ProbeServer(['H1', 'H2'])
+    const historyAdapter = makeAdapter(historyServer)
+    const midProfile = {
+      role: 'system',
+      content: [block('third-party rule update')],
+      source: {
+        kind: 'system-prompt',
+        sections: [{ name: 'dsh-purge', state: 'active', order: 1, contentIndex: 0 }],
+      },
+    }
+    const historyPrefix = [user('H_Q1'), assistant('H_A0'), midProfile, user('H_Q2')]
+    const historyOff = await drive(historyAdapter, { sessionId: 's-profile-history', messages: historyPrefix })
+    check(historyOff.finish?.kind === 'stop' && historyOff.text === 'H1',
+      'mid-system third-party history projects when switch is off', historyOff.error?.message)
+    const bindingBefore = JSON.stringify(historyAdapter.exportBindings()['s-profile-history'])
+    const callsBefore = historyServer.calls.length
+    const ensuresBefore = state.ensureCalls
+    enabled = true
+    const historyFailed = await drive(historyAdapter, {
+      sessionId: 's-profile-history',
+      messages: [...historyPrefix, assistant('H1'), user('H_Q3')],
+    })
+    check(historyFailed.code === 'INVALID_REQUEST'
+      && historyServer.calls.length === callsBefore
+      && state.ensureCalls === ensuresBefore
+      && JSON.stringify(historyAdapter.exportBindings()['s-profile-history']) === bindingBefore,
+    'enabling switch over a controlled mid-system history refuses before RPC and does not advance binding',
+    JSON.stringify({ code: historyFailed.code, calls: historyServer.calls.length, callsBefore, ensures: state.ensureCalls, ensuresBefore }))
+    enabled = false
+    const historyResumed = await drive(historyAdapter, {
+      sessionId: 's-profile-history',
+      messages: [...historyPrefix, assistant('H1'), user('H_Q3')],
+    })
+    check(historyResumed.finish?.kind === 'stop' && historyResumed.text === 'H2'
+      && callsOf(historyServer, 'thread/start').length === 1
+      && callsOf(historyServer, 'turn/start').at(-1)?.params.threadId === callsOf(historyServer, 'thread/start')[0]?.threadId,
+    'switching off again continues the same history session on its existing thread')
+
+    state.injectThirdPartyProfile = undefined
+    state.onEnsureServer = undefined
   }
 }
 

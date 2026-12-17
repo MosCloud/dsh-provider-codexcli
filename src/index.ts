@@ -77,6 +77,8 @@ export interface Config {
    * reader's own conversations.
    */
   threadSection: Volatile<string>
+  /** Forward recognized third-party profile prompt sections to Codex. */
+  injectThirdPartyProfile: Volatile<boolean>
 }
 
 /** Validated schema for {@link Config}. */
@@ -102,6 +104,9 @@ export const Config = z.object({
   refreshToken: z.number().default(0).volatile(),
   threadSection: z.string().default('DSH')
     .description('Group the Codex app files these threads under; empty leaves them unfiled')
+    .volatile(),
+  injectThirdPartyProfile: z.boolean().default(false)
+    .description('Forward recognized third-party profile prompt sections to Codex')
     .volatile(),
 })
 
@@ -333,6 +338,7 @@ export function apply(ctx: Context, config: Config): void {
         maxThreads: () => config.maxThreads.get(),
         enabledModels: () => config.models.get(),
         threadSection: () => config.threadSection.get(),
+        injectThirdPartyProfile: () => config.injectThirdPartyProfile.get(),
         sessionCoordinator,
         placementManager,
         bindingsReady: () => ready,

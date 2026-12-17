@@ -122,6 +122,7 @@ const hookInitKinds = []
  *  1 catalogue, 2 known, 3 draft, 4 saving, 5 refreshing, 6 note, 7 noteTone. */
 const hookOverrides = new Map()
 const stateWrites = []
+const stateWriteSlots = []
 
 const READY_SETTINGS = {
   status: 'ready',
@@ -219,7 +220,10 @@ const React = {
     const index = hookIndex
     hookIndex += 1
     const value = typeof initial === 'function' ? initial() : initial
-    const setter = next => { stateWrites.push(next) }
+    const setter = next => {
+      stateWrites.push(next)
+      stateWriteSlots.push({ index, next })
+    }
     // The loading sentinels are counted even when a scenario overrides the value,
     // so overriding the snapshot cannot shift the catalogue onto the wrong slot.
     const sentinel = value !== null && typeof value === 'object' && value.status === 'loading'
@@ -445,12 +449,11 @@ try {
   // would satisfy the latter with zero inputs.
   const looksLive = node => (node.props.style?.opacity ?? 1) === 1
     && (node.props.style?.cursor === undefined || node.props.style.cursor === 'pointer')
-  // Four controls, not eight: the panel only shows what a reader can act on — the
-  // executable path plus the model ticks. The tuning knobs and the thread directory moved
-  // to configuration only, so a form that still rendered them would be the failure.
-  const editable = readyInputs.length === 4
+  // Five controls: the executable path, model ticks, and the third-party profile switch.
+  // The tuning knobs and the thread directory moved to configuration only.
+  const editable = readyInputs.length === 5
     && readyInputs.every(node => node.props.disabled !== true && looksLive(node))
-  console.log(`writable render leaves controls enabled: ${editable} (${readyInputs.length}/4 inputs)`)
+  console.log(`writable render leaves controls enabled: ${editable} (${readyInputs.length}/5 inputs)`)
   // Hook order is what the scenario overrides address; a reordering must fail loudly.
   // The hook order itself is fingerprinted: a reorder keeps the count at 8 but
   // moves every scenario override onto the wrong state, which would fail silently.
@@ -593,13 +596,13 @@ try {
   const looksDead = node => typeof node.props.style?.opacity === 'number'
     && node.props.style.opacity < 1
     && node.props.style.cursor === 'default'
-  const fieldsLocked = ro.inputs.length === 4
+  const fieldsLocked = ro.inputs.length === 5
     && ro.inputs.every(node => node.props.disabled === true && looksDead(node))
   const buttonsLocked = lockedOf(ro)
   // Exact, not "does not mention dirty": an empty status line would pass that.
   const saidReadOnly = roText.includes('readOnly') && !roText.includes('dirty')
-  const fieldsDimmed = ro.inputs.length === 4 && ro.inputs.every(looksDead)
-  console.log(`read-only render locks every field: ${fieldsLocked} (${ro.inputs.length}/4 inputs)`)
+  const fieldsDimmed = ro.inputs.length === 5 && ro.inputs.every(looksDead)
+  console.log(`read-only render locks every field: ${fieldsLocked} (${ro.inputs.length}/5 inputs)`)
   console.log(`read-only render dims every field: ${fieldsDimmed}`)
   console.log(`read-only render locks save/revert/refresh: ${buttonsLocked}`)
   console.log(`read-only render says read-only, not dirty: ${saidReadOnly}`)
@@ -628,11 +631,82 @@ try {
   console.log(`blank codexBin saves exactly one unset: ${blankSaved} (${JSON.stringify(submittedOps)})`)
   if (!blankSaved) process.exitCode = 1
 
+  // Third-party profile switch: missing config means off, real updater rewrites the
+  // draft, ON→OFF returns to clean, and explicit false saves as set (not unset).
+  {
+    const toggleOf = bags => bags.checkboxes.find(node => node.props?.['aria-label'] === 'thirdPartyProfile')
+    const applyDraftWrite = current => {
+      const updater = stateWriteSlots.filter(entry => entry.index === 3 && typeof entry.next === 'function').at(-1)?.next
+      return updater === undefined ? current : updater(current)
+    }
+    const initial = renderWith({})
+    const initialToggle = toggleOf(initial)
+    const initialOff = initialToggle?.props.checked === false
+      && initial.spans.includes('thirdPartyProfile')
+      && initial.spans.includes('thirdPartyProfileHelp')
+      && initialToggle?.props['aria-describedby'] === 'injectThirdPartyProfile-help'
+    console.log(`profile switch defaults off and is labelled: ${initialOff}`)
+    if (!initialOff) process.exitCode = 1
+
+    stateWrites.length = 0
+    stateWriteSlots.length = 0
+    initialToggle?.props.onChange?.({ target: { checked: true } })
+    const onDraft = applyDraftWrite({})
+    const onBags = renderWith({ draft: onDraft })
+    const onToggle = toggleOf(onBags)
+    const onOk = onBags.joined.includes('dirty') && onToggle?.props.checked === true
+    console.log(`profile switch turns on from missing config: ${onOk}`)
+    if (!onOk) process.exitCode = 1
+
+    stateWrites.length = 0
+    stateWriteSlots.length = 0
+    onToggle?.props.onChange?.({ target: { checked: false } })
+    const cleanDraft = applyDraftWrite(onDraft)
+    const cleanBags = renderWith({ draft: cleanDraft })
+    const cleanAgain = Object.keys(cleanDraft).length === 0
+      && !cleanBags.joined.includes('dirty')
+      && toggleOf(cleanBags)?.props.checked === false
+    console.log(`profile switch ON→OFF with missing config returns clean: ${cleanAgain}`)
+    if (!cleanAgain) process.exitCode = 1
+
+    submittedOps.length = 0
+    await buttonNamed(onBags, 'save').props.onClick()
+    const savedTrue = submittedOps.flatMap(call => call.ops).some(op => op.op === 'set'
+      && op.path?.[0] === 'injectThirdPartyProfile' && op.value === true)
+    console.log(`profile switch saves explicit true: ${savedTrue}`)
+    if (!savedTrue) process.exitCode = 1
+
+    const storedTrue = {
+      ...READY_SETTINGS,
+      value: { ...READY_SETTINGS.value, injectThirdPartyProfile: true },
+    }
+    const trueBags = renderWith({ snapshot: storedTrue })
+    const trueToggle = toggleOf(trueBags)
+    stateWrites.length = 0
+    stateWriteSlots.length = 0
+    trueToggle?.props.onChange?.({ target: { checked: false } })
+    const falseDraft = applyDraftWrite({})
+    const falseBags = renderWith({ snapshot: storedTrue, draft: falseDraft })
+    const falseToggle = toggleOf(falseBags)
+    submittedOps.length = 0
+    await buttonNamed(falseBags, 'save').props.onClick()
+    const falseOps = submittedOps.flatMap(call => call.ops)
+    const savedFalse = trueToggle?.props.checked === true
+      && falseToggle?.props.checked === false
+      && falseBags.joined.includes('dirty')
+      && falseOps.length === 1
+      && falseOps[0].op === 'set'
+      && falseOps[0].path?.[0] === 'injectThirdPartyProfile'
+      && falseOps[0].value === false
+    console.log(`profile switch saves explicit false as set, not unset: ${savedFalse}`)
+    if (!savedFalse) process.exitCode = 1
+  }
+
   // Mid-save the document is still writable; the controls stay locked while the
   // write is in flight, but calling it read-only would be a lie.
   const busy = renderWith({ writable: true, draft: { maxThreads: 12 }, saving: true })
   const busyText = busy.spans
-  const busyLocked = busy.inputs.length === 4 && busy.inputs.every(node => node.props.disabled === true)
+  const busyLocked = busy.inputs.length === 5 && busy.inputs.every(node => node.props.disabled === true)
   const busySaid = busyText.includes('dirty') && !busyText.includes('readOnly')
   // Only a refresh relabels the button to `fetching`; a save must not. This is
   // what tells the two same-typed boolean states apart when they are swapped.
@@ -677,8 +751,9 @@ try {
 
   // A screen reader needs the model id in the checkbox name; `title` alone gives
   // a column of identical "toggle model" boxes.
-  const boxNames = announced.checkboxes.map(node => String(node.props?.['aria-label'] ?? ''))
-  const expectedIds = announced.checkboxes.length
+  const modelBoxes = announced.checkboxes.filter(node => String(node.props?.['aria-label'] ?? '').startsWith('toggleModel:'))
+  const boxNames = modelBoxes.map(node => String(node.props?.['aria-label'] ?? ''))
+  const expectedIds = modelBoxes.length
   const everyModelNamed = expectedIds > 0
     && ['gpt-6.3-astra', 'gpt-6.1-terra', 'gpt-6.2-sol'].every(id => boxNames.some(name => name.endsWith(id)))
   console.log(`every checkbox names its model: ${everyModelNamed} (${expectedIds} boxes)`)
@@ -695,7 +770,7 @@ try {
   // Refreshing writes the previous selection back over the whole value, so an
   // edit made during it would be discarded silently: the same lock applies.
   const spinning = renderWith({ writable: true, refreshing: true })
-  const spinFields = spinning.inputs.length === 4 && spinning.inputs.every(node => node.props.disabled === true)
+  const spinFields = spinning.inputs.length === 5 && spinning.inputs.every(node => node.props.disabled === true)
   const spinRefresh = refreshButtonOf(spinning)?.props.disabled === true
   const spinSaid = NO_STATUS(spinning.spans)
   console.log(`refreshing render locks fields and the refresh button: ${spinFields && spinRefresh}`)
@@ -1560,7 +1635,7 @@ if (P32) {
   // at two, so the count guard cannot see it.
   {
     const bags = renderWith({})
-    const box = bags.checkboxes[0]
+    const box = bags.checkboxes.find(node => String(node.props?.['aria-label'] ?? '').startsWith('toggleModel:'))
     stateWrites.length = 0
     box?.props?.onChange?.()
     const cleared = [...stateWrites].some(entry => entry === undefined)

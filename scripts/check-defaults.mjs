@@ -18,6 +18,7 @@ const patch = readFileSync(join(root, 'cordis.patch.yml'), 'utf8')
  * is an internal change token with default 0 and is not a factory setting in the patch.
  */
 const EXPECTED = ['modelCacheTtlMinutes', 'idleRecycleMinutes', 'maxThreads']
+const BOOLEAN_DEFAULTS = { injectThirdPartyProfile: false }
 
 const failures = []
 let document
@@ -77,6 +78,21 @@ if (failures.length === 0) {
       failures.push(`${key}: patch says ${patchValue}, Config says ${declared}`)
     } else {
       console.log(`${key}: patch ${patchValue} == Config ${declared}`)
+    }
+  }
+}
+
+if (failures.length === 0) {
+  for (const [key, expected] of Object.entries(BOOLEAN_DEFAULTS)) {
+    const schema = Config.dict?.[key]
+    const declared = schema?.type === 'boolean' ? schema.meta?.default : undefined
+    const volatile = schema?.type === 'boolean' ? schema.meta?.volatile : undefined
+    if (typeof declared !== 'boolean' || declared !== expected || volatile !== true) {
+      failures.push(`${key}: compiled Config must declare volatile boolean default ${expected}`)
+    } else if (Object.hasOwn(config, key) && config[key] !== expected) {
+      failures.push(`${key}: patch explicitly says ${JSON.stringify(config[key])}, expected ${expected}`)
+    } else {
+      console.log(`${key}: Config volatile boolean default ${declared}${Object.hasOwn(config, key) ? ' == patch' : ' (patch omits; schema default applies)'}`)
     }
   }
 }

@@ -21,13 +21,16 @@ window.__ModuleLoader__.load({
     /** The row id this bundle's patch declares; the Host keys its settings entry by it. */
     const ROW_ID = 'llm-codex-cli'
     // @sync package.json version
-    const PLUGIN_VERSION = '0.1.3'
+    const PLUGIN_VERSION = '0.1.4'
 
     const zh = {
       nav: 'Codex CLI',
       title: 'Codex CLI 模型路由',
       pluginVersion: '当前插件版本',
-      intro: '这是一条聊天路由：OpenAI 模型作答，不调用 Codex 自带的工具。凭证由 CLI 自己持有。',
+      intro: '这是一条聊天路由：OpenAI 模型作答，不调用 DSH 工具。凭证由 CLI 自己持有。',
+      profile: '第三方 Profile',
+      thirdPartyProfile: '第三方 Profile 提示词注入',
+      thirdPartyProfileHelp: '允许将已识别的第三方插件提示词传递给 Codex。默认关闭，以减少额外上下文。保存后于下一轮生效，可能导致当前对话重新建立 Codex 线程。',
       routes: 'Codex CLI 能力已接入',
       routesPending: '正在检测 Codex CLI…',
       routesBroken: 'Codex CLI 能力未生效',
@@ -72,7 +75,10 @@ window.__ModuleLoader__.load({
       nav: 'Codex CLI',
       title: 'Codex CLI model route',
       pluginVersion: 'Plugin version',
-      intro: 'A chat route: an OpenAI model answers, and Codex\'s own tools are not used. The CLI keeps the credentials.',
+      intro: 'A chat route: an OpenAI model answers; DSH tools are not forwarded. The CLI keeps the credentials.',
+      profile: 'Third-party profile',
+      thirdPartyProfile: 'Third-party profile prompt injection',
+      thirdPartyProfileHelp: 'Allow recognized third-party plugin prompts to be sent to Codex. Off by default to reduce extra context. Takes effect on the next turn after saving and may cause the current conversation to re-create its Codex thread.',
       routes: 'Codex CLI is connected',
       routesPending: 'Checking the Codex CLI…',
       routesBroken: 'The Codex CLI is not answering',
@@ -270,6 +276,30 @@ window.__ModuleLoader__.load({
           onChange: event => onChange(name, event.target.value),
         }),
         help === undefined ? null : h('span', { style: helpStyle }, t(help)))
+    }
+
+    /** One labelled checkbox setting. */
+    function Checkbox({ name, checked, label: labelText, help, onChange, disabled }) {
+      const helpId = `${name}-help`
+      const look = {
+        accentColor: 'var(--dsw-alias-state-business-primary, #4c8dff)',
+        cursor: disabled === true ? 'default' : 'pointer',
+        opacity: disabled === true ? 0.5 : 1,
+        margin: '2px 0 0',
+      }
+      return h('label', { style: { display: 'flex', alignItems: 'flex-start', gap: 10, cursor: disabled === true ? 'default' : 'pointer' } },
+        h('input', {
+          type: 'checkbox',
+          checked: checked === true,
+          disabled: disabled === true,
+          'aria-label': labelText,
+          'aria-describedby': help === undefined ? undefined : helpId,
+          onChange: event => onChange(name, event.target.checked),
+          style: look,
+        }),
+        h('span', { style: { display: 'grid', gap: 4, minWidth: 0 } },
+          h('span', { style: { ...label, marginBottom: 0 } }, labelText),
+          help === undefined ? null : h('span', { id: helpId, style: helpStyle }, help)))
     }
 
     /**
@@ -967,7 +997,8 @@ window.__ModuleLoader__.load({
         setNote(undefined)
         setDraft(current => {
           const copy = { ...current }
-          if (next === section[key]) delete copy[key]
+          const baseline = key === 'injectThirdPartyProfile' ? section[key] === true : section[key]
+          if (next === baseline) delete copy[key]
           else copy[key] = next
           return copy
         })
@@ -1093,6 +1124,17 @@ window.__ModuleLoader__.load({
             onChange: change,
             disabled: !writable,
           })),
+
+          h(Card, { title: t('profile') },
+            h('div', { style: cardRow },
+              h(Checkbox, {
+                name: 'injectThirdPartyProfile',
+                checked: effective('injectThirdPartyProfile') === true,
+                label: t('thirdPartyProfile'),
+                help: t('thirdPartyProfileHelp'),
+                onChange: change,
+                disabled: !writable,
+              }))),
 
           h(Card, { title: t('cli') },
             h('div', { style: cardRow },

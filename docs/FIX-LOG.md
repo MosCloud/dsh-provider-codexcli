@@ -1712,3 +1712,47 @@ Step 2A 还更新了 `README.md` 的 `verify` 步数（17→21）、`probe/READM
   （typecheck/build、built output 与 commit 一致、version guard、schema、全部 v0.1.1/v0.1.2
   离线/假服务探针、model policy、thread filing、client injection、settings live、package shape、
   fixture digests，含真实 CLI/模型探针）。本记录的文档 follow-up 不改变已验证代码与测试。
+
+## v0.1.4：第三方 Profile 注入开关（2026-12-17）
+
+- **目标与边界**：默认不把已识别的第三方 profile 系统段传给 OpenAI/Codex；设置面板提供显式
+  开关，默认 false，开启后原文透传。仅精确匹配七个 system 段（`dsh-purge`、`dsh-purge-tail`、
+  `dsh-purge-boost`、`dsh-purge:probe`、`dsh-purge:post`、`dshpg-capabilities`、
+  `agent-teams:usage`）；未知/相似前缀、`dsh-im:*`、官方提示、项目指令始终保留；始终清理的
+  DSH 工具/CUA/PTC/技能目录/depth runtime 不因开关开启而恢复。不改宿主/token-meter/旧历史/
+  摘要与存储容器。
+- **Step 7A 前置失败与实现**：扩充 v012 探针（旧 fixture `dsh-purge` 改为
+  `dsh-purge-custom` 保留未知段排序契约，新增七段 OFF/ON、中段 system 策略表、adapter
+  默认/切换/请求快照/历史切换/零 RPC 断言）。旧构建 **203 PASS / 19 FAIL**；实现
+  `Config.injectThirdPartyProfile`（`Volatile<boolean>`，schema 默认 false）、
+  `ProjectionContext`/共享 `isDroppedSystemSection`、leading 与中段判定、`RouteRuntime`
+  可选 getter（stream 首 await 前读取一次）后，v012 **223 PASS / 0 FAIL**。
+  独立评审发现并修正两处假绿：受控段 sentinel 改为带闭合符 `THIRD_PARTY_SENTINEL[name]`
+  防前缀冲突；`makeAdapter` 在 runtimeState 未提供开关时真正省略 getter；并增加
+  `ensureServer` 翻转后已提交 frontierDigest 仍对应旧配置的断言。独立负控删除 ON 中
+  `dsh-purge` 完整段后正确 222 PASS/1 FAIL。
+  `scripts/check-defaults.mjs` 新增 volatile boolean default=false 断言（patch 省略由 schema
+  默认值生效）；g0/i6 配置桩补 `injectThirdPartyProfile: { get: () => false }`。
+- **Step 7B 实现与验证**：`client.js` 新增 zh/en `profile`/`thirdPartyProfile`/
+  `thirdPartyProfileHelp`（locale 43→46），纠正 intro 为“不调用 DSH 工具 / DSH tools are not
+  forwarded”；在模型卡与 CLI 卡之间新增 Profile Card + Checkbox 组件；`change` 仅对
+  `injectThirdPartyProfile` 将 baseline 规范为 `section[key] === true`（缺字段等价 false），
+  保存逻辑保持（显式 false 走 `set` 而非 `unset`）。d0 控件计数 4→5，模型 checkbox 用
+  `toggleModel:` label 定位（P3-3c 用 find 而非索引），新增五项 Profile 交互断言：
+  缺省 off 与 label/help key 可见、真实 updater ON→OFF 回 clean、保存 true 为 set、
+  已存 true 关闭保存显式 set false。`npm run smoke:client` 通过；locale 46/46 keys 一致
+  （双语键一致性由 `check-locale` 验证，d0 核对新增键与交互，不声称 d0 单独验证双语实际
+  文案渲染）；`d0-inject-check` 全捕获；g0/i6 语法通过。
+- **UI 专项独立验收**：GPT-6.3-Astra High UI 验收专家 `astra-ui-reviewer` 给
+  **APPROVE**（版本双语文案、卡片顺序、缺省关闭、ON→OFF clean、显式 true/false、只读/忙碌
+  态、README/DETAIL 一致）。按非阻断建议补了 checkbox `aria-describedby` 关联帮助文本，
+  d0 标签/说明改用精确 span 匹配并把 draft updater 限定为 hook 槽位 3；复跑 smoke:client
+  与 d0-inject-check 通过。
+- **Step 7C 本地离线收尾**：版本升至 `0.1.4`（package/lock），`npm run build` 同步 `lib/` 与
+  `client.js` 版本常量；d0 验证 `version visible ... v0.1.4`。同步 README 双语、DETAIL
+  （投影/开关/历史边界/token-meter 及设置字段过期描述修正）、ARCHITECTURE、CHANGELOG、
+  ROADMAP。离线通过：`npm run typecheck`、`npm run smoke:client`、v012 **223 PASS**、
+  `check-locale` 46/46、`check-defaults`、`check-versions`、`d0-inject-check`、
+  `git diff --check`；`check-lib-current` 在未提交工作树预期报新 `lib/` 未提交。完整
+  `npm run verify -- --quiet`（29 步，含真实模型调用）待用户确认提交/真实调用后在干净候选
+  提交上运行一次。
