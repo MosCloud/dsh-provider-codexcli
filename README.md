@@ -112,6 +112,13 @@ grep -c llm-codex-cli ~/.dsh/profiles/<profile>/cordis.patch.yml   # 手动路�
 `history:v3`（磁盘容器仍兼容 v2），旧摘要经校验后安全重建；线程删除/展示策略不变。
 辅助调用保持原 producer 提示，使用只读、无网络、无绑定的临时线程；本版不启用 compaction 提示裁剪。
 
+**关于上下文占用显示：** DSH 内置的 `token-meter` 按 DSH 原始会话与请求头做启发式估算，
+会把本路由实际不发送的 DSH 工具定义、技能目录以及尚未裁剪的第三方 profile 段计入面板数字；
+这些数字不等于发往 OpenAI 的请求内容。实际发送给 Codex 的是投影后的 `baseInstructions` 和
+当轮输入，其中不可用的 DSH 工具、CUA、PTC、技能目录说明已被移除；v0.1.2 仍保留已识别的第三方
+自定义提示（v0.1.4 计划提供默认关闭的第三方 Profile 注入开关）。真实 Terra 子代理的实测对比与
+具体数字见 [`docs/DETAIL.md`](docs/DETAIL.md)。
+
 ## 开发
 
 ```bash

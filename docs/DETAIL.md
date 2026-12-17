@@ -169,6 +169,20 @@ route:
   no-network sandbox and the current-turn environment note, and never take chat bindings,
   locks or placement records. Compaction prompt trimming is not enabled in this release;
   all producer text is passed through unchanged.
+- **The DSH context-usage breakdown is not the Codex request.** DSH's built-in
+  `token-meter` estimates `systemTokens`, `toolsTokens` and `messageTokens` from the raw DSH
+  session surface and request header (fixed character-density heuristic). For
+  `codex-cli-chat`, that includes DSH tool definitions and skill-catalog messages which the
+  adapter omits, and third-party profile sections which the current projection keeps; it
+  therefore does not describe what was sent to OpenAI. In a real Terra (`gpt-6.1-terra`,
+  low) subagent check on 2026-12-17, the DSH panel heuristics showed about 16.8K system
+  tokens (raw DSH system 71,261 bytes), 21.1K tool-definition tokens (75 DSH tools that
+  were **not** forwarded) and 3.4K skill-catalog tokens (also not forwarded). The actual
+  Codex rollout had 47,582 bytes of projected `baseInstructions`, and Codex reported
+  `inputTokens` 22,368 (cold) / 22,493 (warm), including Codex's own native prompt, tools
+  and thread history. Treat DSH's breakdown as a raw DSH-side estimate, not actual
+  provider usage; v0.1.2 does not modify the system `token-meter`, and v0.1.4 plans a
+  default-off third-party Profile injection switch.
 
 ## Requirements
 
