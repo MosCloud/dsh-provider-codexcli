@@ -1708,5 +1708,7 @@ Step 2A 还更新了 `README.md` 的 `verify` 步数（17→21）、`probe/READM
   `v011-aux-ownership`、`v011-store-contract`、`v011-execution-coordinator`、
   `v011-display-lifecycle`、`f0-turn-input`、`9c-resume-binding`、`9d-binding-persistence`、
   `9e-session-surface`、`h0-rpc-deadline`，以及 `npm pack --dry-run`（22 files；同步脚本未随包）。
-  `check-lib-current` 在未提交工作树预期报新 `lib/` 未提交；完整 `npm run verify -- --quiet`
-  （29 步，含真实模型调用）待用户确认提交与真实调用后在干净候选提交上执行一次。
+  提交 `eea4060`（工作树干净）后，获授权运行完整 `npm run verify -- --quiet`：**29/29 ALL PASS**
+  （typecheck/build、built output 与 commit 一致、version guard、schema、全部 v0.1.1/v0.1.2
+  离线/假服务探针、model policy、thread filing、client injection、settings live、package shape、
+  fixture digests，含真实 CLI/模型探针）。本记录的文档 follow-up 不改变已验证代码与测试。
