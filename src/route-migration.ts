@@ -87,6 +87,11 @@ export interface RouteMigrationLogger {
   warn(message: string): void
 }
 
+export interface RouteMigrationOptions {
+  /** Whether the raw profile entry explicitly declared a `routes` property. */
+  readonly routesDeclared?: boolean
+}
+
 export type RouteMigrationResult = 'migrated' | 'not-needed' | 'unavailable' | 'failed'
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -127,16 +132,20 @@ export function mergeRouteDefaults<T extends RouteLike>(
 export function routeDefaultsMigrationOps(
   descriptor: RouteSettingsDescriptorLike,
   toVersion: number = ROUTE_DEFAULTS_VERSION,
+  options: RouteMigrationOptions = {},
 ): SettingsPathOpLike[] {
   const user = asRecord(descriptor.user)
-  const hasUserRoutes = user !== undefined && Object.hasOwn(user, 'routes')
+  const routesDeclared = options.routesDeclared
+    ?? (user !== undefined && Object.hasOwn(user, 'routes'))
   const explicit = user !== undefined && Object.hasOwn(user, 'routeDefaultsVersion')
     ? routeDefaultsVersionOf(user['routeDefaultsVersion'])
     : undefined
-  // A profile that never overrides routes inherits the current bundle defaults.
-  if (explicit === undefined && !hasUserRoutes) return []
-  const fromVersion = explicit ?? LEGACY_ROUTE_DEFAULTS_VERSION
-  if (fromVersion >= toVersion) return []
+  // A current-version profile that explicitly declared routes stays authoritative.
+  if (routesDeclared && explicit !== undefined && explicit >= toVersion) return []
+  // DSH replaces the bundle config block with the profile block. If the raw
+  // profile omitted `routes`, schema defaults produce {}, so start from the
+  // complete built-in table rather than treating absence as an empty snapshot.
+  const fromVersion = routesDeclared ? (explicit ?? LEGACY_ROUTE_DEFAULTS_VERSION) : 0
 
   const value = asRecord(descriptor.value)
   const routes = asRecord(value?.['routes']) ?? {}
@@ -149,7 +158,9 @@ export function routeDefaultsMigrationOps(
     if (!Object.hasOwn(merged, entry.id) || Object.hasOwn(routes, entry.id)) continue
     ops.push({ op: 'set', path: ['routes', entry.id], value: { ...entry.config } })
   }
-  ops.push({ op: 'set', path: ['routeDefaultsVersion'], value: toVersion })
+  if (explicit === undefined || explicit < toVersion) {
+    ops.push({ op: 'set', path: ['routeDefaultsVersion'], value: toVersion })
+  }
   return ops
 }
 
@@ -161,6 +172,7 @@ export async function migrateRouteDefaults(
   settings: RouteSettingsLike | undefined,
   ns: string,
   logger?: RouteMigrationLogger,
+  options: RouteMigrationOptions = {},
   toVersion: number = ROUTE_DEFAULTS_VERSION,
 ): Promise<RouteMigrationResult> {
   if (settings === undefined || typeof settings.describe !== 'function' || typeof settings.mutate !== 'function') {
@@ -175,7 +187,7 @@ export async function migrateRouteDefaults(
       return 'failed'
     }
     if (descriptor === undefined) return 'unavailable'
-    const ops = routeDefaultsMigrationOps(descriptor, toVersion)
+    const ops = routeDefaultsMigrationOps(descriptor, toVersion, options)
     if (ops.length === 0) return 'not-needed'
     try {
       await settings.mutate(ns, ops, descriptor.revision)

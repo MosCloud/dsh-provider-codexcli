@@ -195,13 +195,21 @@ export function apply(ctx: Context, config: Config): void {
   // The settings namespace is the loader row id, which is what configuration
   // surfaces address; the plugin name is only the fallback for a bare mount.
   const settingsNs = ctx.fiber.entry?.options.id ?? name
+  const rawEntryConfig = (ctx.fiber.entry?.options as unknown as { config?: unknown } | undefined)?.config
+  const routesDeclared = rawEntryConfig !== null && typeof rawEntryConfig === 'object'
+    && !Array.isArray(rawEntryConfig) && Object.hasOwn(rawEntryConfig, 'routes')
   ctx.inject(['settings'], (child) => {
     child.effect(() => child.settings.configure({ auto: false }, ctx.fiber))
     const settings = child.settings as unknown as RouteSettingsLike
     if (typeof settings.describe === 'function' && typeof settings.mutate === 'function') {
       // The current fiber becomes visible to describe() after apply returns.
       queueMicrotask(() => {
-        void migrateRouteDefaults(settings, settingsNs, ctx.logger as unknown as RouteMigrationLogger)
+        void migrateRouteDefaults(
+          settings,
+          settingsNs,
+          ctx.logger as unknown as RouteMigrationLogger,
+          { routesDeclared },
+        )
       })
     }
   })
@@ -224,7 +232,11 @@ export function apply(ctx: Context, config: Config): void {
     : []
   const routeConfig = routeDefaultsVersion === undefined
     ? configuredRoutes
-    : mergeRouteDefaults(configuredRoutes, routeDefaultsVersion, disabledDefaultRoutes)
+    : mergeRouteDefaults(
+        configuredRoutes,
+        routesDeclared ? routeDefaultsVersion : 0,
+        disabledDefaultRoutes,
+      )
   /**
    * Re-probe the CLI when the configuration surface asks for a refresh.
    *

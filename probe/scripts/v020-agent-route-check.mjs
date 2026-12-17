@@ -287,9 +287,9 @@ rmSync(bindDir, { recursive: true, force: true })
     && state.user.routeDefaultsVersion === 2,
   'one migration writes the missing route + version marker with optimistic revision; rerun is a no-op',
   JSON.stringify({ first, second, calls: opsSeen.length, state }))
-  const verifyOps = (user, value) => routeDefaultsMigrationOps({
+  const verifyOps = (user, value, options) => routeDefaultsMigrationOps({
     ns: 'llm-codex-cli', revision: 9, user, value,
-  })
+  }, ROUTE_DEFAULTS_VERSION, options)
   check(verifyOps({ routes: state.user.routes, routeDefaultsVersion: 2, disabledDefaultRoutes: ['codex-cli-agent'] }, state.value).length === 0,
     'current-version profile stays authoritative even if it removes a built-in later')
   const disabledOps = verifyOps({ routes: { 'codex-cli-chat': state.user.routes['codex-cli-chat'] }, disabledDefaultRoutes: ['codex-cli-agent'] }, {
@@ -298,8 +298,32 @@ rmSync(bindDir, { recursive: true, force: true })
   check(disabledOps.length === 1 && disabledOps[0].path.join('.') === 'routeDefaultsVersion'
     && disabledOps[0].value === 2,
   'legacy profile with disabledDefaultRoutes opts out and only records the version marker', JSON.stringify(disabledOps))
-  check(routeDefaultsMigrationOps({ ns: 'llm-codex-cli', revision: 1, user: {}, value: { routes: {} } }).length === 0,
-    'a profile that never overrode routes is left inherited from bundle defaults')
+  const absentRoutesOps = verifyOps({}, { routes: {}, disabledDefaultRoutes: [] }, { routesDeclared: false })
+  check(absentRoutesOps.length === 3
+    && absentRoutesOps.some(op => op.path.join('.') === 'routes.codex-cli-chat')
+    && absentRoutesOps.some(op => op.path.join('.') === 'routes.codex-cli-agent')
+    && absentRoutesOps.some(op => op.path.join('.') === 'routeDefaultsVersion'),
+  'a profile omitting routes initializes the complete built-in table plus marker', JSON.stringify(absentRoutesOps))
+  const absentRoutesDisabledOps = verifyOps({ disabledDefaultRoutes: ['codex-cli-agent'] }, {
+    routes: {}, disabledDefaultRoutes: ['codex-cli-agent'],
+  }, { routesDeclared: false })
+  check(absentRoutesDisabledOps.length === 2
+    && absentRoutesDisabledOps.some(op => op.path.join('.') === 'routes.codex-cli-chat')
+    && !absentRoutesDisabledOps.some(op => op.path.join('.') === 'routes.codex-cli-agent')
+    && absentRoutesDisabledOps.some(op => op.path.join('.') === 'routeDefaultsVersion'),
+  'omitted routes + disabledDefaultRoutes initializes chat only and records marker', JSON.stringify(absentRoutesDisabledOps))
+  const absentRoutesCurrentOps = verifyOps({ routeDefaultsVersion: 2 }, { routes: {}, disabledDefaultRoutes: [] }, { routesDeclared: false })
+  check(absentRoutesCurrentOps.length === 2
+    && absentRoutesCurrentOps.every(op => op.path.join('.').startsWith('routes.'))
+    && absentRoutesCurrentOps.some(op => op.path.join('.') === 'routes.codex-cli-chat')
+    && absentRoutesCurrentOps.some(op => op.path.join('.') === 'routes.codex-cli-agent'),
+  'omitted routes at current marker still initialize complete defaults without rewriting marker', JSON.stringify(absentRoutesCurrentOps))
+  const explicitEmptyOps = verifyOps({ routes: {} }, { routes: {}, disabledDefaultRoutes: [] }, { routesDeclared: true })
+  check(explicitEmptyOps.length === 2
+    && explicitEmptyOps.some(op => op.path.join('.') === 'routes.codex-cli-agent')
+    && !explicitEmptyOps.some(op => op.path.join('.') === 'routes.codex-cli-chat')
+    && explicitEmptyOps.some(op => op.path.join('.') === 'routeDefaultsVersion'),
+  'explicit empty routes map still follows legacy version migration (new agent only)', JSON.stringify(explicitEmptyOps))
 
   let conflicts = 0
   let conflictState = { revision: 3, user: { routes: { 'codex-cli-chat': state.user.routes['codex-cli-chat'] } } }

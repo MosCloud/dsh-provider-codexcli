@@ -46,6 +46,19 @@ function setupHome() {
   return { home, profile, codexHome, work }
 }
 
+function enablePluginBundle(profile) {
+  writeFileSync(join(profile, 'package.json'), JSON.stringify({
+    name: 'dsh-profile-headless',
+    private: true,
+    dependencies: {},
+    dsh: {
+      profile: {
+        bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-headless', 'dsh-provider-codexcli'],
+      },
+    },
+  }, null, 2))
+}
+
 function runHeadless({ parentTrace, codexTrace, overlay, task, extraEnv = {}, includeRepoPatch = true }) {
   const env = {
     ...process.env,
@@ -169,16 +182,7 @@ function sessionSummaries(home) {
   const parentTrace = join(home.home, 'parent.jsonl')
   const codexTrace = join(home.home, 'codex.jsonl')
   const overlayFile = join(home.home, 'overlay.yml')
-  writeFileSync(join(home.profile, 'package.json'), JSON.stringify({
-    name: 'dsh-profile-headless',
-    private: true,
-    dependencies: {},
-    dsh: {
-      profile: {
-        bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-headless', 'dsh-provider-codexcli'],
-      },
-    },
-  }, null, 2))
+  enablePluginBundle(home.profile)
   writeFileSync(overlayFile, stringify([
     { id: 'agent-default-model', config: { provider: 'v020fake', model: 'parent' } },
     { insert: [{ id: 'v020-fake-parent-llm', name: parentPlugin }] },
@@ -232,6 +236,82 @@ function sessionSummaries(home) {
   'second restart sees the persisted marker and stays idempotent', JSON.stringify({ status: second.status, version: secondRow?.config?.routeDefaultsVersion, routes: Object.keys(secondRow?.config?.routes ?? {}) }))
   if (process.env.KEEP_HOME !== '1') rmSync(home.home, { recursive: true, force: true })
   else console.log('kept migration home', home.home)
+}
+
+// 1c. Profiles whose raw config omits `routes` replace the bundle config block
+// with schema defaults; they must initialize the complete built-in table, not
+// only the newly introduced agent route.
+{
+  const home = setupHome()
+  enablePluginBundle(home.profile)
+  const parentTrace = join(home.home, 'parent.jsonl')
+  const codexTrace = join(home.home, 'codex.jsonl')
+  const overlayFile = join(home.home, 'overlay.yml')
+  writeFileSync(overlayFile, stringify([
+    { id: 'agent-default-model', config: { provider: 'v020fake', model: 'parent' } },
+    { insert: [{ id: 'v020-fake-parent-llm', name: parentPlugin }] },
+  ]))
+  const profileFile = join(home.profile, 'cordis.patch.yml')
+  writeFileSync(profileFile, stringify([{
+    id: 'llm-codex-cli',
+    config: { codexBin: fakeCodexBin, threadSection: '' },
+  }]))
+  const result = runHeadless({
+    parentTrace, codexTrace, task: 'v020 omitted routes profile task',
+    overlay: { ...home, file: overlayFile }, includeRepoPatch: false,
+  })
+  const out = result.stdout.trim().split('\n').filter(Boolean).map(line => { try { return JSON.parse(line) } catch { return undefined } }).filter(Boolean)
+  const final = out.findLast(event => event.type === 'final')
+  const calls = out.filter(event => event.type === 'tool_call').map(event => event.tool)
+  const persisted = existsSync(profileFile) ? parse(readFileSync(profileFile, 'utf8')) : undefined
+  const row = Array.isArray(persisted) ? persisted.find(entry => entry?.id === 'llm-codex-cli') : undefined
+  check(result.status === 0 && calls.includes('subagent_codex_local') && final?.text === 'PARENT_DONE'
+    && row?.config?.routes?.['codex-cli-chat']?.displayName === 'OpenAI (Codex CLI) · Chat'
+    && row?.config?.routes?.['codex-cli-agent']?.mode === 'agent'
+    && row?.config?.routeDefaultsVersion === 2,
+  'profile omitting routes initializes and persists complete chat+agent defaults', JSON.stringify({ status: result.status, calls, final: final?.text, routes: row?.config?.routes, version: row?.config?.routeDefaultsVersion }))
+  if (process.env.KEEP_HOME !== '1') rmSync(home.home, { recursive: true, force: true })
+  else console.log('kept omitted-routes home', home.home)
+}
+
+// 1d. Omitting routes while disabling the agent default must leave a usable
+// chat route (not an empty registry) and persist that explicit opt-out.
+{
+  const home = setupHome()
+  enablePluginBundle(home.profile)
+  const parentTrace = join(home.home, 'parent.jsonl')
+  const codexTrace = join(home.home, 'codex.jsonl')
+  const overlayFile = join(home.home, 'overlay.yml')
+  writeFileSync(overlayFile, stringify([
+    { id: 'agent-default-model', config: { provider: 'v020fake', model: 'parent' } },
+    { insert: [{ id: 'v020-fake-parent-llm', name: parentPlugin }] },
+  ]))
+  const profileFile = join(home.profile, 'cordis.patch.yml')
+  writeFileSync(profileFile, stringify([{
+    id: 'llm-codex-cli',
+    config: {
+      codexBin: fakeCodexBin,
+      threadSection: '',
+      disabledDefaultRoutes: ['codex-cli-agent'],
+    },
+  }]))
+  const result = runHeadless({
+    parentTrace, codexTrace, task: 'v020 omitted routes chat-only opt-out task',
+    overlay: { ...home, file: overlayFile }, includeRepoPatch: false,
+    extraEnv: { V020_PARENT_MODE: 'direct' },
+  })
+  const out = result.stdout.trim().split('\n').filter(Boolean).map(line => { try { return JSON.parse(line) } catch { return undefined } }).filter(Boolean)
+  const final = out.findLast(event => event.type === 'final')
+  const persisted = existsSync(profileFile) ? parse(readFileSync(profileFile, 'utf8')) : undefined
+  const row = Array.isArray(persisted) ? persisted.find(entry => entry?.id === 'llm-codex-cli') : undefined
+  check(result.status === 0 && final?.text === 'DIRECT_CHAT_OK'
+    && Object.keys(row?.config?.routes ?? {}).join(',') === 'codex-cli-chat'
+    && row?.config?.routes?.['codex-cli-chat']?.displayName === 'OpenAI (Codex CLI) · Chat'
+    && row?.config?.routeDefaultsVersion === 2
+    && row?.config?.disabledDefaultRoutes?.includes('codex-cli-agent'),
+  'omitted routes + disabled agent initializes chat only and keeps chat operational', JSON.stringify({ status: result.status, final: final?.text, routes: row?.config?.routes, disabled: row?.config?.disabledDefaultRoutes, version: row?.config?.routeDefaultsVersion }))
+  if (process.env.KEEP_HOME !== '1') rmSync(home.home, { recursive: true, force: true })
+  else console.log('kept disabled-agent home', home.home)
 }
 
 // 2. Missing model: strict agent resolution rejects before a child can start a turn.

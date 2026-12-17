@@ -183,6 +183,8 @@ the profile, preserving the existing chat display name, model selection and cust
 the second start is idempotent. To remain chat-only, set
 `disabledDefaultRoutes: [codex-cli-agent]` in the profile. An explicit route with the same id
 always wins over its built-in default.
+This opt-out controls route registration only; it does not automatically unload a separately
+loaded delegation-tool row.
 
 Normal chat projects DSH-injected context by structure: unavailable DSH tool, CUA, PTC and
 skill-catalog instructions are omitted, while real tasks, subagent identity/reporting duties,

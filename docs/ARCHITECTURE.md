@@ -129,6 +129,8 @@ DSH Agent loop
   可用时用 `mutate(ns, ops, revision)` 原子持久化缺失路由与 marker，冲突重读重试，失败只告警
   不阻断加载。已有 route 配置永不覆盖；`disabledDefaultRoutes` 提供显式 opt-out；当前版本
   marker 之后删除路由不再被回填。完整语义由纯迁移/冲突测试和真实 DSH 旧 profile 集成固定。
+  DSH 以 profile config 块替换 bundle 块：原始配置完全未声明 `routes` 时按完整内置表初始化并应用
+  disable 列表（不是只补新版本差量）；显式空 map 才按版本差量迁移。
 
 ## 4. 当前边界
 

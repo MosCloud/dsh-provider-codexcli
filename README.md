@@ -144,6 +144,7 @@ patch、路径或推理），存入插件自有 `storageDomain` 而非 DSH Sessi
 `codex-cli-agent` 并把标记写回 profile，保留既有聊天显示名、模型与该 profile 的自定义项；
 第二次启动不重复写入。确实要维持纯聊天时，在 profile 中设置
 `disabledDefaultRoutes: [codex-cli-agent]`；显式声明同一路由 id 时以用户配置为准、不会被默认值覆盖。
+该开关只控制路由注册，不会自动卸载独立声明的委派工具行。
 
 普通对话会按结构化来源投影 DSH 注入内容：清理本路由不可用的 DSH 工具/CUA/PTC/技能目录等说明，
 保留真实任务、子代理身份与汇报职责、项目指令、压缩摘要和工具结果；未知自定义提示原样保留；
