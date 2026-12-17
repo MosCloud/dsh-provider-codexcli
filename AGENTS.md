@@ -2,7 +2,8 @@
 
 本文件面向在本仓库工作的代码代理与维护者。开始修改前先读
 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) 和 [`docs/README.md`](docs/README.md)；
-它们分别描述当前真实架构和文档权威层级。
+它们分别描述当前真实架构和文档权威层级；维护经验、已踩过的测试陷阱与边界原则见
+[`docs/MAINTAINER-GUIDE.md`](docs/MAINTAINER-GUIDE.md)。
 
 ## 仓库职责
 
@@ -53,6 +54,7 @@ npm run upgrade:check      # 静态审计 + 真实握手；不带 --live 不跑�
 5. **文档要分层**：
    - 当前安装/使用：`README.md`、`README.en.md`、`docs/DETAIL.md`；
    - 当前架构：`docs/ARCHITECTURE.md`；
+   - 维护经验与常见反模式：`docs/MAINTAINER-GUIDE.md`；
    - 当前计划：`docs/ROADMAP.md`（只写高层计划）；
    - 操作流程：`docs/CODEX-UPGRADE.md`、`docs/P2-7-MANUAL-WALK.md`；
    - 版本变化/验证账本：`docs/CHANGELOG.md`、`docs/FIX-LOG.md`；

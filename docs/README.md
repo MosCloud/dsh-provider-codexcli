@@ -8,6 +8,7 @@
 |---|---|---|
 | [`../README.md`](../README.md) / [`../README.en.md`](../README.en.md) | 安装、使用、限制、开发入口 | 面向用户/贡献者，随发布维护 |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | 当前真实代码架构、模块职责、请求/线程/权限边界 | **当前架构的入口** |
+| [`MAINTAINER-GUIDE.md`](MAINTAINER-GUIDE.md) | 工程经验、维护原则与常见反模式 | 当前维护实践，供后续开发参考 |
 | [`DETAIL.md`](DETAIL.md) | DSH 插件详情页展示的内容、已知限制与配置 | 随安装包发布 |
 | [`ROADMAP.md`](ROADMAP.md) | 公开的高层计划 | 只放高层目标；不写详细设计或内部状态 |
 | [`CHANGELOG.md`](CHANGELOG.md) | 版本变化 | 随发布更新 |
