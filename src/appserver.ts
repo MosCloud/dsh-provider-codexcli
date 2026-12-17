@@ -262,8 +262,8 @@ export class CodexAppServer {
    * Tell every in-flight turn that the child is gone.
    *
    * Without this the subscribers are simply dropped, and a turn that was streaming
-   * waits out its idle timeout — three minutes of spinner for an event that already
-   * happened a moment ago.
+   * waits out its idle timeout — the full adapter idle budget for an event that
+   * already happened a moment ago.
    * @param reason - shown to the reader as the failure's detail.
    */
   private announceClosure(reason: string): void {

@@ -14,7 +14,7 @@ import type { Context, Volatile } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 
 import { CodexAppServer } from './appserver.ts'
-import { CodexChatAdapter } from './adapter.ts'
+import { CodexChatAdapter, DEFAULT_IDLE_TIMEOUT_MS } from './adapter.ts'
 import type { RouteProfile } from './adapter.ts'
 import { BindingStore } from './binding-store.ts'
 import { ModelCatalog } from './catalog.ts'
@@ -347,7 +347,7 @@ export function apply(ctx: Context, config: Config): void {
         ensureServer,
         serverStopNotice: () => stopNotice,
       },
-      180_000,
+      DEFAULT_IDLE_TIMEOUT_MS,
       ctx.logger,
     )
     adapters.push(adapter)

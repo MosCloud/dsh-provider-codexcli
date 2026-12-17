@@ -61,6 +61,13 @@ import type { ModelCatalog } from './catalog.ts'
  */
 const ABORT_GRACE_MS = 1_000
 
+/**
+ * Default budget between observable Codex events while a turn is open.
+ * Long high-reasoning tasks may stay silent for several minutes before emitting
+ * their next event; 30 minutes keeps the watchdog while allowing those turns.
+ */
+export const DEFAULT_IDLE_TIMEOUT_MS = 1_800_000
+
 /** Route settings this adapter needs. */
 export interface RouteProfile {
   readonly provider: string
@@ -408,10 +415,15 @@ export class CodexChatAdapter extends LlmAdapter {
     private readonly server: () => CodexAppServer | undefined,
     private readonly catalog: ModelCatalog,
     private readonly runtime: RouteRuntime,
-    private readonly idleTimeoutMs = 180_000,
+    private readonly idleTimeoutMs = DEFAULT_IDLE_TIMEOUT_MS,
     private readonly logger?: { warn(message: string): void; debug?(message: string): void },
   ) {
     super()
+  }
+
+  /** Current inactivity budget in milliseconds (observable for diagnostics/tests). */
+  get idleBudgetMs(): number {
+    return this.idleTimeoutMs
   }
 
   override providerInfo(provider: string): LlmProviderInfo {

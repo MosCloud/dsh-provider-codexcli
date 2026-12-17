@@ -159,5 +159,7 @@ DSH Agent loop
   旧受管线程按证据退休到 H，且不自动删除/归档；公开高层范围见 [ROADMAP.md](ROADMAP.md)。
 - `v0.1.2` 已实现请求上下文投影、动态 runtime/time 增量、子代理/路由稳定契约、辅助请求
   read-only/TurnEnvironment 与 `history:v3`（保持 v2 持久化容器）；compaction 裁剪不在本版启用。
-- `v0.2.0` 计划新增本地可点击的 Codex 子智能体路由；本仓库当前**不包含**该实现。
+- `v0.2.0` 计划新增 `codex-cli-agent`：DSH 本地 Codex CLI 子智能体，使用 Codex 自身原生工具
+  而不注入 DSH 工具，并可从 DSH 侧栏进入子会话查看主要执行步骤与最终回复；现有
+  `codex-cli-chat` 路由保持。本仓库当前**不包含**该实现。
 - 后续拆分适配器、整理文档/测试目录的候选项记录在本地开发清单，不构成本文承诺的接口。

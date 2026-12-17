@@ -26,11 +26,13 @@
 - 增加第三方 Profile 提示词注入开关，默认关闭；仅对已识别的第三方 system prompt
   段生效，用户可在设置面板显式开启并透传，官方、项目指令、未知段与 IM 提示保持现状。
 
-## 0.2.0（计划中）— Codex 子智能体
+## 0.2.0（计划中）— `codex-cli-agent`
 
-- 支持在 DSH 中将任务委派给本机 Codex CLI，由 Codex 使用自身工具执行。
-- 可从 DSH 侧栏的子智能体进入对应子会话，查看主要执行步骤和最终回复。
-- 继续复用本机 Codex CLI 的登录态，保留现有 `codex-cli-chat` 路由及其行为。
+- 新增 DSH 本地 Codex CLI 子智能体能力 `codex-cli-agent`：将任务委派给本机 Codex CLI，由
+  Codex 使用自身原生工具并在 Codex 沙箱中执行。
+- 可从 DSH 侧栏进入对应子智能体会话，查看主要执行步骤和最终回复。
+- 继续复用本机 Codex CLI 登录态；保留现有 `codex-cli-chat` 路由及其行为，`codex-cli-agent`
+  与其职责分离。
 
 本版本不计划将 DSH 工具注入 Codex。
 

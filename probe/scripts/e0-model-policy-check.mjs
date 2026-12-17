@@ -2,7 +2,7 @@
 // real adapter. No inference happens — only `model/list` is read.
 import { CodexAppServer } from '../../lib/appserver.js'
 import { ModelCatalog } from '../../lib/catalog.js'
-import { CodexChatAdapter } from '../../lib/adapter.js'
+import { CodexChatAdapter, DEFAULT_IDLE_TIMEOUT_MS } from '../../lib/adapter.js'
 import { codexBin } from '../../scripts/lib/codex-bin.mjs'
 import { readCodexAnchor } from '../../scripts/lib/codex-anchor.mjs'
 import { resolve } from 'node:path'
@@ -33,7 +33,7 @@ function adapter(enabledModels) {
       ensureServer: async () => server,
       serverStopNotice: () => undefined,
     },
-    180_000,
+    DEFAULT_IDLE_TIMEOUT_MS,
     logger,
   )
 }
@@ -72,7 +72,7 @@ const check = (ok, label, detail) => {
       },
       serverStopNotice: () => undefined,
     },
-    180_000,
+    DEFAULT_IDLE_TIMEOUT_MS,
     logger,
   )
   const first = await coldExact.resolveModel('codex-cli-chat', 'gpt-6.1-terra')
@@ -97,7 +97,7 @@ const cold = new CodexChatAdapter(
   () => server, new ModelCatalog(() => server, () => 60_000),
   { cwd: () => '/tmp', idleRecycleMs: () => 600000, maxThreads: () => 8,
     enabledModels: () => [], serverStopNotice: () => undefined },
-  180_000, logger,
+  DEFAULT_IDLE_TIMEOUT_MS, logger,
 )
 const filled = await cold.listModels('codex-cli-chat')
 check(filled.length === all.length, 'cold call self-fills', `-> ${filled.length} (expected ${all.length})`)
@@ -112,7 +112,7 @@ const orphaned = new CodexChatAdapter(
   () => undefined, new ModelCatalog(() => undefined, () => 60_000),
   { cwd: () => '/tmp', idleRecycleMs: () => 600000, maxThreads: () => 8,
     enabledModels: () => [all[0], all[1]], serverStopNotice: () => undefined },
-  180_000, logger,
+  DEFAULT_IDLE_TIMEOUT_MS, logger,
 )
 check(await rejectsListModels(() => orphaned.listModels('codex-cli-chat')),
   'a child that never answered fails instead of standing in', '-> expected a server error')
@@ -124,7 +124,7 @@ const unconfigured = new CodexChatAdapter(
   () => undefined, new ModelCatalog(() => undefined, () => 60_000),
   { cwd: () => '/tmp', idleRecycleMs: () => 600000, maxThreads: () => 8,
     enabledModels: () => [], serverStopNotice: () => undefined },
-  180_000, logger,
+  DEFAULT_IDLE_TIMEOUT_MS, logger,
 )
 check(await rejectsListModels(() => unconfigured.listModels('codex-cli-chat')),
   'an unrestricted route fails the same way', '-> expected a server error')
