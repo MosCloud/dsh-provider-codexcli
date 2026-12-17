@@ -17,6 +17,7 @@
             mode: agent
             tools: false
             serviceTier: default
+        routeDefaultsVersion: 2
         codexBin: null
         cwd: null
         modelCacheTtlMinutes: 60

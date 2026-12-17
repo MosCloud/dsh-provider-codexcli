@@ -397,6 +397,23 @@ tool rows wait for `agentPresets` and do not stop `codex-cli-chat` from loading.
 rows ship as default bundle configuration but can be overridden in a profile; the default
 delegation model is `gpt-6.3-astra`.
 
+Built-in routes are versioned. A profile that saved an explicit `routes` snapshot before
+`codex-cli-agent` existed has no `routeDefaultsVersion` marker; it is treated as legacy v1,
+receives the missing v2 agent default in the runtime route map immediately, and the plugin
+persists the route plus `routeDefaultsVersion: 2` through DSH's optimistic settings API.
+Existing routes (including a customized chat display name, tools/service-tier settings and
+model selection) are never replaced, and a second start is idempotent. A profile explicitly
+at the current version remains authoritative if a route is removed later.
+`disabledDefaultRoutes` opts a legacy/custom profile out of named built-in defaults (for
+example `disabledDefaultRoutes: [codex-cli-agent]` keeps an explicitly chat-only profile);
+an explicitly declared route with the same id always wins over its default. A profile whose
+raw config omits `routes` initializes the complete built-in table (then applies the disabled
+list) because DSH replaces the bundle config block with the profile block; an explicit empty
+`routes` map follows the versioned legacy rule instead. `disabledDefaultRoutes` only removes
+route registration: when the bundle's separate `subagent_codex_local` row is still loaded,
+the parent tool remains listed and a call fails with `NO_ADAPTER`; disable/override that
+separate tool row if the delegation entry itself should disappear.
+
 ## Where settings live
 
 Three layers, in precedence order:
@@ -415,7 +432,7 @@ Three layers, in precedence order:
    Rows list chat, then agent, then custom ids; unknown/custom ids keep their own name
    without invented help, and a chat-only profile shows no fictional agent row.
    The page header also shows the loaded plugin client version (for example
-   `Plugin version v0.2.0`), visible in loading, ready and read-only states. The value is
+   `Plugin version v0.2.1`), visible in loading, ready and read-only states. The value is
    synced from `package.json` into the client bundle at build time; it identifies the
    loaded client build, not the DSH, Codex CLI or backend process version.
    Every field here applies on save, with one deliberate consequence: changing

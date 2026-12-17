@@ -32,6 +32,8 @@ src/adapter.ts      CodexChatAdapter（LlmAdapter）：模型路由、历史快�
                     每个普通请求读取一次可选的第三方 profile 注入开关快照
 src/request-projection.ts 无 RPC 的请求投影：system/route/subagent 契约、可选第三方 profile
                     精确过滤、runtime/time 动态分区、输入分类与 TurnEnvironment 文案，输出 v3 语义 frontier
+src/route-migration.ts 版本化 built-in route defaults（chat v1 / agent v2）、运行时补齐与
+                    settings optimistic-lock 持久迁移、disabledDefaultRoutes 显式 opt-out
 src/binding-store.ts 绑定+placement ledger 的原子存储、per-session CAS、journal/Durable ack、
                     文件级只读保护与跨实例持久化
 src/placement.ts    持久 placement/scope/pending/journal 类型与严格校验
@@ -122,6 +124,13 @@ DSH Agent loop
   仍可加载。
 - **协议升级**：Codex app-server 的协议 schema 由生成的证据锚定；更新 CLI 不靠猜字段。
   流程见 [`CODEX-UPGRADE.md`](CODEX-UPGRADE.md)。
+- **路由默认值升级**：旧 profile 的显式 `routes` 快照不再永久遮蔽新内置路由。缺少
+  `routeDefaultsVersion` 的旧快照按 v1 处理，运行时立即补入 v2 `codex-cli-agent`；settings
+  可用时用 `mutate(ns, ops, revision)` 原子持久化缺失路由与 marker，冲突重读重试，失败只告警
+  不阻断加载。已有 route 配置永不覆盖；`disabledDefaultRoutes` 提供显式 opt-out；当前版本
+  marker 之后删除路由不再被回填。完整语义由纯迁移/冲突测试和真实 DSH 旧 profile 集成固定。
+  DSH 以 profile config 块替换 bundle 块：原始配置完全未声明 `routes` 时按完整内置表初始化并应用
+  disable 列表（不是只补新版本差量）；显式空 map 才按版本差量迁移。
 
 ## 4. 当前边界
 
@@ -193,4 +202,6 @@ DSH Agent loop
   而不注入 DSH 工具，并可从 DSH 侧栏进入子会话查看主要执行步骤和最终回复；
   `codex-cli-chat` 路由保持。活动摘要为受限的本地持久数据，展示入口复用
   `conversation.chat.turnTail`；真实桌面走查/live verify 属授权验收。
+- `v0.2.1` 修复升级迁移：旧 profile 显式保存的 chat-only `routes` 自动补入 v2 agent default
+  并写回版本标记，保留用户既有自定义；显式 `disabledDefaultRoutes` 可维持纯聊天。
 - 后续拆分适配器、整理文档/测试目录的候选项记录在本地开发清单，不构成本文承诺的接口。

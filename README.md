@@ -62,13 +62,17 @@ ln -sfn "$PWD" ~/.dsh/profiles/<profile>/node_modules/dsh-provider-codexcli
       - id: llm-codex-cli
         name: dsh-provider-codexcli
         config:
+          routeDefaultsVersion: 2
+          disabledDefaultRoutes:
+            - codex-cli-agent
           routes:
             codex-cli-chat:
               displayName: OpenAI (Codex CLI) · Chat
   ```
 
   `routes` 必须显式写出来：它的默认值为空，未声明的路由不会被提供。
-  上面的手动示例只启用 `codex-cli-chat`，不初始化活动存储/Remote；完整开箱（同时加入
+  上面的手动示例用 `disabledDefaultRoutes` 明确选择仅启用 `codex-cli-chat`，不初始化活动
+  存储/Remote；完整开箱（同时加入
   `codex-cli-agent`、`codex-agent` preset 与 `subagent_codex_local` 工具行）推荐使用 Bundle
   路径，或按包内 `cordis.patch.yml` 自行声明完整组合。
 
@@ -107,7 +111,7 @@ Agent 行，自定义路由保持 id 与显示名。
 设置中显式开启；只影响精确识别的第三方 profile 系统段，未知段、官方提示、项目指令和 IM
 上下文保持原样。保存后于下一轮生效，可能导致当前对话重新建立 Codex 线程。
 
-页头会显示当前插件版本（例如 `v0.2.0`），表示当前加载的客户端构建版本，不代表 DSH 或
+页头会显示当前插件版本（例如 `v0.2.1`），表示当前加载的客户端构建版本，不代表 DSH 或
 Codex CLI 的版本；版本值由 `package.json` 经 `npm run build` 同步到客户端。
 
 ## 行为、限制与内部实现
@@ -136,6 +140,11 @@ patch、路径或推理），存入插件自有 `storageDomain` 而非 DSH Sessi
 256 字符/64 KiB；读取通过按 Session 资源授权的只读 Remote，客户端只在子会话已完成 turn 的
 `conversation.chat.turnTail` 显示可折叠摘要。写失败/不可用只降级展示，不影响最终答案、绑定或
 会话恢复。没有 preset registry 的 profile 中 agent 组合行等待服务，`codex-cli-chat` 仍可用。
+若旧 profile 已显式保存过只含聊天路由的 `routes` 快照，插件会按版本标记自动补入
+`codex-cli-agent` 并把标记写回 profile，保留既有聊天显示名、模型与该 profile 的自定义项；
+第二次启动不重复写入。确实要维持纯聊天时，在 profile 中设置
+`disabledDefaultRoutes: [codex-cli-agent]`；显式声明同一路由 id 时以用户配置为准、不会被默认值覆盖。
+该开关只控制路由注册，不会自动卸载独立声明的委派工具行。
 
 普通对话会按结构化来源投影 DSH 注入内容：清理本路由不可用的 DSH 工具/CUA/PTC/技能目录等说明，
 保留真实任务、子代理身份与汇报职责、项目指令、压缩摘要和工具结果；未知自定义提示原样保留；

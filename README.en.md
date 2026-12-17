@@ -71,13 +71,17 @@ Then enable it, one of two ways — **not both**:
       - id: llm-codex-cli
         name: dsh-provider-codexcli
         config:
+          routeDefaultsVersion: 2
+          disabledDefaultRoutes:
+            - codex-cli-agent
           routes:
             codex-cli-chat:
               displayName: OpenAI (Codex CLI) · Chat
   ```
 
   `routes` has to be spelled out: its default is empty, and a route that is not declared is
-  not served. The manual example above enables only `codex-cli-chat` and installs no activity
+  not served. The manual example above explicitly opts out with `disabledDefaultRoutes` to
+  run only `codex-cli-chat` and installs no activity
   storage/Remote. For the complete out-of-the-box setup (also adding `codex-cli-agent`, the
   `codex-agent` preset and `subagent_codex_local` tool row), use the Bundle path or declare
   the full set from the package's `cordis.patch.yml`.
@@ -128,7 +132,7 @@ exact recognized third-party profile system sections change, while unknown secti
 official prompts, project instructions and IM context remain untouched. It takes effect
 on the next turn and may recreate the current Codex thread.
 
-The page header shows the current plugin version (for example `v0.2.0`), identifying the
+The page header shows the current plugin version (for example `v0.2.1`), identifying the
 loaded client build rather than the DSH or Codex CLI version. The value is synced from
 `package.json` into the client by `npm run build`.
 
@@ -173,6 +177,14 @@ client, which renders a collapsible `conversation.chat.turnTail` for completed c
 Store/read failures degrade display only and never affect the final answer, binding or
 session recovery. Profiles without a preset registry keep `codex-cli-chat` usable while
 the optional agent rows wait for the registry.
+If an older profile explicitly saved a `routes` snapshot containing only chat, the plugin
+now merges `codex-cli-agent` according to its version marker and writes the marker back to
+the profile, preserving the existing chat display name, model selection and custom fields;
+the second start is idempotent. To remain chat-only, set
+`disabledDefaultRoutes: [codex-cli-agent]` in the profile. An explicit route with the same id
+always wins over its built-in default.
+This opt-out controls route registration only; it does not automatically unload a separately
+loaded delegation-tool row.
 
 Normal chat projects DSH-injected context by structure: unavailable DSH tool, CUA, PTC and
 skill-catalog instructions are omitted, while real tasks, subagent identity/reporting duties,

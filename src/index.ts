@@ -22,7 +22,25 @@ import { AgentActivityStore, agentActivityDomain } from './agent-activity-store.
 import { BindingStore } from './binding-store.ts'
 import { ModelCatalog } from './catalog.ts'
 import { PlacementManager } from './placement-manager.ts'
+import {
+  mergeRouteDefaults,
+  migrateRouteDefaults,
+  ROUTE_DEFAULTS_VERSION,
+  routeDefaultsVersionOf,
+  type RouteMigrationLogger,
+  type RouteSettingsLike,
+} from './route-migration.ts'
 import { SessionCoordinator } from './session-coordinator.ts'
+
+export {
+  BUILT_IN_ROUTE_DEFAULTS,
+  LEGACY_ROUTE_DEFAULTS_VERSION,
+  mergeRouteDefaults,
+  migrateRouteDefaults,
+  ROUTE_DEFAULTS_VERSION,
+  routeDefaultsMigrationOps,
+  routeDefaultsVersionOf,
+} from './route-migration.ts'
 
 /** The file policy the harness keeps per session, as far as this route needs it. */
 interface SandboxPolicyService {
@@ -68,6 +86,10 @@ export interface RouteConfig {
 export interface Config {
   /** Routes to register, keyed by the provider id they appear under. */
   routes: Volatile<Record<string, RouteConfig>>
+  /** Highest built-in route-default version already applied to this profile. */
+  routeDefaultsVersion: Volatile<number>
+  /** Built-in route ids this profile explicitly refuses (for example `codex-cli-agent`). */
+  disabledDefaultRoutes: Volatile<string[]>
   /** `codex` executable; unset uses `PATH`. */
   codexBin: Volatile<string | undefined>
   /** Thread working directory; unset uses the workspace. */
@@ -101,6 +123,14 @@ export const Config = z.object({
     tools: z.boolean().default(false),
     serviceTier: z.string().default('default'),
   })).default({}).volatile(),
+  // Missing on every profile written before v0.2.1: the schema default marks
+  // it as the legacy v1 snapshot so the new v2 agent route is migrated in.
+  routeDefaultsVersion: z.number().min(1).default(1)
+    .description('Built-in route defaults already applied; legacy profiles omit it')
+    .volatile(),
+  disabledDefaultRoutes: z.array(z.string()).default([])
+    .description('Built-in route ids to keep disabled, e.g. codex-cli-agent')
+    .volatile(),
   codexBin: z.string().description('codex executable; leave empty to use PATH').volatile(),
   // Also chooses where the app-server child starts; each session turn overrides its cwd
   // and runtime root with the harness workspace.
@@ -164,17 +194,49 @@ export function apply(ctx: Context, config: Config): void {
   // is right here because the bundle ships its own Settings section.
   // The settings namespace is the loader row id, which is what configuration
   // surfaces address; the plugin name is only the fallback for a bare mount.
+  const settingsNs = ctx.fiber.entry?.options.id ?? name
+  const rawEntryConfig = (ctx.fiber.entry?.options as unknown as { config?: unknown } | undefined)?.config
+  const routesDeclared = rawEntryConfig !== null && typeof rawEntryConfig === 'object'
+    && !Array.isArray(rawEntryConfig) && Object.hasOwn(rawEntryConfig, 'routes')
   ctx.inject(['settings'], (child) => {
     child.effect(() => child.settings.configure({ auto: false }, ctx.fiber))
+    const settings = child.settings as unknown as RouteSettingsLike
+    if (typeof settings.describe === 'function' && typeof settings.mutate === 'function') {
+      // The current fiber becomes visible to describe() after apply returns.
+      queueMicrotask(() => {
+        void migrateRouteDefaults(
+          settings,
+          settingsNs,
+          ctx.logger as unknown as RouteMigrationLogger,
+          { routesDeclared },
+        )
+      })
+    }
   })
-  const settingsNs = ctx.fiber.entry?.options.id ?? name
 
   // A save that only touches volatile fields does NOT recompose the plugin — the
   // loader commits the new values in place (cordis-plugin-loader/src/config/entry.ts:158-166)
   // — so anything captured at activation keeps that value until the row is reloaded.
   // `routes` is the one value that genuinely needs a reload (it decides which adapters
   // exist); everything the panel edits is read through `Volatile#get()` at use time.
-  const routeConfig = config.routes.get()
+  const configuredRoutes = config.routes.get()
+  // Minimal test contexts predate the versioned fields and keep their exact
+  // configured map. Real DSH schemas materialize routeDefaultsVersion (legacy
+  // profiles default to 1), so old snapshots receive newly introduced defaults.
+  const routeDefaultsVersion = typeof config.routeDefaultsVersion?.get === 'function'
+    ? routeDefaultsVersionOf(config.routeDefaultsVersion.get())
+    : undefined
+  const disabledDefaultRoutes = typeof config.disabledDefaultRoutes?.get === 'function'
+    && Array.isArray(config.disabledDefaultRoutes.get())
+    ? config.disabledDefaultRoutes.get()
+    : []
+  const routeConfig = routeDefaultsVersion === undefined
+    ? configuredRoutes
+    : mergeRouteDefaults(
+        configuredRoutes,
+        routesDeclared ? routeDefaultsVersion : 0,
+        disabledDefaultRoutes,
+      )
   /**
    * Re-probe the CLI when the configuration surface asks for a refresh.
    *

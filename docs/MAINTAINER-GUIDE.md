@@ -20,6 +20,11 @@
   有效投影 base 改变，以及 dirty、恢复不可验证、原始 assistant 摘要不符、畸形 runtime 屏障等
   既有安全条件仍会触发重建。本版按**单插件实例、单写者**假设：热追加不查询最新 turn，不能保证
   发现其他 Codex 客户端的外部推进；外部改动保护只在冷恢复/恢复校验或移组前实际回读发现异常时生效。
+- 内置 route defaults 是版本化的：旧 profile 显式 `routes` 快照缺 `routeDefaultsVersion` 时按 v1，
+  运行时立即补入新版本内置的 `codex-cli-agent`，并通过 DSH settings optimistic mutate 原子写回；
+  已有 route 永不覆盖、当前 marker 后删除不回填、`disabledDefaultRoutes` 提供显式 opt-out。
+  修改内置路由必须同步 bump `ROUTE_DEFAULTS_VERSION`、bundle patch marker、迁移纯测试与真实
+  DSH 旧 profile 集成；不要退回“只改 bundle defaults 让旧 profile 手改”。
 
 ## 2. 上下文投影与“实际注入量”
 

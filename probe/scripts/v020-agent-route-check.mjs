@@ -23,6 +23,13 @@ const {
 } = await import('../../lib/request-projection.js')
 const { BindingStore } = await import('../../lib/binding-store.js')
 const { SessionCoordinator } = await import('../../lib/session-coordinator.js')
+const {
+  LEGACY_ROUTE_DEFAULTS_VERSION,
+  ROUTE_DEFAULTS_VERSION,
+  mergeRouteDefaults,
+  migrateRouteDefaults,
+  routeDefaultsMigrationOps,
+} = await import('../../lib/index.js')
 
 let failed = 0
 const check = (ok, label, detail = '') => {
@@ -221,6 +228,167 @@ check(server.threadIds.length === 1 && server.turns.at(-1)?.threadId === sameThr
   JSON.stringify({ threadIds: server.threadIds, turn: server.turns.at(-1), methods: server.requests.map(r => r.method) }))
 store.close()
 rmSync(bindDir, { recursive: true, force: true })
+
+// Versioned built-in defaults: an old profile snapshot gains only newly
+// introduced defaults, preserving every explicit customization and opt-out.
+{
+  const customChat = { displayName: 'My Codex Chat', tools: false, serviceTier: 'flex' }
+  const customAgent = { displayName: 'My Own Agent', mode: 'agent', tools: false, serviceTier: 'priority' }
+  const legacy = { 'codex-cli-chat': customChat }
+  const merged = mergeRouteDefaults(legacy, LEGACY_ROUTE_DEFAULTS_VERSION)
+  check(ROUTE_DEFAULTS_VERSION === 2 && merged['codex-cli-chat'] === customChat
+    && merged['codex-cli-agent']?.displayName === 'OpenAI (Codex CLI) · Agent'
+    && merged['codex-cli-agent']?.mode === 'agent' && merged['codex-cli-agent']?.tools === false
+    && merged['codex-cli-agent']?.serviceTier === 'default' && !Object.hasOwn(legacy, 'codex-cli-agent'),
+  'legacy route snapshot gains the default agent without mutating or replacing chat', JSON.stringify(merged))
+  const custom = mergeRouteDefaults({ ...legacy, 'codex-cli-agent': customAgent }, LEGACY_ROUTE_DEFAULTS_VERSION)
+  check(custom['codex-cli-agent'] === customAgent, 'an explicit route with the same id is never overwritten')
+  const disabled = mergeRouteDefaults(legacy, LEGACY_ROUTE_DEFAULTS_VERSION, ['codex-cli-agent'])
+  check(!Object.hasOwn(disabled, 'codex-cli-agent'), 'disabledDefaultRoutes suppresses a new built-in')
+  const current = mergeRouteDefaults(legacy, ROUTE_DEFAULTS_VERSION)
+  check(!Object.hasOwn(current, 'codex-cli-agent'), 'a profile already at the current defaults version stays authoritative')
+  const inherited = mergeRouteDefaults({}, LEGACY_ROUTE_DEFAULTS_VERSION)
+  check(!Object.hasOwn(inherited, 'codex-cli-chat') && Object.hasOwn(inherited, 'codex-cli-agent'),
+    'a legacy empty map receives only the newly introduced agent, not already-current chat')
+}
+
+{
+  let state = {
+    revision: 7,
+    user: { routes: { 'codex-cli-chat': { displayName: 'My Codex Chat', tools: false, serviceTier: 'default' } } },
+    value: { routes: { 'codex-cli-chat': { displayName: 'My Codex Chat', tools: false, serviceTier: 'default' } }, disabledDefaultRoutes: [] },
+  }
+  const opsSeen = []
+  const fakeSettings = {
+    describe: () => [{ ns: 'llm-codex-cli', revision: state.revision, user: structuredClone(state.user), value: structuredClone(state.value) }],
+    async mutate(ns, ops, expectedRevision) {
+      opsSeen.push({ ns, ops: structuredClone(ops), expectedRevision })
+      if (expectedRevision !== state.revision) throw { code: 'SETTINGS_CONFLICT' }
+      state.revision += 1
+      for (const op of ops) {
+        if (op.path[0] === 'routeDefaultsVersion') {
+          state.user.routeDefaultsVersion = op.value
+          state.value.routeDefaultsVersion = op.value
+        } else if (op.path[0] === 'routes') {
+          state.user.routes[op.path[1]] = structuredClone(op.value)
+          state.value.routes[op.path[1]] = structuredClone(op.value)
+        }
+      }
+    },
+  }
+  const first = await migrateRouteDefaults(fakeSettings, 'llm-codex-cli')
+  const second = await migrateRouteDefaults(fakeSettings, 'llm-codex-cli')
+  check(first === 'migrated' && second === 'not-needed' && opsSeen.length === 1
+    && opsSeen[0].expectedRevision === 7
+    && opsSeen[0].ops.some(op => op.op === 'set' && op.path.join('.') === 'routes.codex-cli-agent')
+    && opsSeen[0].ops.some(op => op.op === 'set' && op.path.join('.') === 'routeDefaultsVersion' && op.value === 2)
+    && state.user.routes['codex-cli-chat'].displayName === 'My Codex Chat'
+    && state.user.routes['codex-cli-agent'].mode === 'agent'
+    && state.user.routeDefaultsVersion === 2,
+  'one migration writes the missing route + version marker with optimistic revision; rerun is a no-op',
+  JSON.stringify({ first, second, calls: opsSeen.length, state }))
+  const verifyOps = (user, value, options) => routeDefaultsMigrationOps({
+    ns: 'llm-codex-cli', revision: 9, user, value,
+  }, ROUTE_DEFAULTS_VERSION, options)
+  check(verifyOps({ routes: state.user.routes, routeDefaultsVersion: 2, disabledDefaultRoutes: ['codex-cli-agent'] }, state.value).length === 0,
+    'current-version profile stays authoritative even if it removes a built-in later')
+  const disabledOps = verifyOps({ routes: { 'codex-cli-chat': state.user.routes['codex-cli-chat'] }, disabledDefaultRoutes: ['codex-cli-agent'] }, {
+    routes: { 'codex-cli-chat': state.user.routes['codex-cli-chat'] }, disabledDefaultRoutes: ['codex-cli-agent'],
+  })
+  check(disabledOps.length === 1 && disabledOps[0].path.join('.') === 'routeDefaultsVersion'
+    && disabledOps[0].value === 2,
+  'legacy profile with disabledDefaultRoutes opts out and only records the version marker', JSON.stringify(disabledOps))
+  const absentRoutesOps = verifyOps({}, { routes: {}, disabledDefaultRoutes: [] }, { routesDeclared: false })
+  check(absentRoutesOps.length === 3
+    && absentRoutesOps.some(op => op.path.join('.') === 'routes.codex-cli-chat')
+    && absentRoutesOps.some(op => op.path.join('.') === 'routes.codex-cli-agent')
+    && absentRoutesOps.some(op => op.path.join('.') === 'routeDefaultsVersion'),
+  'a profile omitting routes initializes the complete built-in table plus marker', JSON.stringify(absentRoutesOps))
+  const absentRoutesDisabledOps = verifyOps({ disabledDefaultRoutes: ['codex-cli-agent'] }, {
+    routes: {}, disabledDefaultRoutes: ['codex-cli-agent'],
+  }, { routesDeclared: false })
+  check(absentRoutesDisabledOps.length === 2
+    && absentRoutesDisabledOps.some(op => op.path.join('.') === 'routes.codex-cli-chat')
+    && !absentRoutesDisabledOps.some(op => op.path.join('.') === 'routes.codex-cli-agent')
+    && absentRoutesDisabledOps.some(op => op.path.join('.') === 'routeDefaultsVersion'),
+  'omitted routes + disabledDefaultRoutes initializes chat only and records marker', JSON.stringify(absentRoutesDisabledOps))
+  const absentRoutesCurrentOps = verifyOps({ routeDefaultsVersion: 2 }, { routes: {}, disabledDefaultRoutes: [] }, { routesDeclared: false })
+  check(absentRoutesCurrentOps.length === 2
+    && absentRoutesCurrentOps.every(op => op.path.join('.').startsWith('routes.'))
+    && absentRoutesCurrentOps.some(op => op.path.join('.') === 'routes.codex-cli-chat')
+    && absentRoutesCurrentOps.some(op => op.path.join('.') === 'routes.codex-cli-agent'),
+  'omitted routes at current marker still initialize complete defaults without rewriting marker', JSON.stringify(absentRoutesCurrentOps))
+  const explicitEmptyOps = verifyOps({ routes: {} }, { routes: {}, disabledDefaultRoutes: [] }, { routesDeclared: true })
+  check(explicitEmptyOps.length === 2
+    && explicitEmptyOps.some(op => op.path.join('.') === 'routes.codex-cli-agent')
+    && !explicitEmptyOps.some(op => op.path.join('.') === 'routes.codex-cli-chat')
+    && explicitEmptyOps.some(op => op.path.join('.') === 'routeDefaultsVersion'),
+  'explicit empty routes map still follows legacy version migration (new agent only)', JSON.stringify(explicitEmptyOps))
+
+  let conflicts = 0
+  let conflictState = { revision: 3, user: { routes: { 'codex-cli-chat': state.user.routes['codex-cli-chat'] } } }
+  const conflictSettings = {
+    describe: () => [{ ns: 'llm-codex-cli', revision: conflictState.revision, user: structuredClone(conflictState.user), value: structuredClone(conflictState.user) }],
+    async mutate(ns, ops, expectedRevision) {
+      conflicts += 1
+      if (conflicts === 1) {
+        conflictState.revision += 1
+        throw { code: 'SETTINGS_CONFLICT' }
+      }
+      if (expectedRevision !== conflictState.revision) throw { code: 'SETTINGS_CONFLICT' }
+      conflictState.revision += 1
+      conflictState.user.routes['codex-cli-agent'] = ops.find(op => op.path[1] === 'codex-cli-agent').value
+      conflictState.user.routeDefaultsVersion = 2
+    },
+  }
+  const retried = await migrateRouteDefaults(conflictSettings, 'llm-codex-cli')
+  check(retried === 'migrated' && conflicts === 2 && conflictState.revision === 5
+    && conflictState.user.routes['codex-cli-agent'].mode === 'agent',
+  'concurrent settings edit is re-read once and migration succeeds against the fresh revision',
+  JSON.stringify({ retried, conflicts, revision: conflictState.revision }))
+
+  let switchedCalls = 0
+  let switchedState = {
+    revision: 11,
+    user: { codexBin: 'codex' },
+    value: { routes: {}, disabledDefaultRoutes: [] },
+  }
+  const switchedSettings = {
+    describe: () => [{
+      ns: 'llm-codex-cli',
+      revision: switchedState.revision,
+      user: structuredClone(switchedState.user),
+      value: structuredClone(switchedState.value),
+    }],
+    async mutate() {
+      switchedCalls += 1
+      // The concurrent user save wins the revision and explicitly chooses
+      // current-version chat-only before our stale startup snapshot retries.
+      switchedState = {
+        revision: 12,
+        user: {
+          routes: { 'codex-cli-chat': { displayName: 'User Saved Chat', tools: false, serviceTier: 'default' } },
+          routeDefaultsVersion: 2,
+        },
+        value: {
+          routes: { 'codex-cli-chat': { displayName: 'User Saved Chat', tools: false, serviceTier: 'default' } },
+          disabledDefaultRoutes: [],
+          routeDefaultsVersion: 2,
+        },
+      }
+      throw { code: 'SETTINGS_CONFLICT' }
+    },
+  }
+  const switched = await migrateRouteDefaults(switchedSettings, 'llm-codex-cli', undefined, { routesDeclared: false })
+  check(switched === 'not-needed' && switchedCalls === 1 && switchedState.user.routeDefaultsVersion === 2
+    && Object.keys(switchedState.user.routes).join(',') === 'codex-cli-chat',
+  'conflict re-read observes user-saved current chat-only routes and performs no stale second write',
+  JSON.stringify({ switched, calls: switchedCalls, user: switchedState.user }))
+
+  check(await migrateRouteDefaults(undefined, 'llm-codex-cli') === 'unavailable'
+    && await migrateRouteDefaults({}, 'llm-codex-cli') === 'unavailable',
+  'minimal hosts without the settings API keep loading without migration')
+}
 
 // A pure-chat profile must still apply on a minimal host Context that provides
 // neither storageDomain nor Typert provide/remote. Activity facilities are lazy.

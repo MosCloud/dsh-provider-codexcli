@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parse } from 'yaml'
-import { Config } from '../lib/index.js'
+import { Config, LEGACY_ROUTE_DEFAULTS_VERSION, ROUTE_DEFAULTS_VERSION } from '../lib/index.js'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const patch = readFileSync(join(root, 'cordis.patch.yml'), 'utf8')
@@ -19,6 +19,7 @@ const patch = readFileSync(join(root, 'cordis.patch.yml'), 'utf8')
  */
 const EXPECTED = ['modelCacheTtlMinutes', 'idleRecycleMinutes', 'maxThreads']
 const BOOLEAN_DEFAULTS = { injectThirdPartyProfile: false }
+const VERSION_DEFAULTS = ['routeDefaultsVersion']
 
 const failures = []
 let document
@@ -53,7 +54,19 @@ if (config !== null && typeof config === 'object' && !Array.isArray(config)) {
       failures.push(`${key}: non-finite numeric value in the patch`)
       continue
     }
-    if (!EXPECTED.includes(key)) failures.push(`${key}: unexpected numeric key in the patch (${value})`)
+    if (!EXPECTED.includes(key) && !VERSION_DEFAULTS.includes(key)) failures.push(`${key}: unexpected numeric key in the patch (${value})`)
+  }
+}
+
+if (failures.length === 0) {
+  const schema = Config.dict?.['routeDefaultsVersion']
+  const legacy = schema?.type === 'number' ? schema.meta?.default : undefined
+  if (legacy !== LEGACY_ROUTE_DEFAULTS_VERSION) {
+    failures.push(`routeDefaultsVersion: compiled schema default ${String(legacy)} must equal legacy marker ${LEGACY_ROUTE_DEFAULTS_VERSION}`)
+  } else if (config.routeDefaultsVersion !== ROUTE_DEFAULTS_VERSION) {
+    failures.push(`routeDefaultsVersion: patch ${String(config.routeDefaultsVersion)} must equal current defaults ${ROUTE_DEFAULTS_VERSION}`)
+  } else {
+    console.log(`routeDefaultsVersion: legacy schema ${legacy}, patch current ${config.routeDefaultsVersion}`)
   }
 }
 

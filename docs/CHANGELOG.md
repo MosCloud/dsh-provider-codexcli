@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.2.1
+
+- Fixed the v0.2.0 upgrade gap where an existing profile's explicit `routes` snapshot
+  kept `codex-cli-agent` hidden after the plugin bundle gained the new default. Built-in
+  routes are now versioned (`routeDefaultsVersion`, legacy profiles default to v1, current
+  defaults v2); the runtime immediately adds the new agent route for legacy snapshots, and
+  the plugin persists the missing route plus `routeDefaultsVersion: 2` through DSH's
+  optimistic settings API with bounded conflict retry.
+- Existing route entries are never overwritten: custom chat display names, tools/service
+  tier values, model selection and other profile fields are preserved. A second start is
+  idempotent. `disabledDefaultRoutes: [codex-cli-agent]` explicitly keeps a legacy/custom
+  profile chat-only; a profile already at the current marker remains authoritative when a
+  route is removed later, and explicitly configured route ids always win over defaults.
+- Added pure route migration/conflict/opt-out assertions and a real isolated DSH upgrade
+  test that loads a legacy chat-only profile, delegates immediately through the migrated
+  agent route, verifies the persisted marker/routes/custom display name, and checks the
+  second-start idempotence. Existing chat-only minimal-host and no-registry paths remain
+  unchanged.
+
 ## 0.2.0
 
 - Added `codex-cli-agent` as a distinct agent-mode LLM route while preserving
