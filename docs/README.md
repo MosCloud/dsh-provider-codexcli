@@ -11,6 +11,7 @@
 | [`MAINTAINER-GUIDE.md`](MAINTAINER-GUIDE.md) | 工程经验、维护原则与常见反模式 | 当前维护实践，供后续开发参考 |
 | [`DETAIL.md`](DETAIL.md) | DSH 插件详情页展示的内容、已知限制与配置 | 随安装包发布 |
 | [`ROADMAP.md`](ROADMAP.md) | 公开的高层计划 | 只放高层目标；不写详细设计或内部状态 |
+| [`KNOWN-ISSUES.md`](KNOWN-ISSUES.md) | 已定位但暂缓处理的公开遗留问题、根因与候选方案 | 不代表修复承诺；处理前复核 |
 | [`CHANGELOG.md`](CHANGELOG.md) | 版本变化 | 随发布更新 |
 | [`CODEX-UPGRADE.md`](CODEX-UPGRADE.md) | Codex CLI 升级的 audit → review → promote 流程和风险矩阵 | 操作手册 |
 | [`P2-7-MANUAL-WALK.md`](P2-7-MANUAL-WALK.md) | 自动化门禁之外的真实渲染/打包人工走查 | 发布前操作 |

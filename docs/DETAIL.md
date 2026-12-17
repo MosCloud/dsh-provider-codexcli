@@ -342,7 +342,12 @@ a thread.
 - Archiving instead of grouping is not offered: the CLI's `thread/archive` does mark the
   thread archived, but it unloads the thread first and then answers "thread not found",
   which the protocol layer reports as an unhandled rejection. Grouping gets the same
-  result without that failure mode.
+  organizational result without that failure mode, but it is **not** archiving: grouped
+  threads keep `archived=0` and can still appear in ChatGPT's **Recents** list. This also
+  applies to DSH-delegated child-agent sessions, because each is a separate ordinary
+  persisted Codex thread rather than a native Codex subagent. Archive threads manually in
+  ChatGPT if you want them hidden; new child sessions can appear again. This is tracked
+  as KI-001 in the repository's `docs/KNOWN-ISSUES.md`.
 
 ## Where settings live
 
