@@ -145,6 +145,7 @@ DSH Agent loop
 
 - 当前安装/使用：[README.md](../README.md)、[README.en.md](../README.en.md)、[DETAIL.md](DETAIL.md)
 - 当前架构：本文件
+- 维护经验与常见反模式：[MAINTAINER-GUIDE.md](MAINTAINER-GUIDE.md)
 - 高层计划：[ROADMAP.md](ROADMAP.md)
 - 版本变化与修复记录：[CHANGELOG.md](CHANGELOG.md)、[FIX-LOG.md](FIX-LOG.md)
 - 迁移/操作手册：[CODEX-UPGRADE.md](CODEX-UPGRADE.md)、[P2-7-MANUAL-WALK.md](P2-7-MANUAL-WALK.md)

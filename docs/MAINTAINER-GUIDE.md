@@ -1,0 +1,121 @@
+# 维护指南：工程经验与常见反模式
+
+本文沉淀 `v0.1.1`–`v0.1.4` 开发中反复验证有效、或实际踩过坑的经验，供后续维护者与代码代理参考。
+当前实现事实仍以 [`ARCHITECTURE.md`](ARCHITECTURE.md)、源码和 [`scripts/verify.mjs`](../scripts/verify.mjs) 为准；
+版本变化与证据分别见 [`CHANGELOG.md`](CHANGELOG.md) 与 [`FIX-LOG.md`](FIX-LOG.md)。
+
+## 1. 核心不变量
+
+- `codex-cli-chat` 是**模型路由**，不转发 DSH 工具、skill loader、PTC、workflow 或 schedule 工具；
+  Codex 原生命令工具仍运行在 Codex 自己的沙箱中，不经过 DSH 审批或会话工具日志。
+- **每个有 sessionId 的普通会话同时维护一个当前受管 Codex thread 绑定，必要时按既有证据换代**。
+  不同子代理各自拥有独立 DSH Session 和独立 Codex thread；同一子代理的后续消息才复用其自身
+  thread。`threadSection` 只是 Codex 客户端的分组展示，不是共享上下文。
+- 成功提交才推进 binding/placement；失败、取消、外部改动、未知结果与旧绑定保守保留。
+  **不自动删除或归档任何线程**；换代只把有干净证据的旧受管线程移入历史分组。
+- 辅助请求（title / auto-review / compaction / timeline / unknown purpose）在绑定与协调器之前
+  分流：保留 producer 原文、ephemeral、read-only、无网络、不占绑定/池/placement。
+- 持久化容器仍是 **v2**；前沿摘要使用投影后的 `history:v3`（含 policyVersion、projected
+  base/messages）。过滤性变化与纯 dynamic runtime/time 变化不应导致无意义重建；但真实语义内容/
+  有效投影 base 改变，以及 dirty、恢复不可验证、原始 assistant 摘要不符、畸形 runtime 屏障等
+  既有安全条件仍会触发重建。本版按**单插件实例、单写者**假设：热追加不查询最新 turn，不能保证
+  发现其他 Codex 客户端的外部推进；外部改动保护只在冷恢复/恢复校验或移组前实际回读发现异常时生效。
+
+## 2. 上下文投影与“实际注入量”
+
+- DSH 的 system/runtime/time 文本面向整个 Harness，不一定适合每个 provider。投影必须按
+  **结构化 section 名称与状态**处理，而不是按正文关键词猜：
+  - 已知不可用或第三方段用精确名称集合匹配；
+  - 未知/相似前缀默认保留（fail-open），不因新版本官方新增段落误删；
+  - leading 与中段 system 共用同一个删除判定函数，避免两处清单漂移；
+  - 中段 system 只有在当前策略下**所有 section 均可删除**且结构完整、索引全部归属时才可整条
+    丢弃；含保留段、reset/complete、畸形或未归属正文仍拒绝 `INVALID_REQUEST`。
+- `v0.1.4` 的第三方 Profile 开关是精确的最小来源过滤，不是完整隔离：默认关闭时仅丢弃七个
+  已识别 system 段（`dsh-purge`、`dsh-purge-tail`、`dsh-purge-boost`、`dsh-purge:probe`、
+  `dsh-purge:post`、`dshpg-capabilities`、`agent-teams:usage`）；开启后原文透传。未知、
+  `dsh-im:*` 与官方段不受影响；已经无条件过滤的工具/CUA/PTC/skill/depth 内容永不因开启恢复。
+- 配置开关在**普通聊天请求首个 await 前只读一次**，本次投影、摘要、绑定验证/提交使用同一
+  快照；helper 不受开关影响。不要在执行中途重复读取配置。
+- 开关 OFF↔ON 只有在有效投影 base 改变时才改变 digest 并重建；没有受控段的会话切换不重建。
+  若历史包含被 OFF 忽略的受控中段更新，切 ON 会安全拒绝（零 RPC、不推进绑定），切回 OFF 可继续。
+  不为这种边界扩展完整 state machine，也不要声称“删除历史”。
+- **实测比直觉重要**：判断实际发给模型的成本时，必须看 app-server RPC / Codex rollout /
+  provider `token_count`，不能把 DSH 面板当实际请求。
+  - DSH 内置 `token-meter` 是系统组件（`@deepseek-ai/dsh-token-meter`），按原始 DSH session
+    surface/header 做启发式估算，其中包含 adapter 实际未发送的 DSH 工具/skill-catalog；历史
+    Terra 样本曾显示 16.8K system / 21.1K tools / 3.4K skill（见
+    [`DETAIL.md`](DETAIL.md) 的历史测量说明）。
+  - `v0.1.4` 默认 OFF 的 Terra 子代理实测（2026-12-17）：DSH 投影后 `baseInstructions` 仅
+    **2,804 B**，第三方七段均不在实际 base；整次 cold `inputTokens` 为 **12,408**（provider
+    实测）。同一可见请求约 52 KB 中，Codex 原生工具定义约 **57% 可见字节**、Codex native
+    developer 指令约 **19%**、DSH 投影后 base 约 **5.4%**，其余为 Codex 原生 AGENTS/用户指令
+    与 DSH 冷启动输入（其中大头是项目/用户 `agent-instructions`）。上述百分比是字节占比，
+    不是 token 占比；v0.1.3 的 22,368 等历史数字属于 DETAIL 中的历史样本，不能当成同一次开关
+    收益对照。
+- `baseInstructions` 当前已较精简：2.8KB 中主要是路由/子代理契约、文件/deliverable/team
+  替换和少量环境说明。`tool:schedule` 149 B 可择机清理，`harness:source` / `app:web-surface`
+  有真实语义价值；按**可测收益与语义风险**决定是否继续裁剪，不要为微小收益单独发版或堆补丁。
+  若要做大幅度上下文优化，重点应放在 Codex 原生工具/指令层或真实重复注入，而不是继续细抠 base。
+- **token 口径映射**：Codex 上报的 `inputTokens` 已把 cache hit 计入；DSH `TokenUsage.inputTokens`
+  表示未缓存输入（缓存记录在 `cacheReadTokens`）。把 Codex usage 映射到 DSH 时必须扣除
+  `cachedInputTokens`，否则会重复计数并可能被 meter 校验丢弃；见 `src/adapter.ts` 的 `mapUsage`。
+- 不要在 `docs`/代码里把历史实测写成当前结果：测量数字必须注明版本/时间/是否切换前，并区分
+  字节与 token、DSH 侧启发式与 provider 实测。
+
+## 3. 版本可见性与设置面板
+
+- `package.json.version` 是**唯一版本源**；`npm run build` 通过
+  `scripts/sync-client-version.mjs` 幂等同步 `client.js` 中带 `// @sync package.json version`
+  标记的 `PLUGIN_VERSION` 常量。不要手写第二份版本。
+- `verify` 不运行同步脚本：它保持直接 `tsc` 并在运行前记录 client 摘要，由 d0 渲染探针捕获
+  版本漂移；不要让门禁静默改文件。
+- 设置页版本显示在 loading / ready / read-only 三态均可见，表示**当前加载的插件客户端构建**，
+  不是 DSH、Codex CLI 或后端进程版本。测试必须精确匹配完整 version span，不能用
+  `includes('v0.1.3')` 这类子串判断（会误放行 `0.1.3-rc.1`）。
+- `injectThirdPartyProfile` 的缺省值要在 UI 与 runtime 都视为 `false`（配置字段缺失等价 false）。`change`
+  对该字段用规范化 baseline（`section[key] === true`）；现有保存逻辑已把布尔 false 发为
+  `set false`，不要误改成 `unset`。
+- 设置控件必须受 `!writable` 控制（read-only / saving / refreshing 均锁定并视觉降级）；
+  checkbox 有清晰 label/`aria-label`，帮助文本通过 `aria-describedby` 关联。
+- `scripts/check-locale.mjs` 检查双语键集合、重复键及英文混入中文；`d0` 以真实 client 模块 +
+  fake React/服务的离线渲染验证控件语义与交互（不是真实浏览器）。模型 checkbox 定位使用
+  label（`toggleModel:`），不要依赖固定位置或“第一个 checkbox”；新增文案不要硬编码布局顺序。
+
+## 4. 测试策略与常见反模式
+
+- 行为变更先写能复现缺陷/新契约的断言，用旧构建确认红灯，再做最小实现转绿。
+- 优先扩充既有 `v012`（投影/假服务集成）与 `d0`（真实 client 渲染）探针，不轻易增加 verify
+  步骤或新框架；只在真实失败/契约变化处加测试，避免重复矩阵。
+- 高价值负控/反模式：
+  - 版本断言用子串匹配 → 错放 pre-release；改为完整 span 精确匹配。
+  - 受控段 sentinel 用会被更长名称包含的前缀 → 删除一个段仍通过；用带闭合符的独立 sentinel。
+  - 声称“getter 缺失”但测试 harness 始终提供 getter → 应在 undefined 时真正省略字段。
+  - fake React setter 只记录写入→ 必须实际执行 draft updater，并只回放正确 useState 槽位；
+    否则误用 setKnown 也能通过。
+  - 用 `checkboxes[0]` 当模型 checkbox → 新开关插入后会选错；用 aria-label/label 定位。
+  - 只检查 `aria-label` 不检查 `aria-describedby` → 帮助文本可能与控件失联。
+- 代码/包体守卫的坑：
+  - `check-lib-current` 在提交前会因未提交的新 `lib/` 失败，这是预期的开发中状态；正式验收
+    必须在干净提交上跑，不能宣称未提交状态“完整 verify 通过”。
+  - 完整 `npm run verify -- --quiet`（当前 29 步）包含真实 CLI/模型探针，可能消耗额度；
+    未获用户明确授权时只跑离线子集并如实说明未覆盖项。
+  - 真实模型 verify 在提交/授权后对干净候选提交跑一次；仅文档 follow-up 不必重复消耗额度。
+- 真实路径核对不可省：v012 的假服务断言要覆盖实际 `thread/start.baseInstructions` 与
+  `turn/start.input`；涉及 provider 实际注入时检查 Codex rollout 的 base/messages/token_count。
+  不要用 DSH 原始 system 文本或合成 fixture 代替实际请求大小。
+
+## 5. 文档、发布与协作
+
+- 当前使用/限制：`README*`、`docs/DETAIL.md`；架构：`docs/ARCHITECTURE.md`；高层路线：
+  `docs/ROADMAP.md`；版本/修复账本：`docs/CHANGELOG.md`、`docs/FIX-LOG.md`。详细版本设计与
+  工作清单只留仓库外，不提交长篇 STATUS/计划到公开仓库。
+- 文档改动必须与实际行为同提交节奏：行为/默认值/限制/设置字段变化同步更新 README 双语、
+  DETAIL、CHANGELOG、FIX-LOG、必要 ARCHITECTURE/AGENTS/ROADMAP。不要留下“计划提供”“v0.1.x
+  仍保留”之类的过期表述。
+- 记录实测时说明依据：commit、版本、时间（标明历史/当前）、`baseInstructions` 字节与 provider
+  `inputTokens`、包含/排除内容；不要把估算的 token 当实测值，不要把旧结果当新版本结果。
+- 发布前至少：`git diff --check`、`git status --short`；提交后按授权跑完整 verify；人工走查
+  沿用 [`P2-7-MANUAL-WALK.md`](P2-7-MANUAL-WALK.md)，不另造流程。推送/PR/合并只在用户明确
+  要求后执行；不修改宿主 DSH、用户 profile、其他 provider 或真实会话/线程。
+- 协作上把“实现细节咨询”和“独立验收”分开：先冻结范围/成功标准与边界，再实现、用独立评审
+  找假绿/越界，最后收口文档与发布；效率优先，避免过度防御式声明与重复验证。
