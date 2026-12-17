@@ -140,6 +140,15 @@ resumes/verifies and then safely rebuilds. Thread deletion/display lifecycle is 
 Auxiliary calls keep their producer prompt and run ephemeral, read-only, without network or
 bindings; compaction prompt trimming is not enabled in this release.
 
+**About the context-usage display:** DSH's built-in `token-meter` uses a heuristic over the
+raw DSH session and request header. Its panel can include DSH tool definitions, skill-catalog
+text and uncut third-party profile sections that this route does not actually send; those
+numbers are not the request sent to OpenAI. What goes to Codex is the projected
+`baseInstructions` plus the current-turn input, with unavailable DSH tools, CUA, PTC and
+skill-catalog instructions removed; v0.1.2 still keeps recognized third-party custom prompts
+(a default-off third-party Profile injection switch is planned for v0.1.4). See
+[`docs/DETAIL.md`](docs/DETAIL.md) for the measured Terra subagent comparison.
+
 ## Development
 
 ```bash
