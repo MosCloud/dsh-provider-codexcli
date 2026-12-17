@@ -67,10 +67,18 @@ npm run upgrade:check      # 静态审计 + 真实握手；不带 --live 不跑�
    不擅自创建 git commit、push 或 PR；只有用户明确要求才发布。
 8. 发布插件时的 `package.json` `files` 白名单要同步到实际随包文档/脚本；只新增仓库开发文档
    时不要把开发文档误加入发布包。
+9. **修改前必读与经验吸收**：修改代码或测试前，必须阅读 `docs/MAINTAINER-GUIDE.md` 中与本次
+   任务相关的章节；非平凡变更在计划或实施说明中简述适用的不变量、历史风险与验证方法（不额外
+   要求提交计划文件）。行为变更必须证明新断言能识别错误实现，优先使用旧构建失败或针对性负控；
+   涉及线程生命周期、请求投影、权限、持久化等关键契约时，应独立复核实现与测试是否存在假绿，
+   简单修改无需重复评审。
 
 ## 文档/实现同步检查
 
 - 行为或限制变化：更新 `docs/DETAIL.md`、`docs/CHANGELOG.md`、`docs/FIX-LOG.md` 和对应测试；
 - verify 步骤数变化：更新 `README.md`、`README.en.md` 中的说明；
 - 文档搬家：同步 `README*`、`package.json` 的 `files`、`scripts/verify.mjs` 及历史引用；
-- 提交前至少：`npm run verify -- --quiet`、`git diff --check`、`git status --short`。
+- 代码或测试变更提交前至少：`npm run typecheck`、受影响离线探针通过、`git diff --check`、
+  `git status --short`；纯文档变更按需检查。`check-lib-current` 在未提交的新 `lib/` 上预期失败；
+  提交后且获得真实模型调用授权时，在干净候选提交上运行完整 `npm run verify -- --quiet`
+  （当前 29 步，含真实 CLI/模型探针），完整验证通过前不要宣称已通过。
