@@ -14,6 +14,9 @@ import vm from 'node:vm'
 const defaultsToThisCheckout = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'client.js')
 const CLIENT = process.env.D0_CLIENT ?? defaultsToThisCheckout
 const src = readFileSync(CLIENT, 'utf8')
+const EXPECTED_VERSION = JSON.parse(
+  readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'package.json'), 'utf8'),
+).version
 
 // The theme sets only `outline-color`/`outline-width`, so a control that says
 // `outline: 'none'` paints no focus ring at all and keyboard users lose their
@@ -285,8 +288,12 @@ const mod = entry.factory((name) => {
 })
 
 const registrations = []
+const localeDictionaries = {}
 const ctx = {
-  locale: { register: () => () => {}, bind: () => key => key },
+  locale: {
+    register: (ns, dictionaries) => { localeDictionaries[ns] = dictionaries; return () => {} },
+    bind: () => key => key,
+  },
   effect: (fn) => { const disposer = fn(); return disposer },
   slots: {
     inject: (_key, cb) => cb(),
@@ -457,6 +464,20 @@ try {
   const joined = text.join(' ').replace(/\s+/g, ' ').trim()
   console.log('render OK')
   console.log('visible text:', joined.slice(0, 220))
+  const expectedVersionSpan = `pluginVersion v${EXPECTED_VERSION}`
+  const readySpans = spanNodes.map(node => textOf(node).trim())
+  const loadingBags = renderWith({ snapshot: { status: 'loading' } })
+  const readOnlyBags = renderWith({ writable: false })
+  const versionVisible = readySpans.includes(expectedVersionSpan)
+    && loadingBags.spans.includes(expectedVersionSpan)
+    && readOnlyBags.spans.includes(expectedVersionSpan)
+  console.log(`version visible in loading/ready/read-only: ${versionVisible} (${expectedVersionSpan})`)
+  if (!versionVisible) process.exitCode = 1
+  const localeDictionariesForPanel = localeDictionaries['dsh-provider-codexcli']
+  const versionLocales = localeDictionariesForPanel?.zh?.pluginVersion === '当前插件版本'
+    && localeDictionariesForPanel?.en?.pluginVersion === 'Plugin version'
+  console.log(`version label has zh/en copy: ${versionLocales}`)
+  if (!versionLocales) process.exitCode = 1
   const hasForm = ['codexBin'].every(key => joined.includes(key))
   // The fields that left the panel must be gone from it, not merely unmentioned.
   const hiddenGone = ['cwd', 'maxThreads', 'idleRecycleMinutes', 'modelCacheTtlMinutes']

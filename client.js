@@ -20,10 +20,13 @@ window.__ModuleLoader__.load({
     const NS = 'dsh-provider-codexcli'
     /** The row id this bundle's patch declares; the Host keys its settings entry by it. */
     const ROW_ID = 'llm-codex-cli'
+    // @sync package.json version
+    const PLUGIN_VERSION = '0.1.3'
 
     const zh = {
       nav: 'Codex CLI',
       title: 'Codex CLI 模型路由',
+      pluginVersion: '当前插件版本',
       intro: '这是一条聊天路由：OpenAI 模型作答，不调用 Codex 自带的工具。凭证由 CLI 自己持有。',
       routes: 'Codex CLI 能力已接入',
       routesPending: '正在检测 Codex CLI…',
@@ -68,6 +71,7 @@ window.__ModuleLoader__.load({
     const en = {
       nav: 'Codex CLI',
       title: 'Codex CLI model route',
+      pluginVersion: 'Plugin version',
       intro: 'A chat route: an OpenAI model answers, and Codex\'s own tools are not used. The CLI keeps the credentials.',
       routes: 'Codex CLI is connected',
       routesPending: 'Checking the Codex CLI…',
@@ -157,6 +161,8 @@ window.__ModuleLoader__.load({
     // 14/22 with tertiary colour: the page-level `.intro` of ModelsSection and
     // AgentPresetSection (`ModelsSection.module.css:22-27`).
     const pageIntro = { margin: '6px 0 0', fontSize: 14, lineHeight: '22px', color: T.tertiary }
+    const pageHeader = { display: 'flex', alignItems: 'baseline', flexWrap: 'wrap', columnGap: 8, rowGap: 0 }
+    const pageVersion = { fontSize: 12, lineHeight: '20px', color: T.tertiary, whiteSpace: 'nowrap' }
 
     /** One settings card: a title rule, then rows separated by hairlines. */
     const card = {
@@ -905,7 +911,9 @@ window.__ModuleLoader__.load({
         })
       }, [catalogue])
 
-      const header = h('h2', { style: pageTitle }, t('title'))
+      const header = h('div', { style: pageHeader },
+        h('h2', { style: pageTitle }, t('title')),
+        h('span', { style: pageVersion }, `${t('pluginVersion')} v${PLUGIN_VERSION}`))
       if (snapshot.status !== 'ready') {
         const line = snapshot.status === 'loading'
           ? t('loading')
@@ -1005,7 +1013,7 @@ window.__ModuleLoader__.load({
       const toneColour = noteTone === 'error' ? T.error : noteTone === 'success' ? T.success : T.tertiary
       try {
         return h('div', { style: { paddingBottom: 8 } },
-          h('h2', { style: pageTitle }, t('title')),
+          header,
           h('p', { style: pageIntro }, t('intro')),
           // An outcome is an event, so it announces itself; the dirty/read-only chip
           // below is a persistent state and stays silent, or every keystroke would

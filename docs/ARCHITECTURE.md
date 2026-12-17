@@ -40,7 +40,9 @@ src/appserver.ts    单个长驻 codex app-server 子进程：启动参数、JSO
 src/catalog.ts      将 codex model/list + 本机 models_cache.json 映射为 DSH 模型/推理档位
 src/bindings.ts     v2 绑定类型/规范历史指纹与旧文件兼容工具（探针与维护脚本仍用）；
                     生产端持久化与 CAS 统一走 src/binding-store.ts
-client.js           设置页与连接状态 UI（随包跟踪的客户端 bundle）
+client.js           设置页与连接状态 UI（随包跟踪的客户端 bundle；页头显示由 package.json
+                    经 scripts/sync-client-version.mjs 同步的当前插件版本）
+scripts/sync-client-version.mjs  构建时幂等同步 client.js 的 PLUGIN_VERSION 常量
 cordis.patch.yml    Bundle 默认 patch：挂载 provider 与 codex-cli-chat 配置
 ```
 

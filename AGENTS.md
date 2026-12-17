@@ -15,7 +15,7 @@
 ## 常用命令
 
 ```bash
-npm run build              # src -> lib；lib 由 git 跟踪
+npm run build              # src -> lib + 从 package.json 同步 client.js 版本常量；lib 由 git 跟踪
 npm run verify -- --quiet  # 当前 29 步；包含真实 CLI 回合，可能消耗额度
 npm run upgrade:audit      # 候选 Codex CLI 静态协议审计，不调用模型
 npm run upgrade:check      # 静态审计 + 真实握手；不带 --live 不跑完整模型回合
@@ -38,6 +38,8 @@ npm run upgrade:check      # 静态审计 + 真实握手；不带 --live 不跑�
 1. **`lib/` 是跟踪的构建产物**：DSH 以目录链接加载插件，直接读 `lib/`；不要手改 `lib/`。
    修改 `src/` 后运行 `npm run build`，并在允许提交时把源码与 `lib/` 一起提交。
    未提交新的 `lib/` 时，`check-lib-current` 失败是预期的开发中状态，不能宣称完整 verify 通过。
+   `npm run build` 还会从 `package.json` 幂等同步 `client.js` 中带标记的 `PLUGIN_VERSION`
+   常量；不要手写第二份版本值，也不要让 verify 自动修复漂移（由 d0 渲染探针检出）。
 2. **行为变更必须带断言**：在 `probe/scripts/` 或后续 `tests/` 中加入能复现缺陷/新契约的
    测试；修复时记录前置失败与成功结果到 `docs/FIX-LOG.md`。
 3. **不要随意移动/重排锚定证据**：

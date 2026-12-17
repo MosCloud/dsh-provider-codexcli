@@ -1673,3 +1673,40 @@ Step 2A 还更新了 `README.md` 的 `verify` 步数（17→21）、`probe/READM
 - **独立负控（离线编译产物副本）**：关闭 runtime/system 过滤、强制 append 重发动态上下文、禁止有效动态交付、强制 tool error 成功、ordinary 泄漏 subagent contract、忽略 assistant 原始 content-block 摘要、helper 沿用原 surface、重复 section 索引接受、非法 reset marker 接受、普通聊天 tool result 冒充 User 共 11 项变异均在 v012 探针打红；未变异基线 PASS。成本测量（合成 DSH 形状输入，UTF-8 字节非 token）：冷启动/重建 66,751→63,351 B（-5.1%）；热追加 40→396 B（354 B 环境安全成本）；helper session-title 266→622 B；过滤性 tool 文档变化相较正常追加额外增加 0 B（该轮仍发送正常追加载荷）且不重建，不能把离线字节差值当作真实 token/额度收益。
 - **发布验收（2026-12-17）**：版本升至 `0.1.2`（`package.json` / `package-lock.json`），源码、`lib/`、测试和文档一体提交；提交后完整运行 `npm run verify -- --quiet`，**29/29 ALL PASS**（typecheck/build、built output 与 commit 一致、version guard、codex schema、全部 v0.1.1/v0.1.2 离线/假服务探针、模型策略/输入/恢复/持久化/session surface、真实 CLI thread filing/settings live 探针、removed-name sweep、package shape、fixture digests）。真实模型/CLI 验证仅在本次发布目标授权下执行；未运行额外 `i6` 或 `--live` 专项快照。
 - **已知残余**：profile 自定义/未知 system section 原文保留，若变化仍可能改变 frontier；历史 runtime/time 已进入既有 Codex CLI 线程记录无法由投影层重写；compaction 裁剪未启用；DSH token-meter/Codex 原生 prompt 与工具定义成本不在本版；真实 token/缓存/摘要质量须显式授权 live 实验。
+
+## v0.1.3：delegation-depth 清理与设置面板版本可见性（2026-12-17）
+
+- **问题与边界**：Codex 路由不转发 DSH 工具，但真实子代理冷启动的 runtime-context 中仍带有
+  `tool:subagent:depth` / `tool:subagent_fork:depth` 的“不要继续委派”提示；深度限制实际由
+  DSH 宿主独立强制。设置面板也没有显示当前加载的插件版本，升级/重启后无法一眼确认生效构建。
+  本版不动第三方 Profile 注入开关（v0.1.4）、不扩大过滤范围、不改宿主/用户 profile/旧历史。
+- **Step 6A（depth 精确清理）**：`src/request-projection.ts` 的 `RUNTIME_DROP_SECTIONS` 仅新增
+  `tool:subagent:depth`、`tool:subagent_fork:depth` 两个精确名称，不用通配；
+  `PROJECTION_POLICY_VERSION=1`、adapter、v2 容器与动态摘要均不变。先以旧构建运行扩充后的
+  `probe/scripts/v012-context-projection-check.mjs`：**178 PASS / 5 FAIL**（depth-only 未
+  CLEARED、混合未删、冷启动泄漏、热启动重发）。更新源码并 `npm run build` 后同一探针：
+  **183 PASS / 0 FAIL**。断言覆盖 depth-only→`CLEARED`、相似未知名
+  `tool:custom:depth`/`tool:subagent:depth-extra` 保留、system/user 普通正文同文案不删、
+  10a 冷启动无泄漏、10b 仅 depth 变化不重发且不重建。独立评审 `astra-v013-partner` 核对
+  源码/构建产物及红绿证据后 **APPROVE**。
+- **Step 6B（版本显示与构建同步）**：`package.json`/`package-lock.json` 版本升到 `0.1.3`；
+  `npm run build` 追加 `node scripts/sync-client-version.mjs`，从 package.json 读取版本并幂等
+  更新 `client.js` 中带 `// @sync package.json version` 标记的唯一 `PLUGIN_VERSION` 常量
+  （值相同不写；直接 `writeFileSync` 覆盖，不宣称原子替换）。`scripts/verify.mjs` 保持直接
+  `tsc` + 启动 client 摘要，d0 负责检出漂移而非门禁静默改写。`client.js` 的 loading/ready
+  共用页头，`h2` 旁显示中英文版本 span（`pluginVersion`：`当前插件版本` / `Plugin version`）。
+  `d0-client-render-smoke.mjs` 从仓库根 package.json 读取期望版本并捕获 locale 字典；发现并修复
+  了初版 `includes('v0.1.3')` 会误放行 `0.1.3-rc.1` 的漏洞，改为精确匹配三态版本 span 全文。
+  证据：正常 d0 通过（`version visible in loading/ready/read-only: true (pluginVersion v0.1.3)`、
+  `version label has zh/en copy: true`）；临时 stale 版本 `0.1.2` 与 `0.1.3-rc.1` 负控均
+  exit 1 且 version 断言 false；二次 build client hash 不变；`check-locale` 43/43 keys；
+  sync 脚本在临时包把 0.0.1→9.9.9 并二次运行 hash 不变。
+- **Step 6C（文档与离线收尾）**：同步 CHANGELOG/DETAIL/ARCHITECTURE/README 双语/AGENTS/ROADMAP；
+  本机离线检查通过：`npm run typecheck`、`npm run smoke:client`、`check-locale`、
+  `check-defaults`、`check-versions`、v012（183 PASS）、`d0-inject-check`、`git diff --check`。
+  补充离线回归通过：`check-codex-schema`、`check-upgrade-tools`、`v011-protocol-contract`、
+  `v011-aux-ownership`、`v011-store-contract`、`v011-execution-coordinator`、
+  `v011-display-lifecycle`、`f0-turn-input`、`9c-resume-binding`、`9d-binding-persistence`、
+  `9e-session-surface`、`h0-rpc-deadline`，以及 `npm pack --dry-run`（22 files；同步脚本未随包）。
+  `check-lib-current` 在未提交工作树预期报新 `lib/` 未提交；完整 `npm run verify -- --quiet`
+  （29 步，含真实模型调用）待用户确认提交与真实调用后在干净候选提交上执行一次。

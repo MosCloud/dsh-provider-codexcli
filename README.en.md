@@ -106,6 +106,10 @@ reader would not want to change any of them.
 **Ticking nothing means every model is available**, not none — the same convention the
 harness uses elsewhere.
 
+The page header shows the current plugin version (for example `v0.1.3`), identifying the
+loaded client build rather than the DSH or Codex CLI version. The value is synced from
+`package.json` into the client by `npm run build`.
+
 ## Behaviour, limits, and internals
 
 The full account — prompt cost, thread reuse across restarts, how a policy change reaches an
@@ -145,7 +149,7 @@ raw DSH session and request header. Its panel can include DSH tool definitions, 
 text and uncut third-party profile sections that this route does not actually send; those
 numbers are not the request sent to OpenAI. What goes to Codex is the projected
 `baseInstructions` plus the current-turn input, with unavailable DSH tools, CUA, PTC and
-skill-catalog instructions removed; v0.1.2 still keeps recognized third-party custom prompts
+skill-catalog instructions removed; the current release still keeps recognized third-party custom prompts
 (a default-off third-party Profile injection switch is planned for v0.1.4). See
 [`docs/DETAIL.md`](docs/DETAIL.md) for the measured Terra subagent comparison.
 

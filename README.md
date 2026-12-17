@@ -91,6 +91,9 @@ grep -c llm-codex-cli ~/.dsh/profiles/<profile>/cordis.patch.yml   # 手动路�
 
 **不勾选任何模型表示所有模型都可用**，而不是全部不可用——这与 harness 其他地方的约定一致。
 
+页头会显示当前插件版本（例如 `v0.1.3`），表示当前加载的客户端构建版本，不代表 DSH 或
+Codex CLI 的版本；版本值由 `package.json` 经 `npm run build` 同步到客户端。
+
 ## 行为、限制与内部实现
 
 完整说明见 [`docs/DETAIL.md`](docs/DETAIL.md)——包括提示词开销、跨重启的 thread 复用、策略变化
@@ -115,7 +118,7 @@ grep -c llm-codex-cli ~/.dsh/profiles/<profile>/cordis.patch.yml   # 手动路�
 **关于上下文占用显示：** DSH 内置的 `token-meter` 按 DSH 原始会话与请求头做启发式估算，
 会把本路由实际不发送的 DSH 工具定义、技能目录以及尚未裁剪的第三方 profile 段计入面板数字；
 这些数字不等于发往 OpenAI 的请求内容。实际发送给 Codex 的是投影后的 `baseInstructions` 和
-当轮输入，其中不可用的 DSH 工具、CUA、PTC、技能目录说明已被移除；v0.1.2 仍保留已识别的第三方
+当轮输入，其中不可用的 DSH 工具、CUA、PTC、技能目录说明已被移除；当前版本仍保留已识别的第三方
 自定义提示（v0.1.4 计划提供默认关闭的第三方 Profile 注入开关）。真实 Terra 子代理的实测对比与
 具体数字见 [`docs/DETAIL.md`](docs/DETAIL.md)。
 
