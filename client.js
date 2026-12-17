@@ -21,7 +21,7 @@ window.__ModuleLoader__.load({
     /** The row id this bundle's patch declares; the Host keys its settings entry by it. */
     const ROW_ID = 'llm-codex-cli'
     // @sync package.json version
-    const PLUGIN_VERSION = '0.2.1'
+    const PLUGIN_VERSION = '0.2.2'
 
     const zh = {
       nav: 'Codex CLI',

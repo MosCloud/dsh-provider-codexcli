@@ -7,7 +7,7 @@
 ## 1. 系统定位
 
 `dsh-provider-codexcli` 是 DeepSeek Harness（DSH）的一个 bundle 插件，默认注册两条模型路由：
-`codex-cli-chat`（纯聊天）与 `codex-cli-agent`（只供 DSH 委派的本地 Codex CLI 子会话执行）。
+`codex-cli-work`（普通模型路由）与 `codex-cli-agent`（只供 DSH 委派的本地 Codex CLI 子会话执行）。
 
 - 复用本机已登录的 `codex` CLI 和订阅；
 - 不创建新的 OAuth/API key，不自行刷新 token；
@@ -17,7 +17,11 @@
   `dynamicTools`，没有 DSH 工具回调循环；Codex CLI 自己的原生命令工具仍可能在 Codex 沙箱里
   运行，且不进入 DSH 审批/会话工具日志。
 - `codex-cli-agent` 的产品能力还依赖能调用 DSH 工具的父 Agent、`subagent_codex_local`
-  委派工具、DSH 本地 spawn 和 `codex-agent` preset；父用 `codex-cli-chat` 时不能调用该工具。
+  委派工具、DSH 本地 spawn 和 `codex-agent` preset；父用 `codex-cli-work` 时不能调用该工具。
+- `codex-cli-agent` 保留 adapter 注册、严格解析和执行身份，但其 `listModels()` 不发布模型，
+  因此不出现在普通模型选择器、搜索、`/model` 或全局公共模型目录。固定委派直接使用
+  `resolveModel()`；不再保证可续聊子 Agent 从模型菜单重新选模。保留 id 的注册身份不由
+  schema 物化的 `mode` 决定：省略 mode 仍按 Agent 执行，显式解析为非 Agent 的冲突会告警拒绝。
 
 插件的公开/随包文件名包括 `cordis.patch.yml`、`locale/*.json`、`icon.svg`、
 `client.js`、`lib/`、`docs/DETAIL.md`、`docs/CHANGELOG.md`、两个维护脚本以及中英文 README。
@@ -32,8 +36,8 @@ src/adapter.ts      CodexChatAdapter（LlmAdapter）：模型路由、历史快�
                     每个普通请求读取一次可选的第三方 profile 注入开关快照
 src/request-projection.ts 无 RPC 的请求投影：system/route/subagent 契约、可选第三方 profile
                     精确过滤、runtime/time 动态分区、输入分类与 TurnEnvironment 文案，输出 v3 语义 frontier
-src/route-migration.ts 版本化 built-in route defaults（chat v1 / agent v2）、运行时补齐与
-                    settings optimistic-lock 持久迁移、disabledDefaultRoutes 显式 opt-out
+src/route-migration.ts 版本化 built-in route defaults（Work v1 继承旧 Chat / agent v2，
+                    v3 重命名迁移）、运行时规划、CAS 冲突重读与动态表达式保守跳过
 src/binding-store.ts 绑定+placement ledger 的原子存储、per-session CAS、journal/Durable ack、
                     文件级只读保护与跨实例持久化
 src/placement.ts    持久 placement/scope/pending/journal 类型与严格校验
@@ -57,7 +61,7 @@ client.js           设置页与连接状态 UI + conversation.chat.turnTail 已
                     取消读取，仅 subagent、按 session+turn 绑定、仅展示受限摘要）；含第三方
                     profile 注入开关与构建同步的版本号
 scripts/sync-client-version.mjs  构建时幂等同步 client.js 的 PLUGIN_VERSION 常量
-cordis.patch.yml    Bundle 默认 patch：挂载 provider、codex-cli-chat/codex-cli-agent routes、
+cordis.patch.yml    Bundle 默认 patch：挂载 provider、codex-cli-work/codex-cli-agent routes、
                     codex-agent（native registry allow:[]）与 subagent_codex_local（inject agentPresets）
 ```
 
@@ -116,6 +120,10 @@ DSH Agent loop
   模型。agent turn 不向 DSH 提前发文本，成功终态后按 `AgentAnswerCollector` 选唯一最终答案；自动
   重试 `maxRetries:0`。agent-only `codex-cli-agent` capability base 进入 frontier digest，同
   Session 在 chat/agent route 切换时安全重建而不向旧 route 线程追加。
+- **公共目录边界**：Agent adapter 的 `listModels()` 返回空，普通选择器与 `/model` 只见 Work；
+  `resolveModel()`、固定 `subagent_codex_local`、续聊/停止和活动摘要仍走真实 CLI 目录。
+  设置页按保留 id 与 mode 双重判定公共路由；Agent-only 显示未知健康并忽略历史模型缓存，
+  不发起无效目录请求或刷新写入。
 - **原生活动展示**：adapter 在 agent mode 以当前 DSH `turnBoundaryOf(session).lastTurn` 为锚，
   将 item started/completed 归一到 command/fileChange 摘要交给可选 sink；sink 调用/存储失败只降
   日志，不影响答案/finish/binding。展示数据由 client turnTail 通过授权 Remote 读取；不进入模型
@@ -124,13 +132,13 @@ DSH Agent loop
   仍可加载。
 - **协议升级**：Codex app-server 的协议 schema 由生成的证据锚定；更新 CLI 不靠猜字段。
   流程见 [`CODEX-UPGRADE.md`](CODEX-UPGRADE.md)。
-- **路由默认值升级**：旧 profile 的显式 `routes` 快照不再永久遮蔽新内置路由。缺少
-  `routeDefaultsVersion` 的旧快照按 v1 处理，运行时立即补入 v2 `codex-cli-agent`；settings
-  可用时用 `mutate(ns, ops, revision)` 原子持久化缺失路由与 marker，冲突重读重试，失败只告警
-  不阻断加载。已有 route 配置永不覆盖；`disabledDefaultRoutes` 提供显式 opt-out；当前版本
-  marker 之后删除路由不再被回填。完整语义由纯迁移/冲突测试和真实 DSH 旧 profile 集成固定。
-  DSH 以 profile config 块替换 bundle 块：原始配置完全未声明 `routes` 时按完整内置表初始化并应用
-  disable 列表（不是只补新版本差量）；显式空 map 才按版本差量迁移。
+- **路由默认值升级**：`ROUTE_DEFAULTS_VERSION` 当前为 3。v3 把旧 `codex-cli-chat` 作为重命名
+  迁移到 `codex-cli-work`：旧默认标签改 Work、自定义保留、旧 disabled id 映射，缺省 routes
+  初始化 canonical Work+Agent；显式删除/当前版本权威不复活。settings 可用时按 key 粒度写入
+  变更并把 marker 用 `mutate(ns, ops, revision)` 原子持久化，冲突读取最新 user 形状后重算；
+  无路由时跳过空 configurable-provider 注册。动态 `!!js` routes/disabled/受影响旧路由无法无损
+  转换时告警并跳过持久化，运行时仍使用解析值；双键冲突不覆盖 profile，且不注册 legacy chat id。
+  完整语义由纯迁移/冲突测试和真实 DSH v1/v2、省略 routes、空/禁用配置集成固定。
 
 ## 4. 当前边界
 
@@ -200,8 +208,11 @@ DSH Agent loop
   read-only/TurnEnvironment 与 `history:v3`（保持 v2 持久化容器）；compaction 裁剪不在本版启用。
 - `v0.2.0` 已实现 `codex-cli-agent`：DSH 本地 Codex CLI 子智能体，使用 Codex 自身原生工具
   而不注入 DSH 工具，并可从 DSH 侧栏进入子会话查看主要执行步骤和最终回复；
-  `codex-cli-chat` 路由保持。活动摘要为受限的本地持久数据，展示入口复用
+  当时 `codex-cli-chat`（v0.2.2 起 Work）路由保持。活动摘要为受限的本地持久数据，展示入口复用
   `conversation.chat.turnTail`；真实桌面走查/live verify 属授权验收。
 - `v0.2.1` 修复升级迁移：旧 profile 显式保存的 chat-only `routes` 自动补入 v2 agent default
   并写回版本标记，保留用户既有自定义；显式 `disabledDefaultRoutes` 可维持纯聊天。
+- `v0.2.2` 将 `codex-cli-chat` 重命名为 `codex-cli-work`（保留 chat 执行路径）、完成 v3
+  配置迁移，并从公共模型目录隐藏 `codex-cli-agent` 保留固定委派。本开发态不兼容历史
+  OpenAI 主/子会话旧模型选择；需要宿主菜单过滤的严格方案不在本版范围。
 - 后续拆分适配器、整理文档/测试目录的候选项记录在本地开发清单，不构成本文承诺的接口。

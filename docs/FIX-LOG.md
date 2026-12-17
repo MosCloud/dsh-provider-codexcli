@@ -1863,3 +1863,40 @@ Step 2A 还更新了 `README.md` 的 `verify` 步数（17→21）、`probe/READM
   用户保存 marker2 chat-only→重读后 no-op，仅一次 mutate”纯反例。integration 1d 也改为默认
   model 真正经过 `codex-cli-chat → fake Codex`（断言 persistent thread/start + turn/start +
   final CHILD_OK），不再用父 fixture 的文本冒充 chat 可用，最终 29/21 PASS。
+
+## v0.2.2：`codex-cli-work` 重命名、v3 迁移与 Agent 公共目录隐藏（2026-12-17）
+
+- **范围**：用户接受拆版——v0.2.2 只做 Chat→Work 重命名、Agent 从普通模型入口隐藏及必要兼容；
+  设置页整体 UI/即时持久化留到下一版 v0.2.3。用户明确当前开发态不要求迁移历史 OpenAI 主/子
+  Agent 会话、旧模型选择或推理档位；当前 profile、正常新会话与固定委派仍需正确。
+- **实现**：`codex-cli-work` 继续走内部 `mode:'chat'` 原执行路径；`codex-cli-agent` 的
+  `listModels()` 返回空，但 adapter、preset、`subagent_codex_local`、`resolveModel()`、零重试、
+  subagent 身份守卫与活动摘要保留。Route defaults bump 到 v3：旧 Chat 按重命名迁移，旧默认
+  标签改 Work、自定义保留、disabled id 映射、主动删除不复活、零路由不注册空目录。Client 对
+  保留 Agent id/mode 双重判非公共；Agent-only 健康 Unknown、忽略 known 缓存并禁用刷新；
+  零路由显示不可用模型目录，不永久 loading。
+- **阶段 A（重命名/迁移）评审证据**：首轮 FAIL——真实空 routes apply 复现
+  `INVALID_DIRECTORY`；启动 `routesDeclared:true` 被冲突后的最新“未声明 routes”错误保留；
+  整体写回还会覆盖其他 route 的解析表达式。修复后第二次 FAIL——`!!js` 整表 routes、动态
+  disabled 列表或动态旧 Chat 路由会被写成解析值、推进 marker 或丢掉表达式。最终按 key 粒度
+  写，CAS 重读以最新 user 声明为准；动态配置四类负控均 `failed + mutateCalls:0`。Astra 阶段 A
+  PASS。route 探针 40 PASS，真实 DSH 新增显式 v2 fixture，integration 22 PASS。
+- **阶段 B（Agent 隐藏/健康）评审证据**：首轮发现自定义保留 id 省略 mode 时被 schema
+  物化为 chat（目录可见、retry=2）；修复后客户单仍只看 materialized mode，且动态
+  `mode: !!js "'agent'"` 被按原始表达式误拒。最终保留 id 的执行身份与客户端过滤独立于
+  schema 缺省；声明动态 mode 时取解析值判断，解析为 agent 正常注册、解析为 chat 告警拒绝。
+  d0 实际执行 Agent-only 目录 effect/刷新 handler：catalogCalls=0、mutateCalls=0、不渲染
+  `gpt-6.2-sol` 缓存；初始 snapshot loading 不提前写 ready。Astra 阶段 B PASS；route 47 PASS，
+  integration 23 PASS。
+- **离线验证**：24 个离线探针全过；route 47、integration 23、d0 39、v012 223/0；
+  `typecheck`、`build`、`check-defaults`、`check-lib-current`、`check-versions` 通过。
+  未运行默认含真实 CLI/模型回合的完整 `npm run verify`；本版验收使用 fake Codex/脚本父模型。
+- **真实浏览器走查**：独立 DSH 0.3.0-rc.3 Web profile 从旧 v2 `codex-cli-chat` 自定义标签启动，
+  真实 Chrome/CDP 确认重启后 profile 持久化为 `codex-cli-work` + custom label + Agent mode
+  与 marker 3；右下普通模型菜单实际只渲染一个 Work 组与一个 fake 模型，页面/菜单无 Agent 组。
+  设置页真实渲染 v0.2.2、Work/Agent 两行、隐藏入口说明且 1440 宽无横向溢出。证据保存在
+  仓库外本地 `dsh-provider-codexcli-local/v0.2.2/model-picker-walk-report.json` 与截图；只走真
+  本地页面与 fake catalog，不调用真实模型。
+- **发布形态**：`package.json`/lock/client 同步 0.2.2；中英 README、DETAIL、ARCHITECTURE、
+  MAINTAINER-GUIDE、ROADMAP、CHANGELOG、AGENTS 同步公开名称、隐藏入口、迁移范围与历史会话
+  不兼容边界；`npm pack --dry-run` 27 files（约 132 kB packed），`lib/` 与源码一致。

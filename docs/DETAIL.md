@@ -5,11 +5,12 @@ Adds an OpenAI model route to DeepSeek Harness whose inference runs through the
 
 ## What it does
 
-The bundle registers `codex-cli-chat` and, by default in this release,
+The bundle registers `codex-cli-work` and, by default in this release,
 `codex-cli-agent`, both backed by a long-lived `codex app-server` child process.
 DSH sends the conversation, the CLI performs the model request with its own stored
 credentials, and the reply streams back token by token. The agent route is used for
-DSH-delegated local Codex CLI child sessions; the original chat route keeps its
+DSH-delegated local Codex CLI child sessions and is not published in the ordinary model
+selector or `/model`; Work keeps the original chat route's
 projection, streaming, retry and binding behavior.
 
 Because the request leaves through the CLI, **no new login state is created**:
@@ -20,7 +21,9 @@ no OAuth window, no second credential store, no separate refresh cycle.
 - Tool-free chat: the model answers, it does not call DSH's tools.
 - Host delegation tool `subagent_codex_local`, `codex-agent` tool-free preset, and
   `codex-cli-agent` route for local DSH child sessions. The child uses Codex-native tools;
-  no DSH tools or `dynamicTools` are sent to Codex.
+  no DSH tools or `dynamicTools` are sent to Codex. The route stays registered and
+  configurable but advertises no public models, so it is absent from ordinary model
+  selection; fixed delegation resolves its strict configured model directly.
 - Agent final-answer selection and disabled automatic retry for native-tool turns.
 - Bounded display-only `commandExecution` / `fileChange` summaries for completed child
   turns in the collapsible `conversation.chat.turnTail`; stored in plugin-owned
@@ -64,7 +67,7 @@ no OAuth window, no second credential store, no separate refresh cycle.
   Codex's own tools still run as described above.
 - **Agent route is for DSH child sessions.** Ordinary and sessionless requests to
   `codex-cli-agent` fail before RPC; auxiliary purposes remain ephemeral. A parent model
-  that wants to delegate must itself support DSH tools (the `codex-cli-chat` route does
+  that wants to delegate must itself support DSH tools (the `codex-cli-work` route does
   not). Child model selection is explicit and must exist in the enabled Codex catalog.
 - **Agent answers are terminal-only in this version.** Commentary/partial agentMessages
   are not streamed as DSH answers. The route waits for a successful terminal turn and
@@ -214,7 +217,7 @@ route:
 - **The DSH context-usage breakdown is not the Codex request.** DSH's built-in
   `token-meter` estimates `systemTokens`, `toolsTokens` and `messageTokens` from the raw DSH
   session surface and request header (fixed character-density heuristic). For
-  `codex-cli-chat`, that includes DSH tool definitions and skill-catalog messages which the
+  `codex-cli-work`, that includes DSH tool definitions and skill-catalog messages which the
   adapter omits, and raw third-party profile sections (of which only the seven recognized
   names are omitted from the request by default; enabling the switch sends them verbatim);
   it therefore does not describe what was sent to OpenAI. In a real Terra (`gpt-6.1-terra`,
@@ -393,26 +396,32 @@ current session and turn, and never renders raw command/output fields. A running
 not treated as a completed result; otherwise the summary stays hidden until refreshed.
 
 No preset registry is required for the chat route: the bundle's optional preset/delegation
-tool rows wait for `agentPresets` and do not stop `codex-cli-chat` from loading. The agent
+tool rows wait for `agentPresets` and do not stop `codex-cli-work` from loading. The agent
 rows ship as default bundle configuration but can be overridden in a profile; the default
 delegation model is `gpt-6.3-astra`.
 
-Built-in routes are versioned. A profile that saved an explicit `routes` snapshot before
-`codex-cli-agent` existed has no `routeDefaultsVersion` marker; it is treated as legacy v1,
-receives the missing v2 agent default in the runtime route map immediately, and the plugin
-persists the route plus `routeDefaultsVersion: 2` through DSH's optimistic settings API.
-Existing routes (including a customized chat display name, tools/service-tier settings and
-model selection) are never replaced, and a second start is idempotent. A profile explicitly
-at the current version remains authoritative if a route is removed later.
+Built-in routes are versioned (`routeDefaultsVersion: 3` in this release). v3 renames the
+legacy `codex-cli-chat` entry to `codex-cli-work` rather than adding a duplicate: it updates
+only the exact old default label to Work, preserves custom labels and fields, remaps the
+legacy disabled id, honors routes the user removed, and persists the marker through DSH's
+optimistic settings API. It also preserves the v1/v2 rule that an omitted v2 Agent default
+is introduced once, while a current-version profile remains authoritative. A second start is
+idempotent. Routes whose raw configuration uses `!!js` expressions for the map, disabled
+list, version marker or renamed Chat route cannot be converted losslessly here; migration
+warns and skips persistence without advancing the marker, while runtime still uses resolved
+values. A dual-key Chat/Work conflict leaves the profile untouched and does not register the
+legacy chat id. Zero-route configuration is valid and skips the Host's empty provider
+directory registration.
+
 `disabledDefaultRoutes` opts a legacy/custom profile out of named built-in defaults (for
-example `disabledDefaultRoutes: [codex-cli-agent]` keeps an explicitly chat-only profile);
-an explicitly declared route with the same id always wins over its default. A profile whose
-raw config omits `routes` initializes the complete built-in table (then applies the disabled
-list) because DSH replaces the bundle config block with the profile block; an explicit empty
-`routes` map follows the versioned legacy rule instead. `disabledDefaultRoutes` only removes
-route registration: when the bundle's separate `subagent_codex_local` row is still loaded,
-the parent tool remains listed and a call fails with `NO_ADAPTER`; disable/override that
-separate tool row if the delegation entry itself should disappear.
+example `[codex-cli-agent]` keeps an explicitly Work-only profile), and a profile whose raw
+config omits `routes` initializes the complete canonical table before applying that list.
+An explicit empty map follows the versioned legacy rule. An explicitly declared route with
+the same id wins over its default. This switch only removes route registration: when the
+bundle's separate `subagent_codex_local` row is still loaded, the parent tool remains listed
+and a call fails with `NO_ADAPTER`; disable/override that separate tool row if the delegation
+entry itself should disappear. Historical OpenAI main/subagent sessions and old model or
+reasoning selections are deliberately not migrated in this development release.
 
 ## Where settings live
 
@@ -426,13 +435,18 @@ Three layers, in precedence order:
    to the profile patch by the settings service with optimistic locking, and the panel
    goes read-only, disabling every control, when the document is not writable.
    Each registered route row shows its id and display name. Known ids get one line of
-   localized inline help: `codex-cli-chat` is for ordinary chat with no DSH tool calls,
-   while `codex-cli-agent` is only for delegated child sessions whose DSH-tool-capable
-   parent calls `subagent_codex_local`; neither route injects DSH tools into Codex.
-   Rows list chat, then agent, then custom ids; unknown/custom ids keep their own name
-   without invented help, and a chat-only profile shows no fictional agent row.
+   localized inline help: `codex-cli-work` is for directly selectable ordinary sessions
+   with no DSH tool calls, while `codex-cli-agent` is only for delegated child sessions
+   whose DSH-tool-capable parent calls `subagent_codex_local` and is hidden from the
+   ordinary model menu; neither route injects DSH tools into Codex.
+   Rows list Work, then agent, then custom ids; unknown/custom ids keep their own name
+   without invented help, and a Work-only profile shows no fictional agent row. The panel
+   treats the reserved Agent id as non-public even when an old schema materializes a
+   missing mode as chat. An Agent-only profile shows an unknown health state and an
+   explicit delegated-only catalogue message, ignores remembered models and offers no
+   catalogue refresh; a zero-route profile shows an inapplicable-catalogue message.
    The page header also shows the loaded plugin client version (for example
-   `Plugin version v0.2.1`), visible in loading, ready and read-only states. The value is
+   `Plugin version v0.2.2`), visible in loading, ready and read-only states. The value is
    synced from `package.json` into the client bundle at build time; it identifies the
    loaded client build, not the DSH, Codex CLI or backend process version.
    Every field here applies on save, with one deliberate consequence: changing
@@ -456,9 +470,10 @@ Configuration lives in its own Settings → Codex CLI section instead.
 ```yaml
 - id: llm-codex-cli
   config:
+    routeDefaultsVersion: 3
     routes:
-      codex-cli-chat:
-        displayName: OpenAI (Codex CLI) · Chat
+      codex-cli-work:
+        displayName: OpenAI (Codex CLI) · Work
         tools: false
         serviceTier: default
     codexBin: null          # null uses PATH
@@ -469,5 +484,6 @@ Configuration lives in its own Settings → Codex CLI section instead.
     # injectThirdPartyProfile: false # optional; schema default is false
 ```
 
-Only `codex-cli-chat` is registered by default; no other route is active in this
-package.
+This minimal configuration registers only Work. The shipped bundle patch additionally
+declares the default Agent route, preset and delegation tool; disable or remove those
+separate rows if they should not load.

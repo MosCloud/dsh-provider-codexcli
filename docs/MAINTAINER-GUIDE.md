@@ -6,8 +6,12 @@
 
 ## 1. 核心不变量
 
-- `codex-cli-chat` 是**模型路由**，不转发 DSH 工具、skill loader、PTC、workflow 或 schedule 工具；
+- `codex-cli-work` 是**模型路由**，不转发 DSH 工具、skill loader、PTC、workflow 或 schedule 工具；
   Codex 原生命令工具仍运行在 Codex 自己的沙箱中，不经过 DSH 审批或会话工具日志。
+- `codex-cli-agent` 的保留 id 本身就是执行身份：schema 物化的默认 `mode:'chat'` 不能把它变成
+  普通模型；缺省按 Agent 注册，显式解析为非 Agent 要告警拒绝。Agent 的 `listModels()` 返回空、
+  不发布公共目录，但固定委派仍走严格解析；设置页必须按保留 id 与 mode 双重识别非公共路由，
+  不能把空目录/缓存当作 Agent 健康或当前模型。
 - **每个有 sessionId 的普通会话同时维护一个当前受管 Codex thread 绑定，必要时按既有证据换代**。
   不同子代理各自拥有独立 DSH Session 和独立 Codex thread；同一子代理的后续消息才复用其自身
   thread。`threadSection` 只是 Codex 客户端的分组展示，不是共享上下文。
@@ -20,9 +24,11 @@
   有效投影 base 改变，以及 dirty、恢复不可验证、原始 assistant 摘要不符、畸形 runtime 屏障等
   既有安全条件仍会触发重建。本版按**单插件实例、单写者**假设：热追加不查询最新 turn，不能保证
   发现其他 Codex 客户端的外部推进；外部改动保护只在冷恢复/恢复校验或移组前实际回读发现异常时生效。
-- 内置 route defaults 是版本化的：旧 profile 显式 `routes` 快照缺 `routeDefaultsVersion` 时按 v1，
-  运行时立即补入新版本内置的 `codex-cli-agent`，并通过 DSH settings optimistic mutate 原子写回；
-  已有 route 永不覆盖、当前 marker 后删除不回填、`disabledDefaultRoutes` 提供显式 opt-out。
+- 内置 route defaults 是版本化的（当前 v3）：v3 把旧 `codex-cli-chat` 按重命名迁移为
+  `codex-cli-work`，默认标签/自定义/禁用映射分开处理，legacy v1/v2 仍只补各自新增默认。
+  保留用户主动删除及当前 marker 权威；settings 按 key 粒度写，CAS 冲突必须读最新 user 声明，
+  包括“声明→未声明”。零路由不得调用空 provider 目录注册。`!!js` 动态配置无法无损转换时告警
+  跳过写入且不推进 marker，运行时继续用解析值；不要用 resolved value 回写 raw 配置。
   修改内置路由必须同步 bump `ROUTE_DEFAULTS_VERSION`、bundle patch marker、迁移纯测试与真实
   DSH 旧 profile 集成；不要退回“只改 bundle defaults 让旧 profile 手改”。
 
