@@ -136,8 +136,21 @@ route:
   tools, CUA, PTC, workflow/skills catalogs, timeline planning, delegation-depth runtime
   guidance (`tool:subagent:depth` / `tool:subagent_fork:depth`) and other capabilities this
   route cannot call are omitted; file-reference, deliverable-link and team-policy text is
-  replaced with route-safe constraints; unknown and third-party profile sections are kept
+  replaced with route-safe constraints; unknown sections remain verbatim. By default the
+  seven recognized third-party profile system sections (`dsh-purge`, `dsh-purge-tail`,
+  `dsh-purge-boost`, `dsh-purge:probe`, `dsh-purge:post`, `dshpg-capabilities`,
+  `agent-teams:usage`) are omitted; enabling `injectThirdPartyProfile` restores them
   verbatim. A fixed route-capability note is appended once to the resulting base prompt.
+- **Third-party profile injection is opt-in and request-scoped.** The switch is read once
+  per normal chat request before the first await and defaults to off; helper requests keep
+  their independent contract. Unknown/similar names, `dsh-im:*`, official sections and
+  already-dropped sections (tools, CUA, PTC, skill catalogs, delegation-depth runtime) are
+  never changed by the switch. Turning it on/off changes projected base/digest when a
+  recognized third-party section is present, and rebuilds through the normal lifecycle only
+  when the effective projected base changes. A history retaining a controlled mid-system
+  update ignores that update in projection while off, then rejects with `INVALID_REQUEST`
+  before any RPC when enabled, leaving the history and binding unchanged; switching off
+  again continues normally. Projection policy version and storage containers are unchanged.
 - **Subagent identity and duties survive.** A real subagent Session's identity template is
   read only through the strict known format; invalid or missing templates fall back to a
   generic delegated-task contract without guessing names. The route keeps the distinction
@@ -174,16 +187,19 @@ route:
   `token-meter` estimates `systemTokens`, `toolsTokens` and `messageTokens` from the raw DSH
   session surface and request header (fixed character-density heuristic). For
   `codex-cli-chat`, that includes DSH tool definitions and skill-catalog messages which the
-  adapter omits, and third-party profile sections which the current projection keeps; it
-  therefore does not describe what was sent to OpenAI. In a real Terra (`gpt-6.1-terra`,
-  low) subagent check on 2026-12-17, the DSH panel heuristics showed about 16.8K system
-  tokens (raw DSH system 71,261 bytes), 21.1K tool-definition tokens (75 DSH tools that
-  were **not** forwarded) and 3.4K skill-catalog tokens (also not forwarded). The actual
-  Codex rollout had 47,582 bytes of projected `baseInstructions`, and Codex reported
+  adapter omits, and raw third-party profile sections (of which only the seven recognized
+  names are omitted from the request by default; enabling the switch sends them verbatim);
+  it therefore does not describe what was sent to OpenAI. In a real Terra (`gpt-6.1-terra`,
+  low) subagent check on 2026-12-17 — a **historical measurement taken before the v0.1.4
+  third-party switch existed** — the DSH panel heuristics showed about 16.8K system tokens
+  (raw DSH system 71,261 bytes), 21.1K tool-definition tokens (75 DSH tools that were
+  **not** forwarded) and 3.4K skill-catalog tokens (also not forwarded). The actual Codex
+  rollout at that time had 47,582 bytes of projected `baseInstructions`, and Codex reported
   `inputTokens` 22,368 (cold) / 22,493 (warm), including Codex's own native prompt, tools
-  and thread history. Treat DSH's breakdown as a raw DSH-side estimate, not actual
-  provider usage; v0.1.3 does not modify the system `token-meter`, and v0.1.4 plans a
-  default-off third-party Profile injection switch.
+  and thread history; these are not the post-filter figures with the seven recognized
+  third-party profile sections omitted by default. Treat DSH's breakdown as a raw
+  DSH-side estimate, not actual provider usage; v0.1.4 does not modify the system
+  `token-meter`; third-party profile injection defaults off and can be enabled in Settings.
 
 ## Requirements
 
@@ -329,12 +345,13 @@ Three layers, in precedence order:
 
 1. **Settings → Codex CLI.** The bundle ships its own settings section and turns off
    the generated form (`auto: false`), so this is the normal place to set the CLI path,
-   cache TTL, idle recycle, the thread cap and which models the route serves. The
+   which models the route serves, and the third-party profile injection switch. Cache TTL,
+   idle recycle, the thread cap and cwd live in the profile configuration file. The
    registered routes are shown, not edited. Saves are written
    to the profile patch by the settings service with optimistic locking, and the panel
    goes read-only, disabling every control, when the document is not writable.
    The page header also shows the loaded plugin client version (for example
-   `Plugin version v0.1.3`), visible in loading, ready and read-only states. The value is
+   `Plugin version v0.1.4`), visible in loading, ready and read-only states. The value is
    synced from `package.json` into the client bundle at build time; it identifies the
    loaded client build, not the DSH, Codex CLI or backend process version.
    Every field here applies on save, with one deliberate consequence: changing
@@ -368,6 +385,7 @@ Configuration lives in its own Settings → Codex CLI section instead.
     modelCacheTtlMinutes: 60
     idleRecycleMinutes: 60
     maxThreads: 32
+    # injectThirdPartyProfile: false # optional; schema default is false
 ```
 
 Only `codex-cli-chat` is registered by default; no other route is active in this

@@ -95,6 +95,8 @@ export interface RouteRuntime {
    * Omitting it files nothing, which is what a caller that predates the option gets.
    */
   readonly threadSection?: () => string
+  /** Forward recognized third-party profile prompt sections; defaults to off. */
+  readonly injectThirdPartyProfile?: () => boolean
   /**
    * Called after a turn changes a binding.
    *
@@ -532,10 +534,12 @@ export class CodexChatAdapter extends LlmAdapter {
     try {
       options.signal?.throwIfAborted()
       const request = snapshotRequest(options)
+      const injectThirdPartyProfile = this.runtime.injectThirdPartyProfile?.() ?? false
       let projected: ProjectedChatRequest
       try {
         projected = projectChatRequest(request, {
           sessionRole: sessionId === undefined ? 'ordinary' : this.runtime.sessionRole?.(sessionId),
+          injectThirdPartyProfile,
         })
       } catch (error) {
         projectionFailure(error)

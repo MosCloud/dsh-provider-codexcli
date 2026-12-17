@@ -56,6 +56,7 @@ function mount(bindingsFile, maxThreads, routes, bin = codexBin()) {
     maxThreads: { get: () => maxThreads },
     models: { get: () => ['gpt-6.1-terra'] },
     threadSection: { get: () => '' },
+    injectThirdPartyProfile: { get: () => false },
     refreshToken: { get: () => 0 },
     routes: { get: () => routes },
   }
