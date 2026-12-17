@@ -23,8 +23,10 @@ import { BindingStore } from './binding-store.ts'
 import { ModelCatalog } from './catalog.ts'
 import { PlacementManager } from './placement-manager.ts'
 import {
-  mergeRouteDefaults,
+  AGENT_ROUTE_ID,
+  LEGACY_CHAT_ROUTE_ID,
   migrateRouteDefaults,
+  planRouteDefaults,
   ROUTE_DEFAULTS_VERSION,
   routeDefaultsVersionOf,
   type RouteMigrationLogger,
@@ -33,13 +35,19 @@ import {
 import { SessionCoordinator } from './session-coordinator.ts'
 
 export {
+  AGENT_ROUTE_ID,
   BUILT_IN_ROUTE_DEFAULTS,
+  LEGACY_CHAT_ROUTE_ID,
+  LEGACY_CHAT_DISPLAY_NAME,
   LEGACY_ROUTE_DEFAULTS_VERSION,
   mergeRouteDefaults,
   migrateRouteDefaults,
+  planRouteDefaults,
   ROUTE_DEFAULTS_VERSION,
   routeDefaultsMigrationOps,
   routeDefaultsVersionOf,
+  WORK_DISPLAY_NAME,
+  WORK_ROUTE_ID,
 } from './route-migration.ts'
 
 /** The file policy the harness keeps per session, as far as this route needs it. */
@@ -230,13 +238,21 @@ export function apply(ctx: Context, config: Config): void {
     && Array.isArray(config.disabledDefaultRoutes.get())
     ? config.disabledDefaultRoutes.get()
     : []
-  const routeConfig = routeDefaultsVersion === undefined
-    ? configuredRoutes
-    : mergeRouteDefaults(
+  const routePlan = routeDefaultsVersion === undefined
+    ? undefined
+    : planRouteDefaults(
         configuredRoutes,
         routesDeclared ? routeDefaultsVersion : 0,
         disabledDefaultRoutes,
       )
+  if (routePlan !== undefined && routePlan.conflicts.length > 0) {
+    ctx.logger.warn(`codex-cli: route migration conflict (${routePlan.conflicts.join(', ')}); preserving settings and not registering legacy chat id`)
+  }
+  const routeConfig = routePlan === undefined
+    ? configuredRoutes
+    : Object.fromEntries(Object.entries(routePlan.routes).filter(([id]) => !(
+        routePlan.conflicts.length > 0 && id === LEGACY_CHAT_ROUTE_ID
+      )))
   /**
    * Re-probe the CLI when the configuration surface asks for a refresh.
    *
@@ -342,13 +358,43 @@ export function apply(ctx: Context, config: Config): void {
     throw new Error('codex-cli: app-server failed to start')
   }
 
+  const rawEntryRecord = rawEntryConfig !== null && typeof rawEntryConfig === 'object'
+    && !Array.isArray(rawEntryConfig)
+    ? rawEntryConfig as Record<string, unknown>
+    : undefined
+  const rawRoutesValue = rawEntryRecord?.['routes']
+  const rawRoutesRecord = rawRoutesValue !== null && typeof rawRoutesValue === 'object'
+    && !Array.isArray(rawRoutesValue)
+    ? rawRoutesValue as Record<string, unknown>
+    : undefined
+  const rawReservedAgent = rawRoutesRecord?.[AGENT_ROUTE_ID]
+  const rawReservedAgentRecord = rawReservedAgent !== null && typeof rawReservedAgent === 'object'
+    && !Array.isArray(rawReservedAgent)
+    ? rawReservedAgent as Record<string, unknown>
+    : undefined
+  const rawReservedAgentModeDeclared = rawReservedAgentRecord !== undefined
+    && Object.hasOwn(rawReservedAgentRecord, 'mode')
   const routes = Object.entries(routeConfig)
-  const profiles: RouteProfile[] = routes.map(([provider, route]) => ({
-    provider,
-    displayName: route.displayName,
-    serviceTier: route.serviceTier,
-    mode: route.mode ?? 'chat',
-  }))
+  const profiles: RouteProfile[] = []
+  let warnedReservedMode = false
+  for (const [provider, route] of routes) {
+    // A dynamic `!!js` mode is judged by its resolved value, not its raw node.
+    if (provider === AGENT_ROUTE_ID && rawReservedAgentModeDeclared && route.mode !== 'agent') {
+      if (!warnedReservedMode) {
+        warnedReservedMode = true
+        ctx.logger.warn('codex-cli: route "codex-cli-agent" has an explicit non-agent mode; refusing to register the reserved delegation route')
+      }
+      continue
+    }
+    profiles.push({
+      provider,
+      displayName: route.displayName,
+      serviceTier: route.serviceTier,
+      // The reserved id has an execution identity as well as a name: schema
+      // defaults must never turn a customised Agent entry into a chat route.
+      mode: provider === AGENT_ROUTE_ID ? 'agent' : route.mode ?? 'chat',
+    })
+  }
   const hasAgentRoute = profiles.some(profile => profile.mode === 'agent')
 
   // The reader picks one of three file policies in the conversation; the harness keeps it
@@ -486,18 +532,22 @@ export function apply(ctx: Context, config: Config): void {
     ctx.effect(() => ctx.llm.registerAdapter([profile.provider], adapter), `codex-cli: route ${profile.provider}`)
   }
 
-  ctx.effect(() => ctx.llm.registerConfigurableProviders(profiles.map(profile => ({
-    provider: profile.provider,
-    displayName: profile.displayName,
-    settingsNs,
-    settingsPath: ['routes', profile.provider],
-    // The route ships with defaults, so it is the adapter's own, not a route
-    // that only configuration introduced. `declared: true` means the latter and
-    // makes the page treat the row as a user-added candidate.
-    declared: false,
-    // Authentication lives entirely in the CLI; nothing to sign in to here.
-    nativeAuth: { env: [], oauth: false },
-  }))), 'codex-cli: provider directory')
+  // The Host rejects an empty directory; an explicitly disabled/empty route
+  // set is valid configuration and simply contributes no configurable rows.
+  if (profiles.length > 0) {
+    ctx.effect(() => ctx.llm.registerConfigurableProviders(profiles.map(profile => ({
+      provider: profile.provider,
+      displayName: profile.displayName,
+      settingsNs,
+      settingsPath: ['routes', profile.provider],
+      // The route ships with defaults, so it is the adapter's own, not a route
+      // that only configuration introduced. `declared: true` means the latter and
+      // makes the page treat the row as a user-added candidate.
+      declared: false,
+      // Authentication lives entirely in the CLI; nothing to sign in to here.
+      nativeAuth: { env: [], oauth: false },
+    }))), 'codex-cli: provider directory')
+  }
 
   // Bindings outlive this process. The store normalizes expired/invalid
   // placement state without overwriting a file it could not read.

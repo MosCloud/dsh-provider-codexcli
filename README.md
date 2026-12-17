@@ -7,14 +7,16 @@
 
 ## 安装前需要了解的三件事
 
-**`codex-cli-chat` 是模型，不是 agent。** 它没有 harness 工具，但有 Codex 自带的命令工具；该工具在
+**`codex-cli-work` 是模型，不是 agent。** 它没有 harness 工具，但有 Codex 自带的命令工具；该工具在
 Codex 的沙箱中运行，文件权限跟随对话设置的策略。如果你希望模型调用 DSH 自己的工具，请使用 provider
 路由；这条路由负责回答问题，并在任务需要时运行命令。
 
-v0.2.0 另提供 `codex-cli-agent`，供父 DSH Agent 通过 `subagent_codex_local` 委派本地
-Codex CLI 子智能体。子会话使用 `codex-agent` tool-free preset，Codex 用自身原生工具执行，
-不接收 DSH 工具；父模型必须本身支持 DSH 工具调用。条目会出现在 DSH 的 Subagents 面板，并在
-已完成回合的尾部显示受限的 `commandExecution` / `fileChange` 步骤摘要。
+默认 bundle 另提供 `codex-cli-agent`，供父 DSH Agent 通过 `subagent_codex_local` 委派本地
+Codex CLI 子智能体。它**不出现在普通会话的模型选择器、搜索或 `/model` 中**，也不会发布模型到
+公共模型目录；固定委派仍会按配置的严格模型启动。子会话使用 `codex-agent` tool-free preset，
+Codex 用自身原生工具执行，不接收 DSH 工具；父模型必须本身支持 DSH 工具调用。条目会出现在
+DSH 的 Subagents 面板，并在已完成回合的尾部显示受限的 `commandExecution` / `fileChange`
+步骤摘要。
 
 **它的工作在 harness 之外进行。** 它运行的所有内容都由 Codex 自己的系统沙箱执行，不经过
 harness 审批；DSH 日志记录的是回答，而不是实际执行了什么。模型读取的内容会随对话一起发送给
@@ -62,19 +64,21 @@ ln -sfn "$PWD" ~/.dsh/profiles/<profile>/node_modules/dsh-provider-codexcli
       - id: llm-codex-cli
         name: dsh-provider-codexcli
         config:
-          routeDefaultsVersion: 2
+          routeDefaultsVersion: 3
           disabledDefaultRoutes:
             - codex-cli-agent
           routes:
-            codex-cli-chat:
-              displayName: OpenAI (Codex CLI) · Chat
+            codex-cli-work:
+              displayName: OpenAI (Codex CLI) · Work
   ```
 
-  `routes` 必须显式写出来：它的默认值为空，未声明的路由不会被提供。
-  上面的手动示例用 `disabledDefaultRoutes` 明确选择仅启用 `codex-cli-chat`，不初始化活动
+  v0.2.2 对完全未声明 `routes` 的 profile 会先初始化 canonical 内置表（Work + Agent），
+  再应用 `disabledDefaultRoutes`；上例则用 marker 3 和禁用 Agent 明确选择仅启用
+  `codex-cli-work`，不初始化活动
   存储/Remote；完整开箱（同时加入
   `codex-cli-agent`、`codex-agent` preset 与 `subagent_codex_local` 工具行）推荐使用 Bundle
-  路径，或按包内 `cordis.patch.yml` 自行声明完整组合。
+  路径，或按包内 `cordis.patch.yml` 自行声明完整组合。当前版本显式空 `routes: {}` 保留为空
+  （legacy 仍按 v1/v2 规则），零路由配置可以加载。
 
 包自身也会插入同一条记录。两种方式同时使用会重复注册路由，patch 文件本身已警告这会让一个路由
 的状态泄漏到另一个路由。创建符号链接后，如果 bundle 已显示为启用，说明走的是 bundle 路径——
@@ -103,15 +107,17 @@ grep -c llm-codex-cli ~/.dsh/profiles/<profile>/cordis.patch.yml   # 手动路�
 
 **不勾选任何模型表示所有模型都可用**，而不是全部不可用——这与 harness 其他地方的约定一致。
 
-设置页会按实际注册配置列出路由：`codex-cli-chat` 与 `codex-cli-agent` 各带一行小字说明，
-分别标明普通对话/子智能体用途及 DSH 工具边界；只配置了聊天路由的 profile 不会显示虚构的
-Agent 行，自定义路由保持 id 与显示名。
+设置页会按设置快照中配置的路由列出（不把它等同于运行时注册表）：`codex-cli-work` 与
+`codex-cli-agent` 各带一行小字说明，
+分别标明普通会话/子智能体用途、Agent 的隐藏入口及 DSH 工具边界；只配置 Work 的 profile
+不会显示虚构的 Agent 行，自定义路由保持 id 与显示名。只配置 Agent 时不会把隐藏的公共目录
+误报为故障，也不会展示历史模型缓存或提供无效的目录刷新。
 
 **第三方 Profile 提示词注入默认关闭**：不把已识别的第三方插件提示词传给 Codex。需要时可在
 设置中显式开启；只影响精确识别的第三方 profile 系统段，未知段、官方提示、项目指令和 IM
 上下文保持原样。保存后于下一轮生效，可能导致当前对话重新建立 Codex 线程。
 
-页头会显示当前插件版本（例如 `v0.2.1`），表示当前加载的客户端构建版本，不代表 DSH 或
+页头会显示当前插件版本（例如 `v0.2.2`），表示当前加载的客户端构建版本，不代表 DSH 或
 Codex CLI 的版本；版本值由 `package.json` 经 `npm run build` 同步到客户端。
 
 ## 行为、限制与内部实现
@@ -132,17 +138,22 @@ Codex CLI 的版本；版本值由 `package.json` 经 `npm run build` 同步到�
 调用仍走 ephemeral；模型必须在 Codex 目录中且未被禁用，工具默认 `gpt-6.3-astra` 可在 profile
 覆盖。Agent 模式按 itemId 聚合 agentMessage，只在成功终态交付确定的最终回答（优先
 `final_answer`，否则最后非 commentary；只有 commentary 会报错），并关闭 DSH 自动重试，避免
-已执行命令/文件变更被重复副作用重放。取消只尽力 interrupt，不回滚已执行改动。原有
-`codex-cli-chat` route 的投影、流式、重试与线程行为保持不变。
+已执行命令/文件变更被重复副作用重放。取消只尽力 interrupt，不回滚已执行改动。
+`codex-cli-work` route（原 `codex-cli-chat`）的投影、流式、重试与线程行为保持不变。
+Agent 不发布公共模型目录，因此可续聊子 Agent 不能再从模型菜单重新选择模型；其当前模型标签
+可能显示为待选择，但固定委派、续聊、停止和活动摘要不依赖该菜单。
 
 原生步骤只保存安全摘要（命令的可执行名、文件变更数量、状态/时间/省略计数；无完整参数、输出、
 patch、路径或推理），存入插件自有 `storageDomain` 而非 DSH Session 日志，单 turn 上限 50 步/
 256 字符/64 KiB；读取通过按 Session 资源授权的只读 Remote，客户端只在子会话已完成 turn 的
 `conversation.chat.turnTail` 显示可折叠摘要。写失败/不可用只降级展示，不影响最终答案、绑定或
-会话恢复。没有 preset registry 的 profile 中 agent 组合行等待服务，`codex-cli-chat` 仍可用。
-若旧 profile 已显式保存过只含聊天路由的 `routes` 快照，插件会按版本标记自动补入
-`codex-cli-agent` 并把标记写回 profile，保留既有聊天显示名、模型与该 profile 的自定义项；
-第二次启动不重复写入。确实要维持纯聊天时，在 profile 中设置
+会话恢复。没有 preset registry 的 profile 中 agent 组合行等待服务，`codex-cli-work` 仍可用。
+v0.2.2 的 v3 配置迁移把旧 `codex-cli-chat` 路由按重命名（不是新增）转为 `codex-cli-work`：
+旧默认显示名更新为 Work，自定义名称与字段保留，`disabledDefaultRoutes` 中的旧 id 同步映射，
+并把标记写回 profile；第二次启动不重复写入。主动删除的路由不会复活，双键或保留 Agent id 的
+显式冲突会保守报告/拒绝而不覆盖。当前开发态不迁移历史 OpenAI 主 Agent / 子 Agent 会话、旧
+模型选择或推理档位；无法无损转换的 `!!js` 动态 routes/禁用列表会告警并跳过持久化。
+确实要维持纯 Work 时，在 profile 中设置
 `disabledDefaultRoutes: [codex-cli-agent]`；显式声明同一路由 id 时以用户配置为准、不会被默认值覆盖。
 该开关只控制路由注册，不会自动卸载独立声明的委派工具行。
 

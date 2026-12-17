@@ -131,8 +131,8 @@ const READY_SETTINGS = {
   writable: true,
   value: {
     routes: {
-      'codex-cli-chat': { displayName: 'OpenAI (Codex CLI) · Chat', tools: false, serviceTier: 'default' },
-      'codex-cli-agent': { displayName: 'OpenAI (Codex CLI) · Agent', tools: false, serviceTier: 'default' },
+      'codex-cli-work': { displayName: 'OpenAI (Codex CLI) · Work', tools: false, serviceTier: 'default' },
+      'codex-cli-agent': { displayName: 'OpenAI (Codex CLI) · Agent', mode: 'agent', tools: false, serviceTier: 'default' },
     },
     codexBin: undefined,
     cwd: undefined,
@@ -490,17 +490,19 @@ try {
     && zhCopy.intro.includes('模型路由') && enCopy.intro.includes('Model routes')
   console.log(`intro describes both route kinds neutrally: ${neutralIntro}`)
   if (!neutralIntro) process.exitCode = 1
-  const routeHelpLocales = zhCopy.routeChatHelp.includes('普通对话')
-    && !zhCopy.routeChatHelp.includes('subagent_codex_local')
+  const routeHelpLocales = zhCopy.routeWorkHelp.includes('普通会话')
+    && !zhCopy.routeWorkHelp.includes('subagent_codex_local')
     && zhCopy.routeAgentHelp.includes('子智能体')
     && zhCopy.routeAgentHelp.includes('subagent_codex_local')
-    && enCopy.routeChatHelp.includes('Ordinary chat')
+    && zhCopy.routeAgentHelp.includes('不在普通模型菜单显示')
+    && enCopy.routeWorkHelp.includes('Ordinary sessions')
     && enCopy.routeAgentHelp.includes('subagent_codex_local')
+    && enCopy.routeAgentHelp.includes('hidden from the ordinary model menu')
   console.log(`route help has distinct zh/en copy: ${routeHelpLocales}`)
   if (!routeHelpLocales) process.exitCode = 1
-  const bothRoutes = joined.includes('codex-cli-chat') && joined.includes('codex-cli-agent')
-    && joined.includes('OpenAI (Codex CLI) · Chat') && joined.includes('OpenAI (Codex CLI) · Agent')
-    && joined.includes('routeChatHelp') && joined.includes('routeAgentHelp')
+  const bothRoutes = joined.includes('codex-cli-work') && joined.includes('codex-cli-agent')
+    && joined.includes('OpenAI (Codex CLI) · Work') && joined.includes('OpenAI (Codex CLI) · Agent')
+    && joined.includes('routeWorkHelp') && joined.includes('routeAgentHelp')
   console.log(`both routes and their inline help render: ${bothRoutes}`)
   if (!bothRoutes) process.exitCode = 1
   const reversedRoutes = {
@@ -509,27 +511,100 @@ try {
       ...READY_SETTINGS.value,
       routes: {
         'codex-cli-agent': READY_SETTINGS.value.routes['codex-cli-agent'],
-        'codex-cli-chat': READY_SETTINGS.value.routes['codex-cli-chat'],
+        'codex-cli-work': READY_SETTINGS.value.routes['codex-cli-work'],
       },
     },
   }
   const reversed = renderWith({ catalogue: READY_CATALOGUE, snapshot: reversedRoutes }).joined
-  const orderOk = reversed.indexOf('codex-cli-chat') >= 0
-    && reversed.indexOf('codex-cli-chat') < reversed.indexOf('codex-cli-agent')
+  const orderOk = reversed.indexOf('codex-cli-work') >= 0
+    && reversed.indexOf('codex-cli-work') < reversed.indexOf('codex-cli-agent')
   console.log(`chat route is listed before agent route: ${orderOk}`)
   if (!orderOk) process.exitCode = 1
   const chatOnlyRoutes = {
     ...READY_SETTINGS,
     value: {
       ...READY_SETTINGS.value,
-      routes: { 'codex-cli-chat': READY_SETTINGS.value.routes['codex-cli-chat'] },
+      routes: { 'codex-cli-work': READY_SETTINGS.value.routes['codex-cli-work'] },
     },
   }
   const chatOnly = renderWith({ catalogue: READY_CATALOGUE, snapshot: chatOnlyRoutes }).joined
-  const chatOnlyOk = chatOnly.includes('codex-cli-chat') && chatOnly.includes('routeChatHelp')
+  const chatOnlyOk = chatOnly.includes('codex-cli-work') && chatOnly.includes('routeWorkHelp')
     && !chatOnly.includes('codex-cli-agent') && !chatOnly.includes('routeAgentHelp')
   console.log(`chat-only profile shows no fictional agent row: ${chatOnlyOk}`)
   if (!chatOnlyOk) process.exitCode = 1
+  const agentOnlyRoutes = {
+    ...READY_SETTINGS,
+    value: {
+      ...READY_SETTINGS.value,
+      routes: { 'codex-cli-agent': READY_SETTINGS.value.routes['codex-cli-agent'] },
+    },
+  }
+  const agentOnly = renderWith({
+    catalogue: { status: 'ready', models: [] },
+    snapshot: agentOnlyRoutes,
+  })
+  const agentOnlyButton = agentOnly.buttons.find(node => textOf(node).includes('fetchModels'))
+  const agentOnlyOk = agentOnly.joined.includes('codex-cli-agent')
+    && agentOnly.joined.includes('routeAgentHelp')
+    && agentOnly.joined.includes('routesUnknown')
+    && !agentOnly.joined.includes('routesBroken')
+    && agentOnly.joined.includes('modelsDelegatedOnly')
+    && !agentOnly.joined.includes('modelsEmpty')
+    && agentOnlyButton?.props?.disabled === true
+  console.log(`agent-only profile is not reported broken and does not refresh the hidden catalog: ${agentOnlyOk}`)
+  if (!agentOnlyOk) process.exitCode = 1
+  const reservedAgentOnly = renderWith({
+    catalogue: { status: 'ready', models: [] },
+    snapshot: {
+      ...READY_SETTINGS,
+      value: {
+        ...READY_SETTINGS.value,
+        // Old profiles may omit mode; schema projection materializes chat on
+        // the reserved id. Both forms must stay non-public in the panel.
+        routes: {
+          'codex-cli-agent': { displayName: 'My custom agent', tools: false, serviceTier: 'default' },
+        },
+      },
+    },
+  })
+  const previousCatalogFace = ctx.remote.models.catalog
+  const previousMutate = ctx.remote.settings.mutate
+  let reservedCatalogCalls = 0
+  let reservedMutateCalls = 0
+  ctx.remote.models.catalog = async () => { reservedCatalogCalls += 1; return { ok: false } }
+  ctx.remote.settings.mutate = async (...args) => { reservedMutateCalls += 1; return previousMutate(...args) }
+  for (const effect of reservedAgentOnly.effects) await effect?.()
+  const reservedRefresh = reservedAgentOnly.buttons.find(node => textOf(node).includes('fetchModels'))
+  await reservedRefresh?.props?.onClick?.()
+  ctx.remote.models.catalog = previousCatalogFace
+  ctx.remote.settings.mutate = previousMutate
+  const reservedOk = reservedAgentOnly.joined.includes('routesUnknown')
+    && reservedAgentOnly.joined.includes('modelsDelegatedOnly')
+    && !reservedAgentOnly.joined.includes('gpt-6.2-sol')
+    && reservedCatalogCalls === 0 && reservedMutateCalls === 0
+    && reservedRefresh?.props?.disabled === true
+  console.log(`customized/omitted reserved Agent is non-public, ignores cache and performs zero catalog/write calls: ${reservedOk}`, JSON.stringify({ calls: reservedCatalogCalls, writes: reservedMutateCalls }))
+  if (!reservedOk) process.exitCode = 1
+  const loadingBagsAgain = renderWith({ snapshot: { status: 'loading' }, catalogue: { status: 'loading' } })
+  const beforeLoadEffect = { catalog: reservedCatalogCalls, writes: stateWrites.length }
+  let loadingCatalogCalls = 0
+  const previousCatalogForLoad = ctx.remote.models.catalog
+  ctx.remote.models.catalog = async () => { loadingCatalogCalls += 1; return { ok: true, value: { groups: [] } } }
+  await loadingBagsAgain.effects[1]?.()
+  ctx.remote.models.catalog = previousCatalogForLoad
+  const loadingDoesNotPreempt = loadingCatalogCalls === 0 && stateWrites.length === beforeLoadEffect.writes
+  console.log(`initial loading snapshot does not preemptively mark the catalogue ready: ${loadingDoesNotPreempt}`)
+  if (!loadingDoesNotPreempt) process.exitCode = 1
+  const noRoutes = renderWith({
+    catalogue: { status: 'ready', models: [] },
+    snapshot: { ...READY_SETTINGS, value: { ...READY_SETTINGS.value, routes: {} } },
+  })
+  const noRoutesOk = noRoutes.joined.includes('routesBroken')
+    && noRoutes.joined.includes('modelsNoRoutes')
+    && !noRoutes.joined.includes('modelsLoading')
+    && !noRoutes.joined.includes('modelsDelegatedOnly')
+  console.log(`zero-route profile shows an explicit inapplicable catalogue instead of loading forever: ${noRoutesOk}`)
+  if (!noRoutesOk) process.exitCode = 1
   const customRoutes = {
     ...READY_SETTINGS,
     value: {
@@ -539,7 +614,7 @@ try {
   }
   const custom = renderWith({ catalogue: READY_CATALOGUE, snapshot: customRoutes }).joined
   const customOk = custom.includes('custom-route') && custom.includes('Custom route')
-    && !custom.includes('routeChatHelp') && !custom.includes('routeAgentHelp')
+    && !custom.includes('routeWorkHelp') && !custom.includes('routeAgentHelp')
   console.log(`custom route keeps id/name without invented help: ${customOk}`)
   if (!customOk) process.exitCode = 1
   const hasForm = ['codexBin'].every(key => joined.includes(key))
@@ -906,7 +981,7 @@ if (fetchButton === undefined) {
 // defect this whole path exists to prevent.
 const catalogueOf = ids => ({
   ok: true,
-  value: { groups: [{ id: 'codex-cli-chat', models: ids.map(id => ({ id, name: id, reasoning: { efforts: [{ id: 'low', name: 'Low' }] } })) }] },
+  value: { groups: [{ id: 'codex-cli-work', models: ids.map(id => ({ id, name: id, reasoning: { efforts: [{ id: 'low', name: 'Low' }] } })) }] },
 })
 
 /** Every refresh token the lift wrote, so a scenario can present it back. */
@@ -1572,7 +1647,7 @@ if (P32) {
       ok: true,
       value: { namespaces: [{ ...READY_SETTINGS, revision: doc.revision, value: { ...doc.value } }], writable: true },
     })
-    ctx.remote.models.catalog = async () => ({ ok: true, value: { groups: [{ id: 'codex-cli-chat', models: [{ id: 'gpt-6.3-astra', name: 'A' }] }] } })
+    ctx.remote.models.catalog = async () => ({ ok: true, value: { groups: [{ id: 'codex-cli-work', models: [{ id: 'gpt-6.3-astra', name: 'A' }] }] } })
     sandbox.window.localStorage.removeItem(key)
     submittedOps.length = 0
     stateWrites.length = 0

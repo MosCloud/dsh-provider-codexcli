@@ -9,9 +9,10 @@
 
 - `dsh-provider-codexcli` 是 DeepSeek Harness 的模型路由插件：通过本机已登录的 `codex` CLI
   提供模型，而不是走 OAuth/API key 直连。
-- 当前默认路由是 `codex-cli-chat` 与 `codex-cli-agent`（后者只供 DSH 委派的本地子会话）。
+- 当前默认路由是 `codex-cli-work` 与 `codex-cli-agent`（后者只供 DSH 委派的本地子会话）。
   两者都不向 Codex 声明 DSH 工具，也不读取 `options.tools`/`toolHistory`；Codex 自己的原生
-  命令工具仍可能运行在 Codex 沙箱内。
+  命令工具仍可能运行在 Codex 沙箱内。`codex-cli-agent` 不发布公共模型目录因此不出现在普通
+  模型选择器；固定委派走精确解析，不能把空的公共目录当作 Agent 未注册或 CLI 故障。
 - 模型路由、进程、绑定和目录逻辑分别在 `src/`；细节见 `docs/ARCHITECTURE.md`。
 
 ## 常用命令

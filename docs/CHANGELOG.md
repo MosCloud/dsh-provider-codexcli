@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.2.2
+
+- Renamed the ordinary model route from `codex-cli-chat` to `codex-cli-work`. Work keeps
+  the original chat execution path: streaming, retries, ordinary/sessionless admission,
+  Codex-native tools inside the Codex sandbox, and no DSH-tool injection.
+- Hid `codex-cli-agent` from ordinary model selection. Its adapter still registers and
+  resolves the configured strict model, so fixed `subagent_codex_local` delegation,
+  follow-up, stop and activity summaries continue to work. It advertises no public models,
+  so child-session model reselection and its current model label are no longer supported.
+- Added route-defaults v3 migration: legacy Chat entries are renamed to Work (not added as
+  duplicates), custom labels/fields are preserved, the exact old default label becomes
+  Work, disabled ids are remapped, removed routes stay removed, and the marker is written
+  atomically with CAS conflict re-reads. Explicit empty/disabled/zero-route profiles load
+  without empty-directory errors. Dual-key conflicts are left untouched and do not register
+  the legacy chat id; `!!js`-dynamic route configuration that cannot be transformed
+  losslessly warns and skips persistence without advancing the marker.
+- Preserved reserved Agent identity independently of schema-materialized `mode`: an omitted
+  mode still registers as Agent, while an explicitly resolved non-Agent mode is refused
+  with a warning. The settings panel treats the reserved id as non-public, reports
+  Agent-only health as unknown, ignores remembered models and disables catalogue refresh;
+  a zero-route profile shows that the catalogue is inapplicable.
+- Configuration and documents now use `codex-cli-work`; historical OpenAI primary/subagent
+  sessions, old model selections and old reasoning levels are intentionally not migrated.
+
 ## 0.2.1
 
 - Fixed the v0.2.0 upgrade gap where an existing profile's explicit `routes` snapshot

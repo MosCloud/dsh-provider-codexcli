@@ -8,17 +8,19 @@ screen, no API key.
 
 ## Three things to know before installing
 
-**`codex-cli-chat` is a model, not an agent.** It has no harness tools. It does have Codex's own
+**`codex-cli-work` is a model, not an agent.** It has no harness tools. It does have Codex's own
 command tool, which runs under Codex's sandbox at whatever file policy the conversation is
 set to. If you want a model that drives DSH's tools, use a provider route; this one answers,
 and runs commands when the task needs it.
 
-Version 0.2.0 also provides `codex-cli-agent` for a parent DSH Agent to delegate a local
-Codex CLI child through `subagent_codex_local`. The child runs under the `codex-agent`
-tool-free preset and uses Codex-native tools without receiving DSH tools; the parent model
-must itself support DSH tool calls. The child appears in DSH's Subagents panel, and
-completed turns show a collapsible bounded `commandExecution` / `fileChange` summary at the
-turn tail.
+The default bundle also provides `codex-cli-agent` for a parent DSH Agent to delegate a
+local Codex CLI child through `subagent_codex_local`. It **does not appear in the ordinary
+model picker, search or `/model`, and publishes no models to the public catalog**; fixed
+delegation still starts it with the configured strict model. The child runs under the
+`codex-agent` tool-free preset and uses Codex-native tools without receiving DSH tools;
+the parent model must itself support DSH tool calls. The child appears in DSH's Subagents
+panel, and completed turns show a collapsible bounded `commandExecution` / `fileChange`
+summary at the turn tail.
 
 **Its work happens outside the harness.** Whatever it runs is executed by Codex's own system
 sandbox. It does not pass through harness approvals, and DSH's log records the answer rather
@@ -71,20 +73,22 @@ Then enable it, one of two ways — **not both**:
       - id: llm-codex-cli
         name: dsh-provider-codexcli
         config:
-          routeDefaultsVersion: 2
+          routeDefaultsVersion: 3
           disabledDefaultRoutes:
             - codex-cli-agent
           routes:
-            codex-cli-chat:
-              displayName: OpenAI (Codex CLI) · Chat
+            codex-cli-work:
+              displayName: OpenAI (Codex CLI) · Work
   ```
 
-  `routes` has to be spelled out: its default is empty, and a route that is not declared is
-  not served. The manual example above explicitly opts out with `disabledDefaultRoutes` to
-  run only `codex-cli-chat` and installs no activity
+  In v0.2.2, a profile with no `routes` declaration first initializes the complete canonical
+  table (Work + Agent) and then applies `disabledDefaultRoutes`. The example above instead
+  uses marker 3 plus the disabled Agent entry to run only `codex-cli-work` and installs no activity
   storage/Remote. For the complete out-of-the-box setup (also adding `codex-cli-agent`, the
   `codex-agent` preset and `subagent_codex_local` tool row), use the Bundle path or declare
-  the full set from the package's `cordis.patch.yml`.
+  the full set from the package's `cordis.patch.yml`. At the current version an explicit
+  empty `routes: {}` stays empty (legacy profiles still follow v1/v2 rules), and a
+  zero-route profile can load.
 
 The package carries its own insertion of the same row. Doing both registers the route twice,
 which the patch file itself warns is how one route's state leaks into another. If the bundle
@@ -121,10 +125,13 @@ them.
 **Ticking nothing means every model is available**, not none — the same convention the
 harness uses elsewhere.
 
-The settings page lists the routes that are actually registered. `codex-cli-chat` and
-`codex-cli-agent` each have a short localized help line describing ordinary chat versus
-delegated child use and the DSH-tool boundary; a chat-only profile shows no fictional Agent
-row, and custom route ids keep their own id and display name without invented help.
+The settings page lists routes configured in the settings snapshot (not necessarily the
+runtime registration table). `codex-cli-work` and
+`codex-cli-agent` each have a short localized help line describing ordinary-session versus
+delegated-child use, the Agent entry's hidden visibility and the DSH-tool boundary; a
+Work-only profile shows no fictional Agent row, and custom route ids keep their own id and
+display name without invented help. An Agent-only profile does not report the hidden public
+catalog as a failure, show remembered models or offer a meaningless catalog refresh.
 
 **Third-party profile prompt injection is off by default**: recognized third-party plugin
 prompts are not sent to Codex. Enable it explicitly in Settings to forward them; only the
@@ -132,7 +139,7 @@ exact recognized third-party profile system sections change, while unknown secti
 official prompts, project instructions and IM context remain untouched. It takes effect
 on the next turn and may recreate the current Codex thread.
 
-The page header shows the current plugin version (for example `v0.2.1`), identifying the
+The page header shows the current plugin version (for example `v0.2.2`), identifying the
 loaded client build rather than the DSH or Codex CLI version. The value is synced from
 `package.json` into the client by `npm run build`.
 
@@ -166,8 +173,11 @@ explicit configurable default. Agent mode aggregates agentMessages by item ID an
 one determined final answer only after successful terminal completion (prefer
 `final_answer`, else the last non-commentary; commentary-only is an error). DSH automatic
 retry is disabled so native tool side effects are not replayed; cancellation is best-effort
-and does not roll back executed changes. The original `codex-cli-chat` projection,
-streaming, retry and thread behavior is unchanged.
+and does not roll back executed changes. The `codex-cli-work` (formerly `codex-cli-chat`)
+projection, streaming, retry and thread behavior is unchanged. Because Agent publishes no
+public model catalog, a continuable child can no longer pick a different model from the
+selector menu; its current model label may appear as a prompt to choose. Fixed delegation,
+follow-up, stop and activity summaries do not depend on that menu.
 
 Native steps persist only bounded safe summaries (executable name, file-change count,
 state/time and omitted count; no full arguments, output, patches, paths or reasoning) in
@@ -175,14 +185,18 @@ the plugin's own `storageDomain`, never DSH session events, with per-turn limits
 steps / 256 characters / 64 KiB. A session-resource-authorized read-only Remote serves the
 client, which renders a collapsible `conversation.chat.turnTail` for completed child turns.
 Store/read failures degrade display only and never affect the final answer, binding or
-session recovery. Profiles without a preset registry keep `codex-cli-chat` usable while
+session recovery. Profiles without a preset registry keep `codex-cli-work` usable while
 the optional agent rows wait for the registry.
-If an older profile explicitly saved a `routes` snapshot containing only chat, the plugin
-now merges `codex-cli-agent` according to its version marker and writes the marker back to
-the profile, preserving the existing chat display name, model selection and custom fields;
-the second start is idempotent. To remain chat-only, set
-`disabledDefaultRoutes: [codex-cli-agent]` in the profile. An explicit route with the same id
-always wins over its built-in default.
+The v0.2.2 v3 migration renames the legacy `codex-cli-chat` route to `codex-cli-work`
+(rather than adding a new route): the old default label becomes Work, custom labels and
+fields are preserved, disabled entries using the old id are remapped, and the marker is
+written back; a second start is idempotent. Routes the user removed are not resurrected,
+and dual-key conflicts or an explicit conflict on the reserved Agent id are reported or
+refused without overwriting settings. This development release does not migrate historical
+OpenAI primary/subagent sessions, old model selections or reasoning levels;
+`!!js`-dynamic route maps or disabled lists that cannot be converted losslessly warn and
+skip persistence. To remain Work-only, set `disabledDefaultRoutes: [codex-cli-agent]` in
+the profile. An explicit route with the same id always wins over its built-in default.
 This opt-out controls route registration only; it does not automatically unload a separately
 loaded delegation-tool row.
 

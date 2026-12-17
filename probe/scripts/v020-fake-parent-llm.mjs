@@ -61,6 +61,35 @@ async function* text(value) {
 export function apply(ctx) {
   const trace = process.env.V020_PARENT_TRACE
   if (!trace) throw new Error('V020_PARENT_TRACE is required')
+  const catalogTrace = process.env.V020_MODEL_CATALOG_TRACE
+  if (catalogTrace) {
+    let recorded = false
+    let attempts = 0
+    const record = async () => {
+      if (recorded || attempts > 20) return
+      const providers = ctx.llm.listProviders()
+      if (!providers.some(provider => provider.id === 'codex-cli-work')
+        || !providers.some(provider => provider.id === 'codex-cli-agent')) return
+      attempts += 1
+      try {
+        const agentModels = await ctx.llm.listModels('codex-cli-agent')
+        const workModels = await ctx.llm.listModels('codex-cli-work')
+        const directories = ctx.llm.listConfigurableProviders()
+        recorded = true
+        appendFileSync(catalogTrace, JSON.stringify({
+          providers: providers.map(provider => provider.id),
+          configurable: directories.map(provider => provider.provider),
+          agentModels: agentModels.map(model => `${model.provider}/${model.id}`),
+          workModels: workModels.map(model => `${model.provider}/${model.id}`),
+        }) + '\n')
+      } catch (error) {
+        if (attempts > 20) appendFileSync(catalogTrace, JSON.stringify({ error: error instanceof Error ? error.message : String(error) }) + '\n')
+        else setTimeout(() => { void record() }, 200)
+      }
+    }
+    ctx.on('llm/adapters-updated', () => { setTimeout(() => { void record() }, 20) })
+    setTimeout(() => { void record() }, 100)
+  }
   const adapter = new ParentFixture(trace)
   ctx.effect(() => ctx.llm.registerAdapter(['v020fake'], adapter))
 }
