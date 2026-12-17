@@ -72,11 +72,13 @@ ln -sfn "$PWD" ~/.dsh/profiles/<profile>/node_modules/dsh-provider-codexcli
               displayName: OpenAI (Codex CLI) · Work
   ```
 
-  `routes` 必须显式写出来：它的默认值为空，未声明的路由不会被提供。
-  上面的手动示例用 `disabledDefaultRoutes` 明确选择仅启用 `codex-cli-work`，不初始化活动
+  v0.2.2 对完全未声明 `routes` 的 profile 会先初始化 canonical 内置表（Work + Agent），
+  再应用 `disabledDefaultRoutes`；上例则用 marker 3 和禁用 Agent 明确选择仅启用
+  `codex-cli-work`，不初始化活动
   存储/Remote；完整开箱（同时加入
   `codex-cli-agent`、`codex-agent` preset 与 `subagent_codex_local` 工具行）推荐使用 Bundle
-  路径，或按包内 `cordis.patch.yml` 自行声明完整组合。
+  路径，或按包内 `cordis.patch.yml` 自行声明完整组合。当前版本显式空 `routes: {}` 保留为空
+  （legacy 仍按 v1/v2 规则），零路由配置可以加载。
 
 包自身也会插入同一条记录。两种方式同时使用会重复注册路由，patch 文件本身已警告这会让一个路由
 的状态泄漏到另一个路由。创建符号链接后，如果 bundle 已显示为启用，说明走的是 bundle 路径——
@@ -105,7 +107,8 @@ grep -c llm-codex-cli ~/.dsh/profiles/<profile>/cordis.patch.yml   # 手动路�
 
 **不勾选任何模型表示所有模型都可用**，而不是全部不可用——这与 harness 其他地方的约定一致。
 
-设置页会按实际注册配置列出路由：`codex-cli-work` 与 `codex-cli-agent` 各带一行小字说明，
+设置页会按设置快照中配置的路由列出（不把它等同于运行时注册表）：`codex-cli-work` 与
+`codex-cli-agent` 各带一行小字说明，
 分别标明普通会话/子智能体用途、Agent 的隐藏入口及 DSH 工具边界；只配置 Work 的 profile
 不会显示虚构的 Agent 行，自定义路由保持 id 与显示名。只配置 Agent 时不会把隐藏的公共目录
 误报为故障，也不会展示历史模型缓存或提供无效的目录刷新。

@@ -81,12 +81,14 @@ Then enable it, one of two ways — **not both**:
               displayName: OpenAI (Codex CLI) · Work
   ```
 
-  `routes` has to be spelled out: its default is empty, and a route that is not declared is
-  not served. The manual example above explicitly opts out with `disabledDefaultRoutes` to
-  run only `codex-cli-work` and installs no activity
+  In v0.2.2, a profile with no `routes` declaration first initializes the complete canonical
+  table (Work + Agent) and then applies `disabledDefaultRoutes`. The example above instead
+  uses marker 3 plus the disabled Agent entry to run only `codex-cli-work` and installs no activity
   storage/Remote. For the complete out-of-the-box setup (also adding `codex-cli-agent`, the
   `codex-agent` preset and `subagent_codex_local` tool row), use the Bundle path or declare
-  the full set from the package's `cordis.patch.yml`.
+  the full set from the package's `cordis.patch.yml`. At the current version an explicit
+  empty `routes: {}` stays empty (legacy profiles still follow v1/v2 rules), and a
+  zero-route profile can load.
 
 The package carries its own insertion of the same row. Doing both registers the route twice,
 which the patch file itself warns is how one route's state leaks into another. If the bundle
@@ -123,7 +125,8 @@ them.
 **Ticking nothing means every model is available**, not none — the same convention the
 harness uses elsewhere.
 
-The settings page lists the routes that are actually registered. `codex-cli-work` and
+The settings page lists routes configured in the settings snapshot (not necessarily the
+runtime registration table). `codex-cli-work` and
 `codex-cli-agent` each have a short localized help line describing ordinary-session versus
 delegated-child use, the Agent entry's hidden visibility and the DSH-tool boundary; a
 Work-only profile shows no fictional Agent row, and custom route ids keep their own id and

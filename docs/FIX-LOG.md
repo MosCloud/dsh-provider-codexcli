@@ -1900,3 +1900,9 @@ Step 2A 还更新了 `README.md` 的 `verify` 步数（17→21）、`probe/READM
 - **发布形态**：`package.json`/lock/client 同步 0.2.2；中英 README、DETAIL、ARCHITECTURE、
   MAINTAINER-GUIDE、ROADMAP、CHANGELOG、AGENTS 同步公开名称、隐藏入口、迁移范围与历史会话
   不兼容边界；`npm pack --dry-run` 27 files（约 132 kB packed），`lib/` 与源码一致。
+- **终审文档修正**：Astra Stage C 首轮仅文档 FAIL。修正 README 中英“省略 routes 不提供路由”
+  的旧说法（v0.2.2 先初始化 canonical Work+Agent 再应用禁用项；当前版本显式空表允许零路由）；
+  DETAIL 把 `codexBin` 变更后的自动重试明确限定为 Work，Agent 零重试不自动重放，并补模型列表
+  章节的子会话重选/标签限制；KNOWN 恢复截至 v0.1.4 的历史 `codex-cli-chat` 名称及事实，另注
+  当前固定委派走 `codex-cli-agent` 但仍持久化可续聊线程。设置页路由列表改称“设置快照中配置”
+  而非运行时注册表。生产逻辑无改动。

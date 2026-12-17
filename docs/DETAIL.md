@@ -242,6 +242,11 @@ route:
 
 The Models block of the settings section mirrors the system provider editor:
 
+- **Agent is execution-only here.** `codex-cli-agent` publishes no public model list, so it
+  is absent from the ordinary selector and cannot be chosen from that menu. Fixed delegation
+  still resolves its strict configured model. This also means a continuable child cannot
+  reselect its model from the menu, and its current model label may show as a prompt to
+  choose; follow-up, stop and activity summaries do not depend on the label.
 - **One row per model** the CLI reports, each with a checkbox. Ticking a row exposes
   that model on this route; unticking hides it. Nothing ticked means "no restriction",
   which is why the stored value collapses back to an empty array when every row is on.
@@ -431,10 +436,11 @@ Three layers, in precedence order:
    the generated form (`auto: false`), so this is the normal place to set the CLI path,
    which models the route serves, and the third-party profile injection switch. Cache TTL,
    idle recycle, the thread cap and cwd live in the profile configuration file. The
-   registered routes are shown, not edited. Saves are written
+   routes configured in the settings snapshot are shown, not edited; this is not a
+   runtime registration table. Saves are written
    to the profile patch by the settings service with optimistic locking, and the panel
    goes read-only, disabling every control, when the document is not writable.
-   Each registered route row shows its id and display name. Known ids get one line of
+   Each configured route row shows its id and display name. Known ids get one line of
    localized inline help: `codex-cli-work` is for directly selectable ordinary sessions
    with no DSH tool calls, while `codex-cli-agent` is only for delegated child sessions
    whose DSH-tool-capable parent calls `subagent_codex_local` and is hidden from the
@@ -451,8 +457,10 @@ Three layers, in precedence order:
    loaded client build, not the DSH, Codex CLI or backend process version.
    Every field here applies on save, with one deliberate consequence: changing
    `codexBin` stops the running `codex app-server`. A turn that is already running then
-   fails, saying the binary changed; DSH retries it, the new binary starts, and the
-   conversation continues in a thread rebuilt from its history (see known limits).
+   fails, saying the binary changed. For Work, DSH may retry according to its retry policy;
+   the new binary starts and the conversation continues in a thread rebuilt from its
+   history (see known limits). Agent has automatic retry disabled (zero), so an interrupted
+   Agent turn is not replayed automatically; a later explicit request uses the new binary.
    A child that crashes is replaced the same way, on the next request.
 2. **The profile patch.** `~/.dsh/profiles/<profile>/cordis.patch.yml` under the
    `llm-codex-cli` row. Note the patch dialect replaces a row's whole `config`, so a
