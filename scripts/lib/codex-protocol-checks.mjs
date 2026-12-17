@@ -134,6 +134,18 @@ export function runProtocolChecks(validator, { codexVersion }) {
   valid('delta notification', validator.validateNotification('item/agentMessage/delta', {
     threadId: 'thread-1', turnId: 'turn-1', itemId: 'item-1', delta: 'hello',
   }))
+  valid('completed agentMessage notification', validator.validateNotification('item/completed', {
+    threadId: 'thread-1', turnId: 'turn-1', completedAtMs: 1,
+    item: { type: 'agentMessage', id: 'item-1', text: 'done', phase: 'final_answer' },
+  }))
+  valid('started command notification', validator.validateNotification('item/started', {
+    threadId: 'thread-1', turnId: 'turn-1', startedAtMs: 1,
+    item: {
+      type: 'commandExecution', id: 'item-1', command: 'echo ok', cwd: '/work',
+      status: 'inProgress', source: 'agent', commandActions: [{ type: 'unknown', command: 'echo ok' }],
+      aggregatedOutput: null, exitCode: null, durationMs: null, pluginId: null, scriptPath: null, processId: null,
+    },
+  }))
   valid('completion notification', validator.validateNotification('turn/completed', {
     threadId: 'thread-1', turn: { id: 'turn-1', status: 'completed', items: [] },
   }))
@@ -169,6 +181,20 @@ export function runProtocolChecks(validator, { codexVersion }) {
   invalid('delta without itemId is rejected',
     validator.validateNotification('item/agentMessage/delta', { threadId: 'thread-1', turnId: 'turn-1', delta: 'x' }),
     /required property 'itemId'/)
+  invalid('completed agentMessage without item.id is rejected',
+    validator.validateNotification('item/completed', {
+      threadId: 'thread-1', turnId: 'turn-1', completedAtMs: 1,
+      item: { type: 'agentMessage', text: 'done', phase: 'final_answer' },
+    }), /required property 'id'/)
+  invalid('started command without turnId is rejected',
+    validator.validateNotification('item/started', {
+      threadId: 'thread-1', startedAtMs: 1,
+      item: {
+        type: 'commandExecution', id: 'item-1', command: 'echo ok', cwd: '/work',
+        status: 'inProgress', source: 'agent', commandActions: [{ type: 'unknown', command: 'echo ok' }],
+        aggregatedOutput: null, exitCode: null, durationMs: null, pluginId: null, scriptPath: null, processId: null,
+      },
+    }), /required property 'turnId'/)
   invalid('completion with a top-level stray field is rejected',
     validator.validateNotification('turn/completed', {
       threadId: 'thread-1', turnId: 'stray', turn: { id: 'turn-1', status: 'completed', items: [] },

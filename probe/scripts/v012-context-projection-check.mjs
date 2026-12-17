@@ -507,6 +507,7 @@ const identityChild = (parent, self, root = 'lead') =>
   const depthSections = [
     { name: 'tool:subagent:depth', text: 'Delegation depth for subagent: DEPTH_SUBAGENT_TEXT' },
     { name: 'tool:subagent_fork:depth', text: 'Delegation depth for subagent_fork: DEPTH_FORK_TEXT' },
+    { name: 'tool:subagent_codex_local:depth', text: 'Delegation depth for subagent_codex_local: DEPTH_LOCAL_TEXT' },
   ]
   const depthCleared = project([runtime(depthSections)], { sessionRole: 'ordinary' })
   check(depthCleared.latestRuntime?.rendered === CLEARED, 'depth-only runtime snapshot becomes CLEARED')
@@ -521,7 +522,8 @@ const identityChild = (parent, self, root = 'lead') =>
     { name: 'harness:source', text: 'KEEP_DEPTH_FACT' },
   ])], { sessionRole: 'ordinary' })
   const depthMixedText = depthMixed.latestRuntime?.rendered ?? ''
-  check(!depthMixedText.includes('DEPTH_SUBAGENT_TEXT') && !depthMixedText.includes('DEPTH_FORK_TEXT'),
+  check(!depthMixedText.includes('DEPTH_SUBAGENT_TEXT') && !depthMixedText.includes('DEPTH_FORK_TEXT')
+    && !depthMixedText.includes('DEPTH_LOCAL_TEXT'),
     'exact delegation-depth runtime sections are removed')
   check(depthMixedText.includes('UNKNOWN_DEPTH_FACT')
     && depthMixedText.includes('EXTRA_DEPTH_FACT')

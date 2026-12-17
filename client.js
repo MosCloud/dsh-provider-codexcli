@@ -21,13 +21,13 @@ window.__ModuleLoader__.load({
     /** The row id this bundle's patch declares; the Host keys its settings entry by it. */
     const ROW_ID = 'llm-codex-cli'
     // @sync package.json version
-    const PLUGIN_VERSION = '0.1.4'
+    const PLUGIN_VERSION = '0.2.0'
 
     const zh = {
       nav: 'Codex CLI',
       title: 'Codex CLI 模型路由',
       pluginVersion: '当前插件版本',
-      intro: '这是一条聊天路由：OpenAI 模型作答，不调用 DSH 工具。凭证由 CLI 自己持有。',
+      intro: '通过本机 Codex CLI 提供模型路由。不向 Codex 注入 DSH 工具，凭证由 CLI 自己持有。',
       profile: '第三方 Profile',
       thirdPartyProfile: '第三方 Profile 提示词注入',
       thirdPartyProfileHelp: '允许将已识别的第三方插件提示词传递给 Codex。默认关闭，以减少额外上下文。保存后于下一轮生效，可能导致当前对话重新建立 Codex 线程。',
@@ -36,6 +36,8 @@ window.__ModuleLoader__.load({
       routesBroken: 'Codex CLI 能力未生效',
       routesUnknown: '暂时无法确认 Codex CLI 状态',
       hiddenNote: '工作目录、缓存与线程池见配置文件。',
+      routeChatHelp: '普通对话使用 · 不调用 DSH 工具',
+      routeAgentHelp: '子智能体使用 · 由支持 DSH 工具的父 Agent 通过 subagent_codex_local 委派 · Codex 不接收 DSH 工具',
       cli: 'CLI',
       codexBin: 'codex 可执行文件',
       codexBinHint: '留空则使用 PATH 上的 codex',
@@ -70,12 +72,23 @@ window.__ModuleLoader__.load({
       syncFailed: '读取目录失败',
       syncUnchanged: '目录已读取，未发现变化',
       toggleModel: '勾选即对该路由生效',
+      agentSteps: 'Codex 执行步骤',
+      agentStepsLoading: '正在读取 Codex 执行步骤…',
+      agentStepsUnavailable: 'Codex 执行步骤不可用',
+      agentStepsOmitted: '另有省略步骤',
+      agentStepsEmpty: '本回合没有可展示的 Codex 原生活动',
+      stepStateCompleted: '已完成',
+      stepStateFailed: '未完成',
+      turnStateCompleted: '完成',
+      turnStateFailed: '失败',
+      turnStateInterrupted: '已停止',
+      turnStateUnknown: '结果未知',
     }
     const en = {
       nav: 'Codex CLI',
       title: 'Codex CLI model route',
       pluginVersion: 'Plugin version',
-      intro: 'A chat route: an OpenAI model answers; DSH tools are not forwarded. The CLI keeps the credentials.',
+      intro: 'Model routes backed by the local Codex CLI. DSH tools are not injected into Codex; the CLI keeps the credentials.',
       profile: 'Third-party profile',
       thirdPartyProfile: 'Third-party profile prompt injection',
       thirdPartyProfileHelp: 'Allow recognized third-party plugin prompts to be sent to Codex. Off by default to reduce extra context. Takes effect on the next turn after saving and may cause the current conversation to re-create its Codex thread.',
@@ -84,6 +97,8 @@ window.__ModuleLoader__.load({
       routesBroken: 'The Codex CLI is not answering',
       routesUnknown: 'The Codex CLI state cannot be confirmed right now',
       hiddenNote: 'Working directory, cache and thread pool live in the configuration file.',
+      routeChatHelp: 'Ordinary chat · no DSH tool calls',
+      routeAgentHelp: 'Child agents · delegated by a DSH-tool-capable parent through subagent_codex_local · no DSH tools are sent to Codex',
       cli: 'CLI',
       codexBin: 'codex executable',
       codexBinHint: 'Blank uses codex from PATH',
@@ -118,6 +133,17 @@ window.__ModuleLoader__.load({
       syncFailed: 'The catalogue could not be read',
       syncUnchanged: 'Catalogue read; nothing changed',
       toggleModel: 'Tick to expose on this route',
+      agentSteps: 'Codex steps',
+      agentStepsLoading: 'Reading Codex steps…',
+      agentStepsUnavailable: 'Codex steps are unavailable',
+      agentStepsOmitted: 'more steps omitted',
+      agentStepsEmpty: 'No displayable Codex-native activity for this turn',
+      stepStateCompleted: 'done',
+      stepStateFailed: 'not completed',
+      turnStateCompleted: 'completed',
+      turnStateFailed: 'failed',
+      turnStateInterrupted: 'stopped',
+      turnStateUnknown: 'outcome unknown',
     }
 
     /**
@@ -160,6 +186,89 @@ window.__ModuleLoader__.load({
       code: 'var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace)',
     }
 
+    // One generated-shape descriptor for our single session-scoped read. The
+    // client transport only checks codec modes; the Host owns schema validation.
+    const strictCodec = typeSymbol => ({ mode: 'strict', typeSymbol, create: () => null })
+    const AGENT_ACTIVITY_REMOTE = {
+      package: NS,
+      descriptors: [{
+        id: `${NS}#codexCliAgentActivity/read`,
+        service: 'codexCliAgentActivity',
+        namespace: 'codexCliAgentActivity',
+        method: 'read',
+        description: 'Read bounded Codex-native activity summaries for one DSH session.',
+        invocation: { kind: 'direct' },
+        parameters: [{
+          name: 'request',
+          wire: 'request',
+          source: 'json',
+          codec: strictCodec(`${NS}#AgentActivityReadRequest`),
+          strictCodec: strictCodec(`${NS}#AgentActivityReadRequest`),
+        }],
+        cancellation: { parameter: 'signal' },
+        result: strictCodec(`${NS}#AgentActivityView`),
+      }],
+    }
+
+    /** Per-tab cache: reuse one session read until a newer turn asks for more. */
+    const activityCache = new Map()
+    function readAgentActivity(sessionId, expectedTurn, readFace, signal) {
+      const cached = activityCache.get(sessionId)
+      if (cached?.value !== undefined) {
+        const turns = Array.isArray(cached.value.turns)
+          ? cached.value.turns.filter(entry => entry?.state !== 'running')
+          : []
+        const maxTurn = turns.reduce((max, entry) => Math.max(max, Number(entry?.turn) || 0), -1)
+        if (turns.some(entry => entry?.turn === expectedTurn) || maxTurn >= expectedTurn) {
+          return Promise.resolve({ ok: true, value: cached.value })
+        }
+      }
+      let entry = cached?.promise !== undefined ? cached : undefined
+      if (entry === undefined) {
+        const controller = new AbortController()
+        const promise = Promise.resolve().then(() => readFace({ sessionId }, controller.signal)).then(result => {
+          const current = activityCache.get(sessionId)
+          if (result?.ok === true && result.value?.available === true) {
+            if (current?.promise === promise) activityCache.set(sessionId, { value: result.value })
+          } else if (current?.promise === promise) {
+            activityCache.delete(sessionId)
+          }
+          return result
+        }).catch(error => {
+          if (activityCache.get(sessionId)?.promise === promise) activityCache.delete(sessionId)
+          throw error
+        })
+        entry = { promise, expected: expectedTurn, controller, waiters: new Set() }
+        activityCache.set(sessionId, entry)
+      }
+      return new Promise((resolve, reject) => {
+        if (signal?.aborted === true) {
+          reject(signal.reason ?? new Error('aborted'))
+          return
+        }
+        const onAbort = () => {
+          entry.waiters.delete(waiter)
+          if (entry.waiters.size === 0 && activityCache.get(sessionId) === entry) {
+            entry.controller.abort()
+            activityCache.delete(sessionId)
+          }
+          reject(signal.reason ?? new Error('aborted'))
+        }
+        const waiter = { signal }
+        entry.waiters.add(waiter)
+        signal?.addEventListener('abort', onAbort, { once: true })
+        entry.promise.then(result => {
+          entry.waiters.delete(waiter)
+          signal?.removeEventListener('abort', onAbort)
+          if (signal?.aborted !== true) resolve(result)
+        }, error => {
+          entry.waiters.delete(waiter)
+          signal?.removeEventListener('abort', onAbort)
+          if (signal?.aborted !== true) reject(error)
+        })
+      })
+    }
+
     // Typography mirrors the system settings sections: 18/28/500 for the page
     // title (`GeneralSection.module.css:14-18`), 13/22/500 for a group title
     // (`:37-42`), 14/22 for a page-level description (`ModelsSection.module.css:22-27`).
@@ -193,6 +302,104 @@ window.__ModuleLoader__.load({
     // Persistent guidance under a field label: unlike a placeholder it stays visible after
     // the reader starts typing, which is exactly when "which codex" matters.
     const helpStyle = { ...muted, display: 'block' }
+    const agentTail = { margin: '6px 0', fontSize: 12, lineHeight: '18px', color: T.secondary }
+    const agentTailToggle = {
+      display: 'inline-flex',
+      alignItems: 'center',
+      gap: 6,
+      padding: '4px 8px',
+      border: `${T.hairline} solid ${T.border}`,
+      borderRadius: T.radiusSm,
+      background: T.cardFill,
+      color: T.secondary,
+      font: 'inherit',
+      cursor: 'pointer',
+    }
+    const agentTailList = {
+      display: 'grid',
+      gap: 4,
+      marginTop: 6,
+      padding: '6px 8px',
+      border: `${T.hairline} solid ${T.border}`,
+      borderRadius: T.radiusSm,
+      background: T.cardFill,
+    }
+    const agentTailRow = { display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8 }
+
+    /** Completed-turn summary. It is display-only and never a tool-call card. */
+    function AgentStepsTail(props) {
+      const t = props.t ?? (key => key)
+      const turnNumber = props.turn?.turn
+      const origin = typeof props.useSessions === 'function'
+        ? props.useSessions(state => state?.byId?.[props.sessionId]?.origin)
+        : undefined
+      const [snapshot, setSnapshot] = React.useState({
+        status: 'idle', record: undefined, sessionId: undefined, turn: undefined,
+      })
+      const [open, setOpen] = React.useState(false)
+      React.useEffect(() => {
+        if (origin !== 'subagent' || typeof props.sessionId !== 'string'
+          || typeof turnNumber !== 'number' || props.turn?.status === 'open'
+          || typeof props.readActivity !== 'function') {
+          setSnapshot({ status: 'idle', record: undefined, sessionId: undefined, turn: undefined })
+          return undefined
+        }
+        let active = true
+        const controller = new AbortController()
+        Promise.resolve(readAgentActivity(props.sessionId, turnNumber, props.readActivity, controller.signal))
+          .then(result => {
+            if (!active) return
+            if (result?.ok !== true) {
+              setSnapshot({ status: 'unavailable', record: undefined, sessionId: props.sessionId, turn: turnNumber })
+              return
+            }
+            if (result.value?.available !== true) {
+              setSnapshot({ status: 'unavailable', record: undefined, sessionId: props.sessionId, turn: turnNumber })
+              return
+            }
+            const turns = Array.isArray(result.value?.turns) ? result.value.turns : []
+            const record = turns.find(entry => entry?.turn === turnNumber && entry?.sessionId === props.sessionId)
+            if (record === undefined || record.state === 'running') {
+              setSnapshot({ status: 'idle', record: undefined, sessionId: undefined, turn: undefined })
+            } else {
+              setSnapshot({ status: 'ready', record, sessionId: props.sessionId, turn: turnNumber })
+            }
+          })
+          .catch(() => {
+            if (active) setSnapshot({ status: 'unavailable', record: undefined, sessionId: props.sessionId, turn: turnNumber })
+          })
+        return () => { active = false; controller.abort() }
+      }, [origin, props.sessionId, turnNumber, props.turn?.status, props.readActivity])
+      const sameIdentity = snapshot.sessionId === props.sessionId && snapshot.turn === turnNumber
+      if (origin !== 'subagent' || !sameIdentity) return null
+      if (snapshot.status === 'unavailable') {
+        return h('div', { style: muted }, t('agentStepsUnavailable'))
+      }
+      if (snapshot.status !== 'ready') return null
+      const record = snapshot.record
+      const steps = Array.isArray(record.steps) ? record.steps : []
+      const omitted = Number.isInteger(record.omittedSteps) && record.omittedSteps > 0 ? record.omittedSteps : 0
+      const count = steps.length + omitted
+      const stateName = typeof record.state === 'string' && record.state.length > 0 ? record.state : 'unknown'
+      const turnLabel = t(`turnState${stateName.charAt(0).toUpperCase()}${stateName.slice(1)}`)
+      return h('div', { style: agentTail },
+        h('button', {
+          type: 'button',
+          'aria-expanded': open,
+          onClick: () => setOpen(value => !value),
+          style: agentTailToggle,
+        }, `${open ? '▾' : '▸'} ${t('agentSteps')} · ${count} · ${turnLabel}`),
+        open
+          ? h('div', { style: agentTailList },
+            steps.length === 0 && omitted === 0
+              ? h('div', { style: muted }, t('agentStepsEmpty'))
+              : steps.map((step, index) => h('div', { key: `${step.id}-${index}`, style: agentTailRow },
+                h('span', null, step.label),
+                h('span', { style: { color: step.state === 'failed' ? T.error : T.tertiary } },
+                  t(step.state === 'failed' ? 'stepStateFailed' : 'stepStateCompleted')))),
+            omitted > 0 ? h('div', { style: muted }, `${t('agentStepsOmitted')}: ${omitted}`) : null)
+          : null)
+    }
 
     const field = {
       width: '100%',
@@ -245,6 +452,12 @@ window.__ModuleLoader__.load({
       display: 'flex', gap: 10, alignItems: 'baseline', flexWrap: 'wrap',
       fontSize: 13, lineHeight: '20px', color: T.label,
     }
+    const routeItem = { display: 'grid', gap: 4 }
+    const routeHelp = { margin: 0, fontSize: 12, lineHeight: '18px', color: T.tertiary }
+    const routeHelpKey = id => id === 'codex-cli-chat'
+      ? 'routeChatHelp'
+      : id === 'codex-cli-agent' ? 'routeAgentHelp' : undefined
+    const routeOrder = id => id === 'codex-cli-chat' ? 0 : id === 'codex-cli-agent' ? 1 : 2
     const codeStyle = { fontFamily: T.code, fontSize: 12, color: T.label }
 
     /** One settings card: a head line, then hairline-separated rows. */
@@ -1084,9 +1297,14 @@ window.__ModuleLoader__.load({
             h('div', { style: { ...cardRow, borderTop: 'none' } },
               Object.keys(routes).length === 0
                 ? h('span', { style: muted }, '—')
-                : Object.entries(routes).map(([id, route]) => h('div', { key: id, style: routeRow },
-                  h('code', { style: codeStyle }, id),
-                  h('span', { style: { color: T.secondary } }, route?.displayName ?? ''))),
+                : Object.entries(routes).sort(([left], [right]) => routeOrder(left) - routeOrder(right))
+                  .map(([id, route]) => h('div', { key: id, style: routeItem },
+                    h('div', { style: routeRow },
+                      h('code', { style: codeStyle }, id),
+                      h('span', { style: { color: T.secondary } }, route?.displayName ?? '')),
+                    routeHelpKey(id) === undefined
+                      ? null
+                      : h('p', { style: routeHelp }, t(routeHelpKey(id))))),
               h('p', { style: muted }, t('hiddenNote')))),
 
           h(Card, {
@@ -1243,6 +1461,42 @@ window.__ModuleLoader__.load({
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'codex-cli settings locale')
         const t = ctx.locale.bind(NS)
+        let resolveActivityReady
+        const activityReady = new Promise(resolve => { resolveActivityReady = resolve })
+        let activityFace
+        let disposedClient = false
+        let disposeActivityMount
+        let disposeActivityInject
+        if (typeof ctx.remote?.$mount === 'function') {
+          void ctx.remote.$mount(AGENT_ACTIVITY_REMOTE).then(dispose => {
+            disposeActivityMount = dispose
+            if (disposedClient) return
+            // The mounted namespace is a dynamically registered service. Read it
+            // through inject; an un-injected property access throws in Cordis.
+            if (typeof ctx.inject === 'function') {
+              disposeActivityInject = ctx.inject(['remote.codexCliAgentActivity'], scope => {
+                if (disposedClient) return
+                activityFace = scope.remote.codexCliAgentActivity
+                resolveActivityReady()
+              })
+            } else {
+              activityFace = ctx.remote.codexCliAgentActivity
+              resolveActivityReady()
+            }
+          }).catch(() => { resolveActivityReady() })
+        } else {
+          resolveActivityReady()
+        }
+        const readActivity = (request, signal) => activityReady.then(() => activityFace === undefined
+          ? { ok: false, error: { code: 'gateway/internal', message: 'agent activity is unavailable' } }
+          : activityFace.read(request, signal))
+        ctx.effect(() => () => {
+          disposedClient = true
+          activityFace = undefined
+          resolveActivityReady()
+          if (typeof disposeActivityInject === 'function') void disposeActivityInject()
+          if (typeof disposeActivityMount === 'function') void disposeActivityMount()
+        }, 'codex-cli agent activity remote')
         // Bound here so the component never touches a service getter during
         // render: an un-injected namespace throws at property access. A failure
         // here must not stop the section from registering — the panel reports it
@@ -1287,6 +1541,14 @@ window.__ModuleLoader__.load({
           // ids come from the settings value, not from `config`.
           inject: () => ({ t, settings: settingsFace, models: modelsFace }),
         }, SectionEntry)))
+
+        ctx.effect(() => ctx.slots.inject('conversation.chat.turnTail', () => ctx.slots.register({
+          name: 'conversation.chat.turnTail',
+          id: NS,
+          order: 30,
+          label: () => t('agentSteps'),
+          inject: () => ({ t, readActivity }),
+        }, AgentStepsTail)), 'codex-cli agent activity turn tail')
       },
     }
   },

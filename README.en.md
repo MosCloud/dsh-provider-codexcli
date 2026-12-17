@@ -8,10 +8,17 @@ screen, no API key.
 
 ## Three things to know before installing
 
-**This is a model, not an agent.** It has no harness tools. It does have Codex's own
+**`codex-cli-chat` is a model, not an agent.** It has no harness tools. It does have Codex's own
 command tool, which runs under Codex's sandbox at whatever file policy the conversation is
 set to. If you want a model that drives DSH's tools, use a provider route; this one answers,
 and runs commands when the task needs it.
+
+Version 0.2.0 also provides `codex-cli-agent` for a parent DSH Agent to delegate a local
+Codex CLI child through `subagent_codex_local`. The child runs under the `codex-agent`
+tool-free preset and uses Codex-native tools without receiving DSH tools; the parent model
+must itself support DSH tool calls. The child appears in DSH's Subagents panel, and
+completed turns show a collapsible bounded `commandExecution` / `fileChange` summary at the
+turn tail.
 
 **Its work happens outside the harness.** Whatever it runs is executed by Codex's own system
 sandbox. It does not pass through harness approvals, and DSH's log records the answer rather
@@ -70,7 +77,10 @@ Then enable it, one of two ways — **not both**:
   ```
 
   `routes` has to be spelled out: its default is empty, and a route that is not declared is
-  not served.
+  not served. The manual example above enables only `codex-cli-chat` and installs no activity
+  storage/Remote. For the complete out-of-the-box setup (also adding `codex-cli-agent`, the
+  `codex-agent` preset and `subagent_codex_local` tool row), use the Bundle path or declare
+  the full set from the package's `cordis.patch.yml`.
 
 The package carries its own insertion of the same row. Doing both registers the route twice,
 which the patch file itself warns is how one route's state leaks into another. If the bundle
@@ -107,13 +117,18 @@ them.
 **Ticking nothing means every model is available**, not none — the same convention the
 harness uses elsewhere.
 
+The settings page lists the routes that are actually registered. `codex-cli-chat` and
+`codex-cli-agent` each have a short localized help line describing ordinary chat versus
+delegated child use and the DSH-tool boundary; a chat-only profile shows no fictional Agent
+row, and custom route ids keep their own id and display name without invented help.
+
 **Third-party profile prompt injection is off by default**: recognized third-party plugin
 prompts are not sent to Codex. Enable it explicitly in Settings to forward them; only the
 exact recognized third-party profile system sections change, while unknown sections,
 official prompts, project instructions and IM context remain untouched. It takes effect
 on the next turn and may recreate the current Codex thread.
 
-The page header shows the current plugin version (for example `v0.1.4`), identifying the
+The page header shows the current plugin version (for example `v0.2.0`), identifying the
 loaded client build rather than the DSH or Codex CLI version. The value is synced from
 `package.json` into the client by `npm run build`.
 
@@ -140,6 +155,25 @@ follow-ups do not query the latest CLI turn, so concurrent or prior changes by a
 Codex client may not be noticed; external-change protection applies only where a cold
 restore/resume or pre-retirement readback actually verifies and finds a mismatch.
 
+`codex-cli-agent` accepts only DSH subagent sessions for ordinary requests (ordinary and
+sessionless requests are rejected before RPC); auxiliary purposes remain ephemeral. The
+agent model must be present and enabled in the Codex catalog; `gpt-6.3-astra` is the
+explicit configurable default. Agent mode aggregates agentMessages by item ID and delivers
+one determined final answer only after successful terminal completion (prefer
+`final_answer`, else the last non-commentary; commentary-only is an error). DSH automatic
+retry is disabled so native tool side effects are not replayed; cancellation is best-effort
+and does not roll back executed changes. The original `codex-cli-chat` projection,
+streaming, retry and thread behavior is unchanged.
+
+Native steps persist only bounded safe summaries (executable name, file-change count,
+state/time and omitted count; no full arguments, output, patches, paths or reasoning) in
+the plugin's own `storageDomain`, never DSH session events, with per-turn limits of 50
+steps / 256 characters / 64 KiB. A session-resource-authorized read-only Remote serves the
+client, which renders a collapsible `conversation.chat.turnTail` for completed child turns.
+Store/read failures degrade display only and never affect the final answer, binding or
+session recovery. Profiles without a preset registry keep `codex-cli-chat` usable while
+the optional agent rows wait for the registry.
+
 Normal chat projects DSH-injected context by structure: unavailable DSH tool, CUA, PTC and
 skill-catalog instructions are omitted, while real tasks, subagent identity/reporting duties,
 project instructions, compact checkpoints and tool results are retained. Unknown custom
@@ -165,7 +199,7 @@ sections. See
 ## Development
 
 ```bash
-npm run verify            # 29 steps: typecheck, build, protocol/lifecycle probes, context projection, gates, upgrade-tool self-test, package shape, fixture digests
+npm run verify            # 34 steps: typecheck, build, protocol/lifecycle and v0.2 offline probes, context projection, gates, upgrade-tool self-test, package shape, fixture digests
 npm run smoke             # starts a real codex child and reads its model catalogue (no model inference)
 npm run upgrade:audit     # static candidate protocol audit (no repo writes, no model calls)
 npm run upgrade:check     # static audit + real handshake; add -- --live for one isolated model turn (uses quota)

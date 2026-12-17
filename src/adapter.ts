@@ -21,6 +21,12 @@ import type {
 import type { ResolvedRetryPolicy } from '@deepseek-ai/dsh-llm'
 import type { CodexAppServer } from './appserver.ts'
 import { rpcMessage } from './appserver.ts'
+import { AgentAnswerCollector, type AgentMessagePhase } from './agent-answer.ts'
+import {
+  activityStepFromItem,
+  type ActivityTurnState,
+  type AgentActivitySink,
+} from './agent-activity.ts'
 import {
   assistantDigest, assertHistoryEncodable, isPersistedBinding, messageDigest, projectedHistoryDigest,
   type PersistedBinding, type PersistedBindings,
@@ -68,11 +74,16 @@ const ABORT_GRACE_MS = 1_000
  */
 export const DEFAULT_IDLE_TIMEOUT_MS = 1_800_000
 
+/** Explicit execution contract for a registered route. */
+export type RouteMode = 'chat' | 'agent'
+
 /** Route settings this adapter needs. */
 export interface RouteProfile {
   readonly provider: string
   readonly displayName: string
   readonly serviceTier: string
+  /** Omitted means the original chat route. */
+  readonly mode?: RouteMode
 }
 
 /**
@@ -149,6 +160,10 @@ export interface RouteRuntime {
   } | undefined
   /** Known Session header origin; undefined means metadata is unavailable. */
   readonly sessionRole?: (sessionId: string | undefined) => SessionRole | undefined
+  /** Current DSH turn number from the live Session projection; undefined when unavailable. */
+  readonly sessionTurn?: (sessionId: string | undefined) => number | undefined
+  /** Display-only activity sink for agent turns; absent in chat and isolated probes. */
+  readonly activity?: AgentActivitySink
   /**
    * The child to talk to, started if it is not running.
    *
@@ -208,7 +223,7 @@ interface TurnSurface {
  * binding up from `options.sessionId` on its own.
  */
 interface TurnExecution {
-  readonly mode: 'chat' | 'auxiliary'
+  readonly mode: 'chat' | 'agent' | 'auxiliary'
   readonly threadId: string
   readonly text: string
   readonly surface: TurnSurface
@@ -437,7 +452,7 @@ export class CodexChatAdapter extends LlmAdapter {
     // thread holding duplicate turns the session log knows nothing about.
     return resolveRetryPolicy({
       mode: 'normal',
-      maxRetries: 2,
+      maxRetries: this.profile.mode === 'agent' ? 0 : 2,
       retryableCodes: ['SERVER', 'TIMEOUT', 'TRANSPORT'],
     }, `codex-cli: route "${this.profile.provider}" retryPolicy`)
   }
@@ -485,10 +500,26 @@ export class CodexChatAdapter extends LlmAdapter {
       try {
         await this.runtime.ensureServer()
         await this.catalog.ensureFilled()
-      } catch {
+      } catch (error) {
+        if (this.profile.mode === 'agent') {
+          throw error instanceof LlmError
+            ? error
+            : new LlmError(`codex-cli-agent: model catalog is unavailable: ${describe(error)}`, 'SERVER')
+        }
         // Keep the unknown-model fallback below; do not turn capability
         // inspection into a duplicate startup failure path.
       }
+    }
+    if (this.profile.mode === 'agent') {
+      this.assertModelEnabled(model)
+      const strict = this.catalog.resolve(provider, model)
+      if (strict === undefined) {
+        throw new LlmError(
+          `codex-cli-agent: model "${model}" is not in the Codex catalog; choose an available model for the agent tool`,
+          'MODEL_UNSUPPORTED',
+        )
+      }
+      return Promise.resolve(strict)
     }
     const resolved = this.catalog.resolve(provider, model)
     if (resolved !== undefined) return Promise.resolve(resolved)
@@ -523,6 +554,13 @@ export class CodexChatAdapter extends LlmAdapter {
       return
     }
     const sessionId = options.sessionId
+    const sessionRole = sessionId === undefined ? undefined : this.runtime.sessionRole?.(sessionId)
+    if (this.profile.mode === 'agent' && sessionRole !== 'subagent') {
+      throw new LlmError(
+        'codex-cli-agent accepts only DSH subagent sessions; ordinary and sessionless requests are not supported on this route',
+        'INVALID_REQUEST',
+      )
+    }
     const coordinator = this.runtime.sessionCoordinator
     let lease: SessionLease | undefined
     if (sessionId !== undefined) {
@@ -550,8 +588,9 @@ export class CodexChatAdapter extends LlmAdapter {
       let projected: ProjectedChatRequest
       try {
         projected = projectChatRequest(request, {
-          sessionRole: sessionId === undefined ? 'ordinary' : this.runtime.sessionRole?.(sessionId),
+          sessionRole: sessionId === undefined ? 'ordinary' : sessionRole,
           injectThirdPartyProfile,
+          route: this.profile.mode === 'agent' ? 'agent' : 'chat',
         })
       } catch (error) {
         projectionFailure(error)
@@ -641,7 +680,7 @@ export class CodexChatAdapter extends LlmAdapter {
     }
     this.assertCoordinatorWritable(options.sessionId)
     yield* this.executeTurn(server, options, {
-      mode: 'chat',
+      mode: this.profile.mode === 'agent' ? 'agent' : 'chat',
       threadId,
       text: pending.text,
       surface,
@@ -665,6 +704,8 @@ export class CodexChatAdapter extends LlmAdapter {
   ): AsyncIterable<StreamChunk> {
     const { threadId, surface, binding, bindingKey, frontier } = execution
     const inputText = execution.text
+    const agentMode = execution.mode === 'agent'
+    const answers = agentMode ? new AgentAnswerCollector() : undefined
     const signal = options.signal
     const isAborted = (): boolean => signal?.aborted === true
     // A fresh chat thread is already in the pool before this point. If the
@@ -679,6 +720,23 @@ export class CodexChatAdapter extends LlmAdapter {
     let usage: TokenUsage | undefined
     let terminal: FinishReason | undefined
     let failure: unknown
+    let activityTurn: {
+      readonly sessionId: string
+      readonly turn: number
+      readonly codexThreadId: string
+      readonly codexTurnId: string
+    } | undefined
+    let activityFinished = false
+
+    const finishActivity = (state: Exclude<ActivityTurnState, 'running'>, at: number): void => {
+      if (!agentMode || activityTurn === undefined || activityFinished) return
+      activityFinished = true
+      try {
+        this.runtime.activity?.finishTurn({ ...activityTurn, state, at })
+      } catch (error) {
+        this.logger?.warn(`codex-cli: agent activity sink failed: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
 
     const queue: string[] = []
     let wake: (() => void) | undefined
@@ -728,6 +786,15 @@ export class CodexChatAdapter extends LlmAdapter {
       if (!belongsToTurn(method, params)) return
       switch (method) {
         case 'item/agentMessage/delta': {
+          if (agentMode) {
+            if (done) return
+            const itemId = params['itemId']
+            const delta = params['delta']
+            if (typeof itemId === 'string' && typeof delta === 'string') {
+              answers?.noteDelta(itemId, delta)
+            }
+            return
+          }
           // One agentMessage item per chat turn is what this route has only ever seen, so
           // every delta belongs to the same block. If a turn ever carries more than one,
           // they would run together here; `item/completed` carries the whole text and is
@@ -737,6 +804,45 @@ export class CodexChatAdapter extends LlmAdapter {
           if (typeof delta === 'string' && delta.length > 0) {
             queue.push(delta)
             wake?.()
+          }
+          return
+        }
+        case 'item/completed': {
+          if (!agentMode || done) return
+          const item = params['item']
+          if (typeof item !== 'object' || item === null) return
+          const value = item as Record<string, unknown>
+          if (value['type'] === 'agentMessage') {
+            const itemId = value['id']
+            const completedText = value['text']
+            if (typeof itemId === 'string' && typeof completedText === 'string') {
+              const rawPhase = value['phase']
+              const phase: AgentMessagePhase | undefined = rawPhase === 'commentary'
+                || rawPhase === 'partial_answer' || rawPhase === 'final_answer'
+                ? rawPhase
+                : undefined
+              answers?.noteCompleted(itemId, completedText, phase)
+            }
+          }
+          const step = activityStepFromItem(item)
+          if (step !== undefined && activityTurn !== undefined) {
+            try {
+              this.runtime.activity?.step({ ...activityTurn, step, at: Date.now() })
+            } catch (error) {
+              this.logger?.warn(`codex-cli: agent activity sink failed: ${error instanceof Error ? error.message : String(error)}`)
+            }
+          }
+          return
+        }
+        case 'item/started': {
+          if (!agentMode || done) return
+          const step = activityStepFromItem(params['item'])
+          if (step !== undefined && activityTurn !== undefined) {
+            try {
+              this.runtime.activity?.step({ ...activityTurn, step, at: Date.now() })
+            } catch (error) {
+              this.logger?.warn(`codex-cli: agent activity sink failed: ${error instanceof Error ? error.message : String(error)}`)
+            }
           }
           return
         }
@@ -837,9 +943,22 @@ export class CodexChatAdapter extends LlmAdapter {
         dispatch(method, params)
       })
       turnId = await this.startTurn(
-        server, threadId, inputText, options, signal, surface, binding, execution.mode === 'chat',
+        server, threadId, inputText, options, signal, surface, binding, execution.mode !== 'auxiliary',
       )
       activeTurnId = turnId
+      if (agentMode && options.sessionId !== undefined) {
+        try {
+          const dshTurn = this.runtime.sessionTurn?.(options.sessionId)
+          if (typeof dshTurn === 'number' && Number.isInteger(dshTurn) && dshTurn > 0) {
+            activityTurn = {
+              sessionId: options.sessionId, turn: dshTurn, codexThreadId: threadId, codexTurnId: turnId,
+            }
+            this.runtime.activity?.startTurn({ ...activityTurn, startedAt: Date.now() })
+          }
+        } catch (error) {
+          this.logger?.warn(`codex-cli: agent activity sink failed: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
       signal?.addEventListener('abort', onAbort, { once: true })
       // Replay in arrival order, now that the id is known: anything buffered was filtered by
       // thread (and, where the frame carried one, by turn) on the way in.
@@ -857,7 +976,7 @@ export class CodexChatAdapter extends LlmAdapter {
 
       // Inside the try on purpose: a consumer can walk away at the very first chunk, and
       // the cleanup below is what stops a turn nobody will read.
-      yield { type: 'block-start', index: 0, blockType: 'text' }
+      if (!agentMode) yield { type: 'block-start', index: 0, blockType: 'text' }
       while (true) {
         if (isAborted()) onAbort()
         while (queue.length > 0) {
@@ -932,9 +1051,27 @@ export class CodexChatAdapter extends LlmAdapter {
           'TRANSPORT',
         )
       }
+      if (agentMode && terminal?.kind === 'stop' && !isAborted()) {
+        const finalText = answers?.selectFinalAnswer()
+        if (finalText === undefined || finalText.length === 0) {
+          throw new LlmError(
+            'codex-cli: agent turn completed without a usable final assistant answer',
+            EMPTY_RESPONSE_CODE,
+          )
+        }
+        text = finalText
+        finishActivity('completed', Date.now())
+        yield { type: 'block-start', index: 0, blockType: 'text' }
+        yield { type: 'text-delta', index: 0, text }
+      }
     } finally {
       unsubscribe?.()
       signal?.removeEventListener('abort', onAbort)
+      finishActivity(
+        terminal?.kind === 'aborted' || isAborted() ? 'interrupted'
+          : terminal?.kind === 'error' || failure !== undefined || terminal?.kind === 'stop' ? 'failed' : 'unknown',
+        Date.now(),
+      )
       if (!done) {
         // The consumer walked away, the signal fired, or the request never started:
         // nobody will read this turn, so it is stopped instead of running to completion

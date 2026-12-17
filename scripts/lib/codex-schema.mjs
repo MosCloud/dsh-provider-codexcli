@@ -36,6 +36,8 @@ export const REQUEST_SCHEMAS = Object.freeze({
 
 export const NOTIFICATION_SCHEMAS = Object.freeze({
   'item/agentMessage/delta': 'AgentMessageDeltaNotification',
+  'item/started': 'ItemStartedNotification',
+  'item/completed': 'ItemCompletedNotification',
   'turn/completed': 'TurnCompletedNotification',
   'thread/tokenUsage/updated': 'ThreadTokenUsageUpdatedNotification',
   error: 'ErrorNotification',
