@@ -1,0 +1,436 @@
+#!/usr/bin/env node
+// S5: completed-turn renderer and client mount of the read-only activity RPC.
+import { readFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import vm from 'node:vm'
+import { Context } from '@deepseek-ai/cordis'
+import * as TypertClient from '@deepseek-ai/dsh-typert-registry/client'
+import * as GatewayClient from '@deepseek-ai/dsh-api-gateway/client'
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
+const src = readFileSync(join(root, 'client.js'), 'utf8')
+let failed = 0
+const check = (ok, label, detail = '') => {
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}${detail === '' ? '' : `  ${detail}`}`)
+  if (!ok) failed += 1
+}
+
+const activeRunner = { current: undefined }
+const makeElement = (type, props, ...children) => ({
+  type,
+  props: { ...(props ?? {}), children: children.length <= 1 ? children[0] : children },
+})
+const React = {
+  createElement: makeElement,
+  Component: class Component {},
+  useState(initial) {
+    const runner = activeRunner.current
+    const index = runner.index++
+    if (!(index in runner.states)) runner.states[index] = typeof initial === 'function' ? initial() : initial
+    const set = value => {
+      runner.states[index] = typeof value === 'function' ? value(runner.states[index]) : value
+    }
+    return [runner.states[index], set]
+  },
+  useEffect(fn, deps) {
+    const runner = activeRunner.current
+    const index = runner.index++
+    const previous = runner.effects.get(index)
+    const changed = previous === undefined || deps === undefined || deps.length !== previous.deps.length
+      || deps.some((value, i) => !Object.is(value, previous.deps[i]))
+    if (changed) runner.pending.push({ index, fn, deps })
+  },
+  useRef(value) {
+    const runner = activeRunner.current
+    const index = runner.index++
+    if (!(index in runner.states)) runner.states[index] = { current: value }
+    return runner.states[index]
+  },
+  useCallback: fn => fn,
+}
+const sandbox = {
+  window: { __ModuleLoader__: { load(entry) { sandbox.entry = entry } }, localStorage: { getItem: () => null, setItem() {}, removeItem() {} } },
+  console, JSON, Object, Array, String, Number, Boolean, Error, TypeError, Math, Date, Symbol, Reflect, Promise, Set, Map,
+  AbortController, setTimeout, clearTimeout,
+}
+sandbox.globalThis = sandbox
+vm.createContext(sandbox)
+vm.runInContext(src, sandbox, { filename: 'client.js' })
+const mod = sandbox.entry.factory(name => {
+  if (name === 'react') return React
+  throw new Error(`unexpected require: ${name}`)
+})
+
+const registrations = []
+let remoteRead
+let contribution
+const remoteCalls = []
+const ctx = {
+  locale: { register: () => () => {}, bind: () => key => key },
+  effect(fn) { return fn() },
+  slots: {
+    inject: (_key, callback) => callback(),
+    register: (options, component) => { registrations.push({ options, component }); return () => {} },
+  },
+  remote: {
+    async $mount(value) {
+      contribution = value
+      ctx.remote.codexCliAgentActivity = {
+        read: async (request, signal) => {
+          remoteCalls.push({ request, hasSignal: signal !== undefined })
+          return remoteRead(request, signal)
+        },
+      }
+      return () => {}
+    },
+  },
+}
+mod.apply(ctx)
+await new Promise(resolve => setTimeout(resolve, 0))
+
+const tail = registrations.find(entry => entry.options?.name === 'conversation.chat.turnTail')
+check(tail !== undefined && tail.options.id === 'dsh-provider-codexcli' && tail.options.order === 30,
+  'client registers a fresh conversation.chat.turnTail contribution')
+const descriptor = contribution?.descriptors?.[0]
+check(contribution?.package === 'dsh-provider-codexcli' && descriptor?.namespace === 'codexCliAgentActivity'
+  && descriptor?.method === 'read' && descriptor?.invocation?.kind === 'direct'
+  && descriptor?.cancellation?.parameter === 'signal' && descriptor?.parameters?.[0]?.wire === 'request'
+  && descriptor?.parameters?.[0]?.codec?.mode === 'strict' && descriptor?.result?.mode === 'strict',
+'client mounts one strict, cancellable session-read descriptor', JSON.stringify({ package: contribution?.package, descriptor }))
+
+class Runner {
+  constructor(component) {
+    this.component = component
+    this.states = []
+    this.effects = new Map()
+    this.pending = []
+    this.index = 0
+    this.cleanups = []
+  }
+  render(props) {
+    activeRunner.current = this
+    this.index = 0
+    this.pending = []
+    const tree = this.component(props)
+    for (const effect of this.pending) {
+      const old = this.effects.get(effect.index)
+      if (typeof old?.cleanup === 'function') old.cleanup()
+      const cleanup = effect.fn()
+      this.effects.set(effect.index, { deps: effect.deps ?? [], cleanup })
+    }
+    activeRunner.current = undefined
+    return tree
+  }
+  dispose() {
+    for (const effect of this.effects.values()) if (typeof effect.cleanup === 'function') effect.cleanup()
+  }
+}
+const flush = () => new Promise(resolve => setTimeout(resolve, 0))
+function texts(node, out = []) {
+  if (node === null || node === undefined || typeof node === 'boolean') return out
+  if (typeof node === 'string' || typeof node === 'number') { out.push(String(node)); return out }
+  if (Array.isArray(node)) { for (const child of node) texts(child, out); return out }
+  if (typeof node === 'object') texts(node.props?.children, out)
+  return out
+}
+function findType(node, type, out = []) {
+  if (node === null || node === undefined || typeof node !== 'object') return out
+  if (Array.isArray(node)) { for (const child of node) findType(child, type, out); return out }
+  if (node.type === type) out.push(node)
+  findType(node.props?.children, type, out)
+  return out
+}
+const inject = tail.options.inject()
+const t = inject.t
+const props = (sessionId, turn, extra = {}) => {
+  const { origin = 'subagent', ...rest } = extra
+  return {
+    t, readActivity: inject.readActivity, sessionId, turn,
+    useSessions: selector => selector({ byId: { [sessionId]: { origin } } }),
+    ...rest,
+  }
+}
+
+// Unavailable and empty states do not throw or render a tool card.
+remoteRead = async () => ({ ok: false, error: { code: 'gateway/internal', message: 'offline' } })
+{
+  const runner = new Runner(tail.component)
+  runner.render(props('s-unavailable', { turn: 1, status: 'closed' }))
+  await flush()
+  const tree = runner.render(props('s-unavailable', { turn: 1, status: 'closed' }))
+  check(texts(tree).join(' ').includes('agentStepsUnavailable'), 'failed host read degrades to an unavailable message')
+  runner.dispose()
+}
+
+// Completed summary: collapsed by default, expandable, safe labels only.
+const SECRET_RECORD = {
+  version: 1, sessionId: 's-ready', turn: 2, codexThreadId: 'th', codexTurnId: 'u', state: 'completed',
+  startedAt: 1, completedAt: 5, omittedSteps: 1,
+  steps: [
+    { id: 'c', kind: 'command', label: 'echo', state: 'completed', startedAt: 2, completedAt: 3 },
+    { id: 'f', kind: 'fileChange', label: '1 file changed', state: 'failed', startedAt: 2, completedAt: 4 },
+  ],
+  command: 'SECRET_COMMAND', output: 'SECRET_OUTPUT', diff: 'SECRET_DIFF',
+}
+remoteRead = async (request) => ({
+  ok: true,
+  value: { available: true, turns: request.sessionId === 's-ready' ? [SECRET_RECORD] : [] },
+})
+{
+  const runner = new Runner(tail.component)
+  const first = runner.render(props('s-ready', { turn: 2, status: 'closed' }))
+  await flush()
+  const tree = runner.render(props('s-ready', { turn: 2, status: 'closed' }))
+  const buttons = findType(tree, 'button')
+  const collapsedText = texts(tree).join(' ')
+  check(buttons.length === 1 && buttons[0].props['aria-expanded'] === false
+    && collapsedText.includes('agentSteps · 3 · turnStateCompleted'),
+  'completed turn renders one collapsed button with step count and turn state', collapsedText)
+  buttons[0].props.onClick()
+  const openTree = runner.render(props('s-ready', { turn: 2, status: 'closed' }))
+  const openText = texts(openTree).join(' ')
+  check(openText.includes('echo') && openText.includes('1 file changed')
+    && openText.includes('stepStateCompleted') && openText.includes('stepStateFailed')
+    && openText.includes('agentStepsOmitted: 1') && !openText.includes('SECRET'),
+  'expanded summary shows safe labels/statuses/omitted count and no raw activity', openText)
+  check(openTree.props.children[0].props['aria-expanded'] === true
+    && findType(openTree, 'span').some(span => String(span.props?.style?.color).includes('--dsw-alias-state-error-primary')),
+  'expanded state and failed-step color follow the host theme')
+  runner.dispose()
+}
+
+// Empty/missing turn and running records are hidden; closed-turn only.
+remoteRead = async () => ({ ok: true, value: { available: true, turns: [] } })
+{
+  const runner = new Runner(tail.component)
+  runner.render(props('s-empty', { turn: 1, status: 'closed' }))
+  await flush()
+  const tree = runner.render(props('s-empty', { turn: 1, status: 'closed' }))
+  check(tree === null, 'no matching summary renders nothing')
+  runner.dispose()
+}
+remoteRead = async () => ({ ok: false, error: {} })
+{
+  const runner = new Runner(tail.component)
+  const tree = runner.render(props('s-open', { turn: 3, status: 'open' }))
+  check(tree === null, 'open turn never requests or renders a completed summary')
+  runner.dispose()
+}
+{
+  let requested = false
+  remoteRead = async () => { requested = true; return { ok: true, value: { available: true, turns: [] } } }
+  const runner = new Runner(tail.component)
+  const tree = runner.render(props('ordinary-chat', { turn: 1, status: 'closed' }, { origin: 'ordinary' }))
+  await flush()
+  check(tree === null && requested === false, 'ordinary chat turns never call the agent activity RPC')
+  runner.dispose()
+}
+
+// Switching sessions never paints the previous session's summary, even before
+// the new request resolves.
+{
+  const resolvers = new Map()
+  remoteRead = (request) => new Promise(resolve => {
+    resolvers.set(request.sessionId, () => resolve({
+      ok: true,
+      value: { available: true, turns: [{ ...SECRET_RECORD, sessionId: request.sessionId, turn: 1, steps: [
+        { id: 'x', kind: 'command', label: request.sessionId === 's-A' ? 'A_COMMAND' : 'B_COMMAND', state: 'completed', startedAt: 1, completedAt: 2 },
+      ], omittedSteps: 0 }] },
+    }))
+  })
+  const runner = new Runner(tail.component)
+  runner.render(props('s-A', { turn: 1, status: 'closed' }))
+  await flush()
+  resolvers.get('s-A')()
+  await flush()
+  const aTree = runner.render(props('s-A', { turn: 1, status: 'closed' }))
+  const aButton = findType(aTree, 'button')[0]
+  aButton.props.onClick()
+  const aOpen = runner.render(props('s-A', { turn: 1, status: 'closed' }))
+  check(texts(aOpen).join(' ').includes('A_COMMAND'), 'session A displays its own activity')
+  const stale = runner.render(props('s-B', { turn: 1, status: 'closed' }))
+  check(stale === null, 'switching Session hides the previous session summary while loading')
+  await flush()
+  resolvers.get('s-B')()
+  await flush()
+  const bTree = runner.render(props('s-B', { turn: 1, status: 'closed' }))
+  const bText = texts(bTree).join(' ')
+  check(bText.includes('B_COMMAND') && !bText.includes('A_COMMAND'), 'session B shows only its own loaded activity')
+  runner.dispose()
+}
+
+// Cache: same-session turn reuses a read; a newer turn refreshes once.
+{
+  let calls = 0
+  remoteRead = async (request) => {
+    calls += 1
+    return request.sessionId === 's-cache'
+      ? { ok: true, value: { available: true, turns: [{ ...SECRET_RECORD, sessionId: 's-cache', turn: calls === 1 ? 1 : 2 }] } }
+      : { ok: true, value: { available: true, turns: [] } }
+  }
+  const one = new Runner(tail.component)
+  one.render(props('s-cache', { turn: 1, status: 'closed' }))
+  await flush()
+  one.render(props('s-cache', { turn: 1, status: 'closed' }))
+  const two = new Runner(tail.component)
+  two.render(props('s-cache', { turn: 1, status: 'closed' }))
+  await flush()
+  const afterReuse = calls
+  two.render(props('s-cache', { turn: 2, status: 'closed' }))
+  await flush()
+  const afterNewTurn = calls
+  one.dispose(); two.dispose()
+  check(afterReuse === 1, 'same-session cached activity is reused', JSON.stringify({ calls: afterReuse }))
+  check(afterNewTurn === 2, 'a newer completed turn refreshes the session activity once', JSON.stringify({ calls: afterNewTurn }))
+}
+
+// A running snapshot cached while reading an earlier turn must not suppress the
+// newly completed turn's refresh.
+{
+  let calls = 0
+  remoteRead = async (request) => {
+    calls += 1
+    const turn1 = { ...SECRET_RECORD, sessionId: 's-running-cache', turn: 1, state: 'completed', steps: [
+      { id: 'one', kind: 'command', label: 'FIRST', state: 'completed', startedAt: 1, completedAt: 2 },
+    ], omittedSteps: 0 }
+    const turn2 = calls === 1
+      ? { ...SECRET_RECORD, sessionId: 's-running-cache', turn: 2, state: 'running', steps: [], completedAt: undefined, omittedSteps: 0 }
+      : { ...SECRET_RECORD, sessionId: 's-running-cache', turn: 2, state: 'completed', steps: [
+        { id: 'two', kind: 'command', label: 'SECOND', state: 'completed', startedAt: 3, completedAt: 4 },
+      ], omittedSteps: 0 }
+    return { ok: true, value: { available: true, turns: [turn1, turn2] } }
+  }
+  const first = new Runner(tail.component)
+  first.render(props('s-running-cache', { turn: 1, status: 'closed' }))
+  await flush()
+  const firstTree = first.render(props('s-running-cache', { turn: 1, status: 'closed' }))
+  check(texts(firstTree).join(' ').includes('1 · turnStateCompleted') && calls === 1,
+    'first completed turn reads a snapshot that still contains a running next turn')
+  const second = new Runner(tail.component)
+  second.render(props('s-running-cache', { turn: 2, status: 'closed' }))
+  await flush()
+  const secondTree = second.render(props('s-running-cache', { turn: 2, status: 'closed' }))
+  check(calls === 2 && secondTree !== null && texts(secondTree).join(' ').includes('1 · turnStateCompleted'),
+    'completed next turn ignores cached running record and refreshes once', JSON.stringify({ calls, text: texts(secondTree).join(' ') }))
+  first.dispose(); second.dispose()
+}
+
+// Concurrent ascending turn tails share one full-session read.
+{
+  let calls = 0
+  let release
+  remoteRead = () => {
+    calls += 1
+    return new Promise(resolve => { release = () => resolve({
+      ok: true, value: { available: true, turns: Array.from({ length: 12 }, (_, i) => ({
+        ...SECRET_RECORD, sessionId: 's-concurrent', turn: i + 1,
+      })) },
+    }) })
+  }
+  const runners = Array.from({ length: 12 }, () => new Runner(tail.component))
+  runners.forEach((runner, i) => runner.render(props('s-concurrent', { turn: i + 1, status: 'closed' })))
+  await flush()
+  release()
+  await flush()
+  check(calls === 1, '12 concurrent ascending turn tails issue one session read', JSON.stringify({ calls }))
+  const rendered = runners.map((runner, i) => runner.render(props('s-concurrent', { turn: i + 1, status: 'closed' })))
+  check(rendered.every(tree => tree !== null), 'all concurrent turn tails receive the shared result')
+  runners.forEach(runner => runner.dispose())
+}
+
+// One consumer unmounting does not abort a shared request still needed by another.
+{
+  let sharedSignal
+  let release
+  remoteRead = (_request, signal) => {
+    sharedSignal = signal
+    return new Promise(resolve => { release = () => resolve({
+      ok: true, value: { available: true, turns: [{ ...SECRET_RECORD, sessionId: 's-shared', turn: 1 }] },
+    }) })
+  }
+  const first = new Runner(tail.component)
+  const second = new Runner(tail.component)
+  first.render(props('s-shared', { turn: 1, status: 'closed' }))
+  second.render(props('s-shared', { turn: 1, status: 'closed' }))
+  await flush()
+  first.dispose()
+  check(sharedSignal?.aborted === false, 'unmounting one consumer keeps shared request alive for the other')
+  release()
+  await flush()
+  const tree = second.render(props('s-shared', { turn: 1, status: 'closed' }))
+  check(tree !== null && !sharedSignal.aborted, 'remaining consumer renders from the shared request')
+  second.dispose()
+}
+
+// The component only issues a read scoped to its own session and cancels on unmount.
+{
+  let signalSeen
+  remoteRead = (request, signal) => {
+    signalSeen = { sessionId: request.sessionId, signal }
+    return new Promise(() => {})
+  }
+  const runner = new Runner(tail.component)
+  runner.render(props('s-owned', { turn: 1, status: 'closed' }))
+  await flush()
+  check(signalSeen?.sessionId === 's-owned' && signalSeen.signal.aborted === false, 'component reads only its own session with an abort signal')
+  runner.dispose()
+  check(signalSeen.signal.aborted === true, 'unmount aborts the pending activity read')
+}
+
+check(remoteCalls.length > 0 && remoteCalls.every(call => call.hasSignal === true),
+  'all client reads pass a cancellation signal')
+
+// Real Cordis + real Client Gateway: dynamically mounted namespace must be read
+// through ctx.inject, and the actual client method issues /api RPC with args.
+{
+  const realCtx = new Context()
+  const rpcCalls = []
+  const connection = {
+    interactions: 'none',
+    generation: { getSnapshot: () => undefined },
+    rpc: {
+      open: () => undefined,
+      call: async (path, endpoint, payload, signal) => {
+        rpcCalls.push({ path, endpoint, payload, hasSignal: signal !== undefined })
+        return {
+          ok: true,
+          value: {
+            available: true,
+            turns: [{ ...SECRET_RECORD, sessionId: payload?.args?.request?.sessionId ?? 'real-session', turn: 1 }],
+          },
+        }
+      },
+    },
+    openWebSocket: () => { throw new Error('no websocket expected') },
+    start: () => ({ stop() {} }),
+  }
+  realCtx.provide('connection', connection)
+  await realCtx.plugin(TypertClient)
+  await realCtx.plugin(GatewayClient)
+  realCtx.provide('locale', { register: () => () => {}, bind: () => key => key })
+  const realRegistrations = []
+  realCtx.provide('slots', {
+    inject: (_key, callback) => callback(),
+    register: (options, component) => { realRegistrations.push({ options, component }); return () => {} },
+  })
+  await realCtx.plugin({ name: 'v020-client-fixture', inject: ['slots', 'locale', 'remote'], apply: mod.apply })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  const realTail = realRegistrations.find(entry => entry.options?.name === 'conversation.chat.turnTail')
+  const realInject = realTail?.options.inject?.()
+  const realRead = realInject?.readActivity
+    ? await Promise.race([
+      realInject.readActivity({ sessionId: 'real-session' }, new AbortController().signal),
+      new Promise(resolve => setTimeout(() => resolve({ ok: false, error: { message: 'timeout' } }), 500)),
+    ])
+    : undefined
+  check(realRead?.ok === true && realRead.value?.turns?.[0]?.sessionId === 'real-session',
+    'real Cordis client reads through the injected dynamically-mounted namespace', JSON.stringify(realRead))
+  check(rpcCalls.length === 1 && rpcCalls[0].path === '/api'
+    && rpcCalls[0].endpoint === 'codexCliAgentActivity/read'
+    && rpcCalls[0].payload?.args?.request?.sessionId === 'real-session' && rpcCalls[0].hasSignal === true,
+  'mounted client method sends the expected scoped /api request', JSON.stringify(rpcCalls))
+  await realCtx.dispose?.()
+}
+console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)
+process.exitCode = failed === 0 ? 0 : 1

@@ -135,6 +135,32 @@ const steps = [
     args: ['probe/scripts/v012-context-projection-check.mjs'],
   },
   {
+    name: 'v0.2 agent route check',
+    command: process.execPath,
+    args: ['probe/scripts/v020-agent-route-check.mjs'],
+  },
+  {
+    name: 'v0.2 agent answer check',
+    command: process.execPath,
+    args: ['probe/scripts/v020-agent-answer-check.mjs'],
+  },
+  {
+    name: 'v0.2 agent activity check',
+    command: process.execPath,
+    args: ['probe/scripts/v020-agent-activity-check.mjs'],
+  },
+  {
+    // Real DSH runtime + fake Codex/parent backend: no model inference.
+    name: 'v0.2 agent integration check',
+    command: process.execPath,
+    args: ['probe/scripts/v020-agent-integration-check.mjs'],
+  },
+  {
+    name: 'v0.2 agent UI check',
+    command: process.execPath,
+    args: ['probe/scripts/v020-agent-ui-check.mjs'],
+  },
+  {
     // H staging, committed-only promote/retire, journal barriers, scope/user
     // takeover protection and no automatic delete/archive; fake server only.
     name: 'v0.1.1 display lifecycle check',

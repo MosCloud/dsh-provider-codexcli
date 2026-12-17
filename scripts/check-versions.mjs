@@ -451,6 +451,37 @@ async function checkEngines() {
   }
 }
 
+/** Runtime packages added for agent activity must match both the dev install and the running harness. */
+async function checkV020Dependencies() {
+  const pkg = await readJson(join(root, 'package.json'))
+  for (const name of [
+    '@deepseek-ai/dsh-storage-domain',
+    '@deepseek-ai/dsh-typert-protocol',
+    'zod',
+  ]) {
+    const declared = pkg.devDependencies?.[name]
+    const localPath = join(root, 'node_modules', name, 'package.json')
+    const installed = readInstalled(`node_modules/${name}/package.json`)
+    if (typeof declared !== 'string') {
+      problems.push(`${name}: v0.2 runtime dependency declaration is missing`)
+      continue
+    }
+    if (!existsSync(localPath)) {
+      problems.push(`${name}: v0.2 runtime dependency is not installed locally (run npm ci)`)
+      continue
+    }
+    const local = await readJson(localPath)
+    if (!satisfies(declared, local.version)) {
+      problems.push(`${name}: declared ${declared} does not admit local ${local.version}`)
+    }
+    if (installed === undefined) {
+      problems.push(`${name}: not present in the harness installation`)
+    } else if (installed.version !== local.version) {
+      problems.push(`${name}: local ${local.version} differs from harness ${installed.version}`)
+    }
+  }
+}
+
 /** The CLI version drives outbound user agent; schema anchor is part of this guard. */
 async function checkCodex() {
   const bin = codexBin()
@@ -485,6 +516,7 @@ if (INSTALL === undefined) {
 }
 
 await checkCompatibility()
+await checkV020Dependencies()
 await Promise.all([checkEngines(), checkCodex()])
 
 if (problems.length > 0) {

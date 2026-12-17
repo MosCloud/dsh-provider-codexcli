@@ -1,9 +1,8 @@
 # dsh-provider-codexcli bundle patch.
 #
-# This release registers the tool-free chat route only. Each route must be its
-# own adapter instance: LlmRuntime hands replayState across routes only when
-# both are served by the exact same instance, and sharing one would leak a
-# threadId from one route into another.
+# Each route must be its own adapter instance: LlmRuntime hands replayState
+# across routes only when both are served by the exact same instance, and
+# sharing one would leak a threadId from one route into another.
 - insert:
     - id: llm-codex-cli
       name: dsh-provider-codexcli
@@ -13,8 +12,49 @@
             displayName: OpenAI (Codex CLI) · Chat
             tools: false
             serviceTier: default
+          codex-cli-agent:
+            displayName: OpenAI (Codex CLI) · Agent
+            mode: agent
+            tools: false
+            serviceTier: default
         codexBin: null
         cwd: null
         modelCacheTtlMinutes: 60
         idleRecycleMinutes: 60
         maxThreads: 32
+    # Agent integration is optional: both rows wait for the preset registry so
+    # profiles without it keep the original chat route active without load errors.
+    # Do not replace a shipped parent preset.
+    - id: preset-codex-agent
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: codex-agent
+        name: Codex CLI · 本地子智能体
+        description: Local Codex CLI subagent using Codex-native tools.
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: ""
+          - id: agent-instructions
+            name: '@deepseek-ai/dsh-agent-instructions'
+            config:
+              maxBytes: 65536
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
+          - id: tool-registry-native
+            name: '@deepseek-ai/dsh-tool-registry-native'
+            config:
+              allow: []
+    - id: tool-subagent-codex-local
+      name: '@deepseek-ai/dsh-tool-subagent'
+      inject: [agentPresets]
+      config:
+        provider: spawn
+        toolName: subagent_codex_local
+        agentPreset: codex-agent
+        modelSelection: false
+        modelDiscovery: false
+        agentOptions:
+          provider: codex-cli-agent
+          model: gpt-6.3-astra

@@ -17,6 +17,9 @@ export const PROJECTION_POLICY_VERSION = 1
 
 export type SessionRole = 'subagent' | 'ordinary' | 'side' | 'rewind'
 
+/** Route whose prompt contract is being projected. */
+export type ProjectionRoute = 'chat' | 'agent'
+
 export interface ProjectionContext {
   /** Known Session header; undefined means metadata unavailable. */
   readonly sessionRole?: SessionRole
@@ -24,6 +27,8 @@ export interface ProjectionContext {
   readonly allowTemplateRoleFallback?: boolean
   /** Forward the recognized third-party profile sections; off by default. */
   readonly injectThirdPartyProfile?: boolean
+  /** Route-specific capability contract; omitted preserves the chat contract. */
+  readonly route?: ProjectionRoute
 }
 
 export type ProjectedMessage =
@@ -155,6 +160,16 @@ export const ROUTE_CAPABILITIES = [
   'report the limitation instead of attempting to work around it.',
 ].join('\n')
 
+/** Capability contract for the agent route; a distinct digest from the chat route. */
+export const AGENT_ROUTE_CAPABILITIES = [
+  '[Codex agent route capabilities]',
+  'This request uses the codex-cli-agent route inside DeepSeek Harness. DSH tools,',
+  'the DSH skill loader, DSH workflows, goals, schedules, and DSH-side approval or',
+  'sandbox escalation are not available to this model request. Codex-native tools operate',
+  'inside the Codex thread under the Codex sandbox policy sent for this turn. If an operation',
+  'is denied, report the limitation instead of attempting to work around it.',
+].join('\n')
+
 const SUBAGENT_DELEGATION_CONTRACT = [
   'You are working on a delegated task. Stay within its assigned task scope. Report your',
   'result, evidence, and unresolved limitations in your final reply. Messages',
@@ -232,6 +247,7 @@ const RUNTIME_DROP_SECTIONS: ReadonlySet<string> = new Set([
   'timeline:maintenance',
   'tool:subagent:depth',
   'tool:subagent_fork:depth',
+  'tool:subagent_codex_local:depth',
 ])
 
 function isDroppedSystemSection(name: string, injectThirdPartyProfile: boolean): boolean {
@@ -654,7 +670,7 @@ export function projectChatRequest(
   for (const text of opaqueLeading) baseParts.push(text)
   const roleContract = buildRoleContract(context, latestSnapshotSections)
   if (roleContract !== undefined && roleContract.length > 0) baseParts.push(roleContract)
-  baseParts.push(ROUTE_CAPABILITIES)
+  baseParts.push(context.route === 'agent' ? AGENT_ROUTE_CAPABILITIES : ROUTE_CAPABILITIES)
   const baseInstructions = baseParts.filter(part => part.length > 0).join('\n\n')
 
   const lastAssistantIndex = (() => {

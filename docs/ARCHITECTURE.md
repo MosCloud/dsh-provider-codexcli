@@ -6,16 +6,18 @@
 
 ## 1. 系统定位
 
-`dsh-provider-codexcli` 是 DeepSeek Harness（DSH）的一个 bundle 插件，注册一条默认模型路由
-`codex-cli-chat`：
+`dsh-provider-codexcli` 是 DeepSeek Harness（DSH）的一个 bundle 插件，默认注册两条模型路由：
+`codex-cli-chat`（纯聊天）与 `codex-cli-agent`（只供 DSH 委派的本地 Codex CLI 子会话执行）。
 
 - 复用本机已登录的 `codex` CLI 和订阅；
 - 不创建新的 OAuth/API key，不自行刷新 token；
 - 把 DSH 的 `LlmAdapter.stream()` 请求翻译成 `codex app-server --listen stdio://` 的 NDJSON
   JSON-RPC；
-- 它是**模型路由**，不是 DSH 工具型 agent：不读取 `options.tools`/`toolHistory`，不发送
+- 两条路由都是**模型路由**，不是 DSH 工具型 agent：不读取 `options.tools`/`toolHistory`，不发送
   `dynamicTools`，没有 DSH 工具回调循环；Codex CLI 自己的原生命令工具仍可能在 Codex 沙箱里
   运行，且不进入 DSH 审批/会话工具日志。
+- `codex-cli-agent` 的产品能力还依赖能调用 DSH 工具的父 Agent、`subagent_codex_local`
+  委派工具、DSH 本地 spawn 和 `codex-agent` preset；父用 `codex-cli-chat` 时不能调用该工具。
 
 插件的公开/随包文件名包括 `cordis.patch.yml`、`locale/*.json`、`icon.svg`、
 `client.js`、`lib/`、`docs/DETAIL.md`、`docs/CHANGELOG.md`、两个维护脚本以及中英文 README。
@@ -36,15 +38,25 @@ src/placement.ts    持久 placement/scope/pending/journal 类型与严格校验
 src/session-coordinator.ts 共享 session gate、server generation、attemptedDirty 与进程内 clean registry
 src/placement-manager.ts 展示生命周期：section 解析/屏障、候选 H staging、成功提交后 promote、
                     旧受管线程 retire、不确定 RPC 回读与恢复隔离；不删除/归档
+src/agent-answer.ts Agent 专用最终答复选择：按 itemId 聚合、completed 文本优先、忽略重复/迟到，
+                    只在成功终态后交最后 final_answer 或兼容回退，commentary-only 失败
+src/agent-activity.ts 纯归一化：commandExecution/fileChange → 安全受限摘要与状态归约（有限
+                    名称/数量、状态回退保护、未完成降级、50步/256字符/64KiB边界）
+src/agent-activity-store.ts storageDomain 插件自有 KV（zod schema、串行写、flush、按 session
+                    读取、Codex thread/turn 身份校验）；不写 Session 日志/模型/绑定摘要
+src/agent-activity-remote.ts TypertRemoteService `codexCliAgentActivity/read`：按 session
+                    resource 授权的只读 Remote；读取前 flush，无 store 返回 unavailable
 src/appserver.ts    单个长驻 codex app-server 子进程：启动参数、JSON-RPC 帧/请求关联、
                     反向请求默认拒绝、detached 请求终态观察、超时/退出清理
 src/catalog.ts      将 codex model/list + 本机 models_cache.json 映射为 DSH 模型/推理档位
 src/bindings.ts     v2 绑定类型/规范历史指纹与旧文件兼容工具（探针与维护脚本仍用）；
                     生产端持久化与 CAS 统一走 src/binding-store.ts
-client.js           设置页与连接状态 UI（随包跟踪的客户端 bundle；含第三方 profile 注入开关；
-                    页头显示由 package.json 经 scripts/sync-client-version.mjs 同步的当前插件版本）
+client.js           设置页与连接状态 UI + conversation.chat.turnTail 已完成回合摘要（按 Tab 合并/
+                    取消读取，仅 subagent、按 session+turn 绑定、仅展示受限摘要）；含第三方
+                    profile 注入开关与构建同步的版本号
 scripts/sync-client-version.mjs  构建时幂等同步 client.js 的 PLUGIN_VERSION 常量
-cordis.patch.yml    Bundle 默认 patch：挂载 provider 与 codex-cli-chat 配置
+cordis.patch.yml    Bundle 默认 patch：挂载 provider、codex-cli-chat/codex-cli-agent routes、
+                    codex-agent（native registry allow:[]）与 subagent_codex_local（inject agentPresets）
 ```
 
 `scripts/`、`probe/`、`compat/` 属于开发/验证基础设施，详见 §5。
@@ -97,6 +109,17 @@ DSH Agent loop
   停止共享 child。辅助调用保留 producer system/messages，强制 read-only/no-network surface 和
   TurnEnvironment，不读取/修改 chat binding；sessionless 普通聊天也 ephemeral 且仍走 chat 路径
   （包括其取消/超时行为），不因无 `sessionId` 就当作辅助 purpose，但不持久绑定。
+- **Agent 专用答复与重试**：`mode:'agent'` 在普通请求上要求 `sessionRole==='subagent'`（含
+  sessionless 拒绝），辅助 purpose 仍 ephemeral；`resolveModel()` 严格检查 Codex catalog 与启用
+  模型。agent turn 不向 DSH 提前发文本，成功终态后按 `AgentAnswerCollector` 选唯一最终答案；自动
+  重试 `maxRetries:0`。agent-only `codex-cli-agent` capability base 进入 frontier digest，同
+  Session 在 chat/agent route 切换时安全重建而不向旧 route 线程追加。
+- **原生活动展示**：adapter 在 agent mode 以当前 DSH `turnBoundaryOf(session).lastTurn` 为锚，
+  将 item started/completed 归一到 command/fileChange 摘要交给可选 sink；sink 调用/存储失败只降
+  日志，不影响答案/finish/binding。展示数据由 client turnTail 通过授权 Remote 读取；不进入模型
+  消息、DSH 工具循环、Session 日志或 binding digest。活动存储域与 Remote 仅在配置中存在
+  `mode:'agent'` route 时初始化；纯 chat 配置不请求 `storageDomain`/Typert 设施，旧模拟 Context
+  仍可加载。
 - **协议升级**：Codex app-server 的协议 schema 由生成的证据锚定；更新 CLI 不靠猜字段。
   流程见 [`CODEX-UPGRADE.md`](CODEX-UPGRADE.md)。
 
@@ -111,10 +134,14 @@ DSH Agent loop
   assistant 摘要仍覆盖最终单文本回答。旧 v2-digest binding 仍可 load/resume/verify，摘要不匹配时
   经既有 placement 生命周期安全重建；文件损坏/未知 placement 保留原样并禁用管理。完整原子语义由
   `src/binding-store.ts`、`src/placement.ts` 与对应探针固定。
+- Agent route 只处理 DSH subagent 的普通请求，显式委派出的父工具是 Host 工具；无 preset
+  registry 的 profile 中两条 agent 组合行等待服务，chat 仍可加载运行。活动摘要首版只覆盖
+  command/fileChange 的已完成 turn 折叠展示，不做实时刷新、完整日志或通用工作流状态机；真实
+  桌面视觉走查与完整 live verify 仍需授权。
 
 ## 5. 验证与证据
 
-`npm run verify` 是交付门禁（当前 **29 步**，以 `scripts/verify.mjs` 为准）。**完整 verify 包含
+`npm run verify` 是交付门禁（当前 **34 步**，以 `scripts/verify.mjs` 为准）。**完整 verify 包含
 真实 CLI/模型回合（例如 `9a-thread-filing-check`），会通过本机 Codex 登录态产生推理请求，
 可能消耗账户额度**；它不是完全离线/零模型测试：
 
@@ -124,6 +151,9 @@ DSH Agent loop
 - v0.1.1 离线假服务/存储探针：协议契约、辅助所有权、store 契约、执行协调器、展示生命周期；
 - v0.1.2 上下文投影离线探针：纯投影/v3 digest、`TurnEnvironment`、动态 runtime/time、输入分类、
   子代理严格模板、helper 只读与旧 v2 digest 经真实 placement 的迁移；
+- v0.2 离线探针：agent route policy/最终答复聚合/答案与状态归约、真实 storageDomain + Gateway
+  授权读、隔离 DSH 运行时 + fake Codex 的完整委派/续聊/停止/模型拒绝/断连不重放、客户端
+  turnTail 渲染与真实 Cordis Client Gateway namespace 注入；
 - 假/真实 CLI 冒烟、模型策略、会话输入、绑定恢复/持久化、策略应用、RPC deadline；
 - 客户端渲染烟测、设置页实时检查、安装包形态、fixture 摘要。
 
@@ -159,7 +189,8 @@ DSH Agent loop
   旧受管线程按证据退休到 H，且不自动删除/归档；公开高层范围见 [ROADMAP.md](ROADMAP.md)。
 - `v0.1.2` 已实现请求上下文投影、动态 runtime/time 增量、子代理/路由稳定契约、辅助请求
   read-only/TurnEnvironment 与 `history:v3`（保持 v2 持久化容器）；compaction 裁剪不在本版启用。
-- `v0.2.0` 计划新增 `codex-cli-agent`：DSH 本地 Codex CLI 子智能体，使用 Codex 自身原生工具
-  而不注入 DSH 工具，并可从 DSH 侧栏进入子会话查看主要执行步骤与最终回复；现有
-  `codex-cli-chat` 路由保持。本仓库当前**不包含**该实现。
+- `v0.2.0` 已实现 `codex-cli-agent`：DSH 本地 Codex CLI 子智能体，使用 Codex 自身原生工具
+  而不注入 DSH 工具，并可从 DSH 侧栏进入子会话查看主要执行步骤和最终回复；
+  `codex-cli-chat` 路由保持。活动摘要为受限的本地持久数据，展示入口复用
+  `conversation.chat.turnTail`；真实桌面走查/live verify 属授权验收。
 - 后续拆分适配器、整理文档/测试目录的候选项记录在本地开发清单，不构成本文承诺的接口。

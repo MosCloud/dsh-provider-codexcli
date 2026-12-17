@@ -26,13 +26,21 @@
 - 增加第三方 Profile 提示词注入开关，默认关闭；仅对已识别的第三方 system prompt
   段生效，用户可在设置面板显式开启并透传，官方、项目指令、未知段与 IM 提示保持现状。
 
-## 0.2.0（计划中）— `codex-cli-agent`
+## 0.2.0 — `codex-cli-agent`
 
 - 新增 DSH 本地 Codex CLI 子智能体能力 `codex-cli-agent`：将任务委派给本机 Codex CLI，由
   Codex 使用自身原生工具并在 Codex 沙箱中执行。
 - 可从 DSH 侧栏进入对应子智能体会话，查看主要执行步骤和最终回复。
 - 继续复用本机 Codex CLI 登录态；保留现有 `codex-cli-chat` 路由及其行为，`codex-cli-agent`
   与其职责分离。
+- 子 Agent 使用 `codex-agent` tool-free preset（实际可调用 DSH 工具为空）；专用父工具
+  `subagent_codex_local` 显式指定模型并沿用 DSH 的本地 spawn、续聊、停止和完成通知。
+- Agent 回合只交付确定的最终回答：优先最后 `final_answer`；没有显式 final 时兼容仅完成
+  partial 的最终非 commentary 文本，绝不把 commentary 当结论。不自动重试可能已有副作用的原生
+  工具调用。原生 command/fileChange 以受限摘要独立持久化，并在已完成回合的 turn tail 展示；
+  展示失败不影响回答、绑定或恢复。
+- 无 preset registry 的 profile 保持 `codex-cli-chat` 可加载运行；真实桌面手工走查与完整 live
+  verify 仍需单独授权。
 
 本版本不计划将 DSH 工具注入 Codex。
 

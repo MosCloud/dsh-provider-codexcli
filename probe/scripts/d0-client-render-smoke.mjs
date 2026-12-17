@@ -130,7 +130,10 @@ const READY_SETTINGS = {
   revision: 3,
   writable: true,
   value: {
-    routes: { 'codex-cli-chat': { displayName: 'OpenAI (Codex CLI) · Chat', tools: false, serviceTier: 'default' } },
+    routes: {
+      'codex-cli-chat': { displayName: 'OpenAI (Codex CLI) · Chat', tools: false, serviceTier: 'default' },
+      'codex-cli-agent': { displayName: 'OpenAI (Codex CLI) · Agent', tools: false, serviceTier: 'default' },
+    },
     codexBin: undefined,
     cwd: undefined,
     modelCacheTtlMinutes: 60,
@@ -481,6 +484,64 @@ try {
     && localeDictionariesForPanel?.en?.pluginVersion === 'Plugin version'
   console.log(`version label has zh/en copy: ${versionLocales}`)
   if (!versionLocales) process.exitCode = 1
+  const zhCopy = localeDictionariesForPanel?.zh ?? {}
+  const enCopy = localeDictionariesForPanel?.en ?? {}
+  const neutralIntro = !zhCopy.intro.includes('这是一条聊天路由')
+    && zhCopy.intro.includes('模型路由') && enCopy.intro.includes('Model routes')
+  console.log(`intro describes both route kinds neutrally: ${neutralIntro}`)
+  if (!neutralIntro) process.exitCode = 1
+  const routeHelpLocales = zhCopy.routeChatHelp.includes('普通对话')
+    && !zhCopy.routeChatHelp.includes('subagent_codex_local')
+    && zhCopy.routeAgentHelp.includes('子智能体')
+    && zhCopy.routeAgentHelp.includes('subagent_codex_local')
+    && enCopy.routeChatHelp.includes('Ordinary chat')
+    && enCopy.routeAgentHelp.includes('subagent_codex_local')
+  console.log(`route help has distinct zh/en copy: ${routeHelpLocales}`)
+  if (!routeHelpLocales) process.exitCode = 1
+  const bothRoutes = joined.includes('codex-cli-chat') && joined.includes('codex-cli-agent')
+    && joined.includes('OpenAI (Codex CLI) · Chat') && joined.includes('OpenAI (Codex CLI) · Agent')
+    && joined.includes('routeChatHelp') && joined.includes('routeAgentHelp')
+  console.log(`both routes and their inline help render: ${bothRoutes}`)
+  if (!bothRoutes) process.exitCode = 1
+  const reversedRoutes = {
+    ...READY_SETTINGS,
+    value: {
+      ...READY_SETTINGS.value,
+      routes: {
+        'codex-cli-agent': READY_SETTINGS.value.routes['codex-cli-agent'],
+        'codex-cli-chat': READY_SETTINGS.value.routes['codex-cli-chat'],
+      },
+    },
+  }
+  const reversed = renderWith({ catalogue: READY_CATALOGUE, snapshot: reversedRoutes }).joined
+  const orderOk = reversed.indexOf('codex-cli-chat') >= 0
+    && reversed.indexOf('codex-cli-chat') < reversed.indexOf('codex-cli-agent')
+  console.log(`chat route is listed before agent route: ${orderOk}`)
+  if (!orderOk) process.exitCode = 1
+  const chatOnlyRoutes = {
+    ...READY_SETTINGS,
+    value: {
+      ...READY_SETTINGS.value,
+      routes: { 'codex-cli-chat': READY_SETTINGS.value.routes['codex-cli-chat'] },
+    },
+  }
+  const chatOnly = renderWith({ catalogue: READY_CATALOGUE, snapshot: chatOnlyRoutes }).joined
+  const chatOnlyOk = chatOnly.includes('codex-cli-chat') && chatOnly.includes('routeChatHelp')
+    && !chatOnly.includes('codex-cli-agent') && !chatOnly.includes('routeAgentHelp')
+  console.log(`chat-only profile shows no fictional agent row: ${chatOnlyOk}`)
+  if (!chatOnlyOk) process.exitCode = 1
+  const customRoutes = {
+    ...READY_SETTINGS,
+    value: {
+      ...READY_SETTINGS.value,
+      routes: { 'custom-route': { displayName: 'Custom route', tools: false, serviceTier: 'default' } },
+    },
+  }
+  const custom = renderWith({ catalogue: READY_CATALOGUE, snapshot: customRoutes }).joined
+  const customOk = custom.includes('custom-route') && custom.includes('Custom route')
+    && !custom.includes('routeChatHelp') && !custom.includes('routeAgentHelp')
+  console.log(`custom route keeps id/name without invented help: ${customOk}`)
+  if (!customOk) process.exitCode = 1
   const hasForm = ['codexBin'].every(key => joined.includes(key))
   // The fields that left the panel must be gone from it, not merely unmentioned.
   const hiddenGone = ['cwd', 'maxThreads', 'idleRecycleMinutes', 'modelCacheTtlMinutes']

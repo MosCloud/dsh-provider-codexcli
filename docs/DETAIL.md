@@ -5,10 +5,12 @@ Adds an OpenAI model route to DeepSeek Harness whose inference runs through the
 
 ## What it does
 
-The bundle registers one route, `codex-cli-chat`, backed by a long-lived
-`codex app-server` child process. DSH sends the conversation, the CLI performs
-the model request with its own stored credentials, and the reply streams back
-token by token.
+The bundle registers `codex-cli-chat` and, by default in this release,
+`codex-cli-agent`, both backed by a long-lived `codex app-server` child process.
+DSH sends the conversation, the CLI performs the model request with its own stored
+credentials, and the reply streams back token by token. The agent route is used for
+DSH-delegated local Codex CLI child sessions; the original chat route keeps its
+projection, streaming, retry and binding behavior.
 
 Because the request leaves through the CLI, **no new login state is created**:
 no OAuth window, no second credential store, no separate refresh cycle.
@@ -16,6 +18,13 @@ no OAuth window, no second credential store, no separate refresh cycle.
 ## What ships in this version
 
 - Tool-free chat: the model answers, it does not call DSH's tools.
+- Host delegation tool `subagent_codex_local`, `codex-agent` tool-free preset, and
+  `codex-cli-agent` route for local DSH child sessions. The child uses Codex-native tools;
+  no DSH tools or `dynamicTools` are sent to Codex.
+- Agent final-answer selection and disabled automatic retry for native-tool turns.
+- Bounded display-only `commandExecution` / `fileChange` summaries for completed child
+  turns in the collapsible `conversation.chat.turnTail`; stored in plugin-owned
+  `storageDomain`, not in the DSH session log.
 - Model list, context capacity and thinking levels read from the CLI's own
   catalog.
 - Per-turn token usage, as the CLI accounts for it. This bundle does not fetch
@@ -53,6 +62,20 @@ no OAuth window, no second credential store, no separate refresh cycle.
   valid absolute directory.
 - **No DSH tools on this route.** The model is not given the harness's tools.
   Codex's own tools still run as described above.
+- **Agent route is for DSH child sessions.** Ordinary and sessionless requests to
+  `codex-cli-agent` fail before RPC; auxiliary purposes remain ephemeral. A parent model
+  that wants to delegate must itself support DSH tools (the `codex-cli-chat` route does
+  not). Child model selection is explicit and must exist in the enabled Codex catalog.
+- **Agent answers are terminal-only in this version.** Commentary/partial agentMessages
+  are not streamed as DSH answers. The route waits for a successful terminal turn and
+  selects the final answer; commentary-only reports an error. DSH automatic retry is
+  disabled because native commands/file changes may already have taken effect. Cancel is
+  best-effort and does not roll back completed work.
+- **Activity summaries are deliberately small.** Only command executable names and file
+  change counts with states/times are stored; raw arguments, output, patches, paths and
+  reasoning are omitted. Limits are 50 steps, 256 characters per label and 64 KiB per DSH
+  turn. Missing/corrupt storage or a failed read degrades only the summary; answer,
+  finish, binding and session recovery are unaffected.
 - **Images and files do not reach the model as such.** This route declares text
   only, so an attachment arrives as the placeholder text the harness assembles for
   it (a name and a read-only path), not as image bytes. A message that carries
@@ -351,6 +374,29 @@ a thread.
   continue, or whose recovery risk you accept; new child sessions can appear again. This
   is tracked as KI-001 in the repository's `docs/KNOWN-ISSUES.md`.
 
+## Agent route and native activity
+
+`codex-cli-agent` shares the same `CodexChatAdapter` lifecycle, app-server, model catalog,
+binding store, coordinator and placement manager as chat, but runs with explicit agent
+policy. Agent turns require the trusted DSH Session origin to be `subagent`; a known model
+is required up front, automatic DSH retries are zero, and its route capability contract and
+frontier digest differ from chat. Switching the same DSH session between chat and agent
+therefore safely rebuilds a thread instead of appending to the other route's thread; old
+threads are retained, not deleted or archived.
+
+Command and file-change notifications become tiny display summaries keyed by DSH session,
+DSH turn number (from the live agent turn-boundary projection), Codex thread and turn IDs.
+The store is a plugin-owned `storageDomain`; a re-opened in-flight turn is shown as unknown
+and unfinished steps as failed. The client reads summaries through a session-resource
+authorized Remote, checks `origin === 'subagent'`, binds its rendered snapshot to the
+current session and turn, and never renders raw command/output fields. A running snapshot is
+not treated as a completed result; otherwise the summary stays hidden until refreshed.
+
+No preset registry is required for the chat route: the bundle's optional preset/delegation
+tool rows wait for `agentPresets` and do not stop `codex-cli-chat` from loading. The agent
+rows ship as default bundle configuration but can be overridden in a profile; the default
+delegation model is `gpt-6.3-astra`.
+
 ## Where settings live
 
 Three layers, in precedence order:
@@ -362,8 +408,14 @@ Three layers, in precedence order:
    registered routes are shown, not edited. Saves are written
    to the profile patch by the settings service with optimistic locking, and the panel
    goes read-only, disabling every control, when the document is not writable.
+   Each registered route row shows its id and display name. Known ids get one line of
+   localized inline help: `codex-cli-chat` is for ordinary chat with no DSH tool calls,
+   while `codex-cli-agent` is only for delegated child sessions whose DSH-tool-capable
+   parent calls `subagent_codex_local`; neither route injects DSH tools into Codex.
+   Rows list chat, then agent, then custom ids; unknown/custom ids keep their own name
+   without invented help, and a chat-only profile shows no fictional agent row.
    The page header also shows the loaded plugin client version (for example
-   `Plugin version v0.1.4`), visible in loading, ready and read-only states. The value is
+   `Plugin version v0.2.0`), visible in loading, ready and read-only states. The value is
    synced from `package.json` into the client bundle at build time; it identifies the
    loaded client build, not the DSH, Codex CLI or backend process version.
    Every field here applies on save, with one deliberate consequence: changing

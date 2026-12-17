@@ -1777,3 +1777,50 @@ Step 2A 还更新了 `README.md` 的 `verify` 步数（17→21）、`probe/READM
   `astra-timeout-reviewer` 审核 APPROVE，建议的默认构造/生产实例预算断言与审计表修正已落实。
 - **边界**：未运行完整 29 步 verify（本次未获真实模型调用授权）；运行中的 DSH 需重启才加载
   新的 1800s 预算。`docs/ROADMAP.md` / `docs/ARCHITECTURE.md` 的 v0.2.0 规划更新一并提交。
+
+## v0.2.0：`codex-cli-agent` 本地子智能体与活动摘要（2026-12-17）
+
+- **范围与原则**：基于现有 `codex-cli-chat` 的同一 adapter/app-server/catalog/projection/store/
+  placement 增量扩展，不另建 runtime。新增默认 `codex-cli-agent` route、`codex-agent`
+  tool-free preset（native registry `allow:[]`）与 `subagent_codex_local` Host tool
+  （`inject:[agentPresets]`），默认委派模型 `gpt-6.3-astra`，不覆盖宿主 preset。
+- **Agent 路由/答案正确性**：显式 `RouteMode`；agent route 的普通/sessionless 请求在 RPC 前要求
+  `sessionRole==='subagent'`，辅助 purpose 仍 ephemeral；`resolveModel()` 在 agent mode 严格检
+  查目录与启用模型；`maxRetries:0`。按 itemId 聚合 agentMessage，只在成功终态选择唯一最终答案
+  （最后 `final_answer`，否则最后非 commentary，兼容 phase:null/partial-only）；commentary-only
+  报 `EMPTY_RESPONSE`，failed/interrupted/disconnected/late-arrival 均不伪造。`tool:subagent_codex_local:depth`
+  加入既有精确过滤集合，route capability 独立进入 frontier digest；chat 路径保持不变。
+- **活动展示数据**：Codex `item/started` / `item/completed` 中 commandExecution/fileChange 只归一
+  为可执行名/文件数量/状态/时间/omit count，不存参数、输出、路径、diff 或推理；命令安全首 token
+  失败即降级 `command`（防环境变量值泄漏）。数据存插件自有 storageDomain（zod schema、串行写、
+  flush、重开后 running→unknown/未完成步骤→failed、终态不回退、同 DSH turn 的 Codex thread/turn
+  身份校验、唯一 omit 去重集合仅内存、50 步/256字符/64KiB）；退出前 flush 再 domain.close。缺
+  storage、写失败、sink 抛错或 DSH turn 锚点异常均不影响答案/finish/binding。
+- **授权读取与 UI**：Host `AgentActivityRemote` 用 TypertRemoteService + `@Remote({resources:{
+  session:request=>request.sessionId}})`；真实 Gateway 测试 owner allow、guest 绑定自己的 session
+  allow、跨 session/撤权 `remote-access/denied`。client.js 手写 strict direct descriptor 经
+  `$mount` 后用 `ctx.inject(['remote.codexCliAgentActivity'])` 取动态 namespace，注册官方
+  `conversation.chat.turnTail`。仅 `origin==='subagent'`、closed turn、同 session+turn 才显示，
+  可折叠摘要不含原文；缓存按 session 合并并发读取（12 升序 turn=1 次 RPC）、独立 waiter 取消、
+  不缓存 running/失败/不可用，消息完成后的新 turn 重新读取，切换到别 Session 时旧快照不显示。
+- **关键评审修正（Astra High 多轮）**：测试假绿修正包括完整续聊历史+同 route 冷恢复对照；正确
+  区分 route 切换与旧快照；真实 DSH runtime 的 tools=[]/model selection/settlement/cwd/sandbox/
+  interrupt; model missing/disabled before thread-start；disconnect after completed command no
+  `turn/start` replay。活动评审修正命令 env 泄漏、running/failed 迟到回退、锚点异常、跨调用串
+  写、omit 列表挤爆64KiB、活动提前 completed；UI 评审修正真实 Cordis inject、跨 session stale、
+  共享取消、running 缓存阻止重读。所有故障/负控都有对应离线断言或故意错误实现负红。
+- **纯 chat 兼容性回归（S6 评审）**：活动 `storageDomain` 注入与 `AgentActivityRemote` 仅在配置
+  存在 `mode:'agent'` route 时初始化；纯 `codex-cli-chat` 配置不再访问这两个设施，旧 g0/i6
+  式仅含旧服务的模拟 Context 可正常 `apply()`。route 探针新增最小 Context 纯 chat `apply()`
+  回归（inject 请求仅 settings 与 sessions/sandboxPolicy，无 storageDomain，注册1个chat adapter）。
+- **设置页路由说明（2026-12-17 后续 UI）**：按用户确认的设计，把原“这是一条聊天路由”总说明
+  改为中性模型路由说明；在已注册路由卡片内按 row `codex-cli-chat` / `codex-cli-agent` 于名称
+  下各显示一行本地化小字（聊天：普通对话/无 DSH 工具；agent：子智能体委派/父需支持 DSH 工具/
+  不向 Codex 注入 DSH 工具）。列表按 chat→agent→自定义排序；仅显示实际注册路由与已知 id 文案，
+  chat-only 不出现虚构 agent 行，自定义 route id 不套文案。只改 client.js 文案/样式与 d0 断言，
+  不动路由、存储或 profile 配置。d0 新增双路由/反序/chat-only/custom/中性 intro/双语 help 断言通过。
+- **验证**：通过 typecheck/build、check-defaults、check-codex-schema、check-versions（含3个
+  v0.2 runtime依赖同本地/宿主版本）、d0渲染与注入、f0、v012 223/0，新探针：route 14、
+  answer 23、activity 30、integration 16、UI 25，全部 ALL PASS；`verify` 新增5个离线步骤，共
+  34步。**未运行完整 verify/真实模型、未安装/重启真实桌面 profile 做视觉走查**（仍需单独授权），
+  不宣称已验证 live 模型或实际桌面主题/窄屏体验。

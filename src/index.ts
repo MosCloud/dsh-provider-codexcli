@@ -15,7 +15,10 @@ import z from '@deepseek-ai/schemastery'
 
 import { CodexAppServer } from './appserver.ts'
 import { CodexChatAdapter, DEFAULT_IDLE_TIMEOUT_MS } from './adapter.ts'
-import type { RouteProfile } from './adapter.ts'
+import type { RouteMode, RouteProfile } from './adapter.ts'
+import type { AgentActivitySink } from './agent-activity.ts'
+import { AgentActivityRemote } from './agent-activity-remote.ts'
+import { AgentActivityStore, agentActivityDomain } from './agent-activity-store.ts'
 import { BindingStore } from './binding-store.ts'
 import { ModelCatalog } from './catalog.ts'
 import { PlacementManager } from './placement-manager.ts'
@@ -29,6 +32,13 @@ interface SandboxPolicyService {
   }
 }
 
+interface AgentProjectionService {
+  turnBoundaryOf(session: unknown): {
+    readonly openTurnStartSeq: number | null
+    readonly lastTurn: number
+  }
+}
+
 /** Host services this bundle requires before `apply` runs. */
 export const inject = ['llm']
 
@@ -39,6 +49,8 @@ const name = 'dsh-provider-codexcli'
 export interface RouteConfig {
   /** Label the model selector shows. */
   displayName: string
+  /** Explicit route contract; omitted keeps the original chat behavior. */
+  mode?: RouteMode
   /** Whether the route declares the harness's tools to the model. This release ships `false`. */
   tools: boolean
   /** Codex service tier id; `default` unless Fast is enabled deliberately. */
@@ -85,6 +97,7 @@ export interface Config {
 export const Config = z.object({
   routes: z.dict(z.object({
     displayName: z.string(),
+    mode: z.union([z.const('chat'), z.const('agent')]).default('chat'),
     tools: z.boolean().default(false),
     serviceTier: z.string().default('default'),
   })).default({}).volatile(),
@@ -272,7 +285,9 @@ export function apply(ctx: Context, config: Config): void {
     provider,
     displayName: route.displayName,
     serviceTier: route.serviceTier,
+    mode: route.mode ?? 'chat',
   }))
+  const hasAgentRoute = profiles.some(profile => profile.mode === 'agent')
 
   // The reader picks one of three file policies in the conversation; the harness keeps it
   // per session and enforces it on its own tools. Reading it here is what makes the choice
@@ -282,6 +297,7 @@ export function apply(ctx: Context, config: Config): void {
     cwd: string
   } | undefined) | undefined
   let sessionRole: ((sessionId: string | undefined) => 'subagent' | 'ordinary' | 'side' | 'rewind' | undefined) | undefined
+  let sessionTurn: ((sessionId: string | undefined) => number | undefined) | undefined
   ctx.inject(['sessions', 'sandboxPolicy'], (scope) => {
     sessionRole = (sessionId) => {
       if (sessionId === undefined) return undefined
@@ -307,6 +323,20 @@ export function apply(ctx: Context, config: Config): void {
       if (typeof cwd !== 'string' || cwd.length === 0) return undefined
       return { mode, cwd }
     }
+    sessionTurn = (sessionId) => {
+      if (sessionId === undefined) return undefined
+      const session = scope.sessions.get(sessionId as never)
+      if (session === undefined) return undefined
+      const agents = scope.get('agents') as AgentProjectionService | undefined
+      try {
+        const boundary = agents?.turnBoundaryOf(session)
+        const turn = boundary?.lastTurn
+        return boundary?.openTurnStartSeq !== null && boundary?.openTurnStartSeq !== undefined
+          && typeof turn === 'number' && Number.isInteger(turn) && turn > 0 ? turn : undefined
+      } catch {
+        return undefined
+      }
+    }
   })
   // One plugin-wide store and coordinator own every durable commit, the shared
   // session gate and cross-adapter attempted-dirty state.
@@ -318,6 +348,44 @@ export function apply(ctx: Context, config: Config): void {
     logger: ctx.logger,
     scopeName: () => config.threadSection.get(),
   })
+  let activityStore: AgentActivityStore | undefined
+  const activityWarning = (error: unknown): void => {
+    ctx.logger.warn(`codex-cli: agent activity unavailable: ${error instanceof Error ? error.message : String(error)}`)
+  }
+  const activity: AgentActivitySink = {
+    startTurn: input => { void activityStore?.startTurn(input).catch(activityWarning) },
+    step: input => { void activityStore?.applyStep(input).catch(activityWarning) },
+    finishTurn: input => { void activityStore?.finishTurn(input).catch(activityWarning) },
+  }
+  // Pure chat deployments install no activity facility: old/minimal hosts do not
+  // provide storageDomain or Typert remotes, and chat must stay loadable there.
+  if (hasAgentRoute) {
+    ctx.inject(['storageDomain'], (scope) => {
+      let closed = false
+      let instance: AgentActivityStore | undefined
+      const opening = scope.storageDomain.open(agentActivityDomain)
+      scope.effect(() => async () => {
+        closed = true
+        activityStore = undefined
+        await opening.then(async (domain) => {
+          if (instance !== undefined) await instance.flush()
+          await domain.close()
+        }).catch(() => { /* already closed with the facility */ })
+      }, 'codex-cli: agent activity domain')
+      void opening.then((domain) => {
+        if (closed) {
+          void domain.close().catch(() => { /* facility already closing */ })
+          return
+        }
+        instance = new AgentActivityStore(domain, ctx.logger)
+        activityStore = instance
+      }).catch(error => {
+        ctx.logger.warn('codex-cli: agent activity storage is unavailable')
+        ctx.logger.warn(error)
+      })
+    })
+    new AgentActivityRemote(ctx, () => activityStore)
+  }
   const adapters: CodexChatAdapter[] = []
   let ready: Promise<void> = Promise.resolve()
   for (const profile of profiles) {
@@ -344,6 +412,8 @@ export function apply(ctx: Context, config: Config): void {
         bindingsReady: () => ready,
         sessionSurface: (sessionId) => sessionSurface?.(sessionId),
         sessionRole: (sessionId) => sessionRole?.(sessionId),
+        sessionTurn: (sessionId) => sessionTurn?.(sessionId),
+        activity,
         ensureServer,
         serverStopNotice: () => stopNotice,
       },

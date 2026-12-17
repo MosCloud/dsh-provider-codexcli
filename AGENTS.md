@@ -9,22 +9,24 @@
 
 - `dsh-provider-codexcli` 是 DeepSeek Harness 的模型路由插件：通过本机已登录的 `codex` CLI
   提供模型，而不是走 OAuth/API key 直连。
-- 当前默认、对外提供的路由是 `codex-cli-chat`。它不向 Codex 声明 DSH 工具，也不读取
-  `options.tools`/`toolHistory`；Codex 自己的原生命令工具仍可能运行在 Codex 沙箱内。
+- 当前默认路由是 `codex-cli-chat` 与 `codex-cli-agent`（后者只供 DSH 委派的本地子会话）。
+  两者都不向 Codex 声明 DSH 工具，也不读取 `options.tools`/`toolHistory`；Codex 自己的原生
+  命令工具仍可能运行在 Codex 沙箱内。
 - 模型路由、进程、绑定和目录逻辑分别在 `src/`；细节见 `docs/ARCHITECTURE.md`。
 
 ## 常用命令
 
 ```bash
 npm run build              # src -> lib + 从 package.json 同步 client.js 版本常量；lib 由 git 跟踪
-npm run verify -- --quiet  # 当前 29 步；包含真实 CLI 回合，可能消耗额度
+npm run verify -- --quiet  # 当前 34 步；包含真实 CLI 回合，可能消耗额度
 npm run upgrade:audit      # 候选 Codex CLI 静态协议审计，不调用模型
 npm run upgrade:check      # 静态审计 + 真实握手；不带 --live 不跑完整模型回合
 ```
 
 - `npm run verify` 同时跑类型检查、构建、协议/schema 门禁、v0.1.1 离线假服务/存储探针
   （`v011-*`：协议契约、辅助所有权、store 契约、执行协调器、展示生命周期）、v0.1.2 上下文
-  投影与辅助请求集成探针（`v012-context-projection-check.mjs`）、客户端渲染、
+  投影与辅助请求集成探针（`v012-context-projection-check.mjs`）、v0.2 离线探针（route/答复/
+  activity+Gateway授权/隔离DSH集成/客户端turnTail）、客户端渲染、
   设置/持久化探针、真实 CLI 回合（`9a-thread-filing-check`、`g0-settings-live-check` 等）
   与包形态检查；**完整 verify 本身不是零模型调用**，真实回合
   可能消耗账户额度。禁止真实模型调用时不要执行完整 verify；只运行明确的离线子集，并如实
@@ -81,4 +83,4 @@ npm run upgrade:check      # 静态审计 + 真实握手；不带 --live 不跑�
 - 代码或测试变更提交前至少：`npm run typecheck`、受影响离线探针通过、`git diff --check`、
   `git status --short`；纯文档变更按需检查。`check-lib-current` 在未提交的新 `lib/` 上预期失败；
   提交后且获得真实模型调用授权时，在干净候选提交上运行完整 `npm run verify -- --quiet`
-  （当前 29 步，含真实 CLI/模型探针），完整验证通过前不要宣称已通过。
+  （当前 34 步，含真实 CLI/模型探针），完整验证通过前不要宣称已通过。

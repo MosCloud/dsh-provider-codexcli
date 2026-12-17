@@ -1,6 +1,42 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
+
+- Added `codex-cli-agent` as a distinct agent-mode LLM route while preserving
+  `codex-cli-chat`. It is used by the new `codex-agent` tool-free preset
+  (`dsh-tool-registry-native allow: []`) through the host `subagent_codex_local`
+  delegation tool and local DSH spawn; Codex receives no DSH tools or `dynamicTools`.
+- Agent turns aggregate completed agent messages by item ID and deliver only the selected
+  final answer after a successful terminal turn. Commentary-only, failed, interrupted,
+  disconnected and late-arrival cases do not fabricate answers; agent automatic retries are
+  disabled to avoid replaying native tool side effects.
+- Added bounded, display-only Codex activity summaries for native `commandExecution` and
+  `fileChange` items, stored in a plugin-owned `storageDomain` (not DSH session events)
+  with zod validation, 50-step/256-char/64KiB limits, strict session-scoped read access
+  through the Host Remote resource contract, and shutdown flush. Raw arguments, output,
+  patches, paths and reasoning are not persisted.
+- The client mounts the read-only activity Remote and contributes a collapsible
+  `conversation.chat.turnTail` summary for completed DSH subagent turns. It shows only
+  bounded labels/states/omitted counts; unavailable reads degrade without affecting chat
+  or the final answer. Per-tab reads are shared/cancelled safely and running snapshots are
+  never treated as completed.
+- The settings connection card now documents both registered route kinds inline: the
+  page intro is route-kind-neutral, and an actual `codex-cli-chat` or `codex-cli-agent`
+  row gets one compact localized help line (ordinary chat versus delegated child use and
+  DSH-tool boundary). Known rows order chat then agent then custom ids; a chat-only profile
+  renders no fictional agent row and custom ids get no invented help. No route behavior,
+  settings fields or profile document changes.
+- The plugin bundle now ships the default `codex-cli-agent` route, `codex-agent` preset and
+  `subagent_codex_local` tool row. Profiles without a preset registry keep the original chat
+  route usable while the optional agent rows wait for the registry. Model
+  `gpt-6.3-astra` is the explicit default and can be overridden in the profile.
+- Added offline v0.2 gates: route policy, final-answer aggregation, activity store/Gateway
+  authorization, real isolated DSH integration with fake Codex backend, and client turn-tail
+  rendering. `npm run verify` now has 34 steps; existing live probes remain real-model/live
+  calls requiring authorization.
+- Added runtime/test dependencies for `storageDomain`, Typert protocol/Gateway test harness,
+  storage-json and zod; version guard checks the three new runtime dependencies against the
+  local and installed harness.
 
 - Raised the default per-turn Codex inactivity timeout from 180 seconds to **1,800 seconds
   (30 minutes)**, shared through `DEFAULT_IDLE_TIMEOUT_MS`; the watchdog still only fires
