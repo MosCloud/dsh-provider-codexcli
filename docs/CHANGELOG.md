@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.1.3
+
+Delegation-depth cleanup and visible client version:
+
+- Normal chat/runtime projection now removes the exact unavailable DSH
+  `tool:subagent:depth` and `tool:subagent_fork:depth` runtime sections. The host's
+  delegation-depth enforcement is independent of prompt text; unknown depth-like names
+  and ordinary system/user text remain untouched, and existing `CLEARED`/dynamic-digest
+  semantics and storage containers are unchanged.
+- The settings page header now shows the loaded plugin client version
+  (`当前插件版本 v0.1.3` / `Plugin version v0.1.3`) in loading, ready and read-only states.
+  `package.json` is the single source; `npm run build` idempotently syncs the marked
+  `client.js` constant, while the render smoke detects version drift instead of allowing
+  the verification gate to rewrite the client silently.
+- Extended the existing v012 context-projection and d0 client-render probes; the default
+  verification gate remains 29 steps.
+
 ## 0.1.2
 
 Projected context and auxiliary request hardening for `codex-cli-chat`:

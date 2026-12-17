@@ -133,7 +133,8 @@ route:
 
 - **Normal chat context is projected by structure, not by phrase matching.** Leading DSH
   system sections are reconciled as `active/retired/reset` state. Instructions for DSH
-  tools, CUA, PTC, workflow/skills catalogs, timeline planning and other capabilities this
+  tools, CUA, PTC, workflow/skills catalogs, timeline planning, delegation-depth runtime
+  guidance (`tool:subagent:depth` / `tool:subagent_fork:depth`) and other capabilities this
   route cannot call are omitted; file-reference, deliverable-link and team-policy text is
   replaced with route-safe constraints; unknown and third-party profile sections are kept
   verbatim. A fixed route-capability note is appended once to the resulting base prompt.
@@ -181,7 +182,7 @@ route:
   Codex rollout had 47,582 bytes of projected `baseInstructions`, and Codex reported
   `inputTokens` 22,368 (cold) / 22,493 (warm), including Codex's own native prompt, tools
   and thread history. Treat DSH's breakdown as a raw DSH-side estimate, not actual
-  provider usage; v0.1.2 does not modify the system `token-meter`, and v0.1.4 plans a
+  provider usage; v0.1.3 does not modify the system `token-meter`, and v0.1.4 plans a
   default-off third-party Profile injection switch.
 
 ## Requirements
@@ -332,6 +333,10 @@ Three layers, in precedence order:
    registered routes are shown, not edited. Saves are written
    to the profile patch by the settings service with optimistic locking, and the panel
    goes read-only, disabling every control, when the document is not writable.
+   The page header also shows the loaded plugin client version (for example
+   `Plugin version v0.1.3`), visible in loading, ready and read-only states. The value is
+   synced from `package.json` into the client bundle at build time; it identifies the
+   loaded client build, not the DSH, Codex CLI or backend process version.
    Every field here applies on save, with one deliberate consequence: changing
    `codexBin` stops the running `codex app-server`. A turn that is already running then
    fails, saying the binary changed; DSH retries it, the new binary starts, and the

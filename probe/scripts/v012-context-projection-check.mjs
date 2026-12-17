@@ -409,6 +409,37 @@ const identityChild = (parent, self, root = 'lead') =>
   check(filteredEmpty.latestRuntime?.rendered === CLEARED, 'runtime snapshot with only filtered sections becomes CLEARED')
   check(filteredEmpty.history.messages.length === 0, 'cleared runtime snapshot is not a semantic message')
 
+  const depthSections = [
+    { name: 'tool:subagent:depth', text: 'Delegation depth for subagent: DEPTH_SUBAGENT_TEXT' },
+    { name: 'tool:subagent_fork:depth', text: 'Delegation depth for subagent_fork: DEPTH_FORK_TEXT' },
+  ]
+  const depthCleared = project([runtime(depthSections)], { sessionRole: 'ordinary' })
+  check(depthCleared.latestRuntime?.rendered === CLEARED, 'depth-only runtime snapshot becomes CLEARED')
+  check(depthCleared.history.messages.length === 0, 'cleared depth-only snapshot is not a semantic message')
+
+  const depthMixed = project([runtime([
+    ...depthSections,
+    { name: 'tool:custom:depth', text: 'UNKNOWN_DEPTH_FACT' },
+    { name: 'tool:subagent:depth-extra', text: 'EXTRA_DEPTH_FACT' },
+    { name: 'harness:source', text: 'KEEP_DEPTH_FACT' },
+  ])], { sessionRole: 'ordinary' })
+  const depthMixedText = depthMixed.latestRuntime?.rendered ?? ''
+  check(!depthMixedText.includes('DEPTH_SUBAGENT_TEXT') && !depthMixedText.includes('DEPTH_FORK_TEXT'),
+    'exact delegation-depth runtime sections are removed')
+  check(depthMixedText.includes('UNKNOWN_DEPTH_FACT')
+    && depthMixedText.includes('EXTRA_DEPTH_FACT')
+    && depthMixedText.includes('KEEP_DEPTH_FACT'),
+  'unknown depth-like runtime names and effective facts are kept')
+
+  const depthWording = 'Delegation depth for `subagent`: DEPTH_IN_BODY'
+  const depthBody = project([
+    systemMessage([{ name: 'dsh:keep', text: depthWording, order: 1 }]),
+    user(depthWording),
+  ], { sessionRole: 'ordinary' })
+  check(depthBody.history.baseInstructions.includes(depthWording)
+    && depthBody.history.messages.some(message => message.text.includes(depthWording)),
+  'depth wording in system/user body is not filtered')
+
   const replacedRuntime = project([
     runtime([{ name: 'harness:source', text: 'old fact' }]),
     assistant('a1'),
@@ -909,6 +940,8 @@ const identityChild = (parent, self, root = 'lead') =>
   const runtimeStateOne = runtime([
     { name: 'subagent:identity', text: identityChild('lead', 'worker-one') },
     { name: 'subagent:delegation', text: 'old patched permission text' },
+    { name: 'tool:subagent:depth', text: 'DEPTH_SUBAGENT_COLD_LEAK' },
+    { name: 'tool:subagent_fork:depth', text: 'DEPTH_FORK_COLD_LEAK' },
     { name: 'harness:source', text: 'STATE_ONE' },
   ])
 
@@ -935,7 +968,11 @@ const identityChild = (parent, self, root = 'lead') =>
     'new thread base has filtered system + strict subagent contract + route capabilities')
     check(!base1.includes('/work/a') && !base1.includes('Working directory:'), 'surface facts stay out of base')
     const runtimeOneText = `<system-reminder>\n${FIRST_INTRO}\n\nSTATE_ONE\n</system-reminder>`
-    check(callsOf(server, 'turn/start')[0]?.params.input[0].text
+    const firstTurnInput = callsOf(server, 'turn/start')[0]?.params.input[0].text ?? ''
+    check(!firstTurnInput.includes('DEPTH_SUBAGENT_COLD_LEAK')
+      && !firstTurnInput.includes('DEPTH_FORK_COLD_LEAK'),
+    'new chat turn does not leak delegation-depth runtime guidance')
+    check(firstTurnInput
       === envOf(state.surface, `${runtimeOneText}\n\nTIME_ONE\n\nUser: TASK_ONE`),
     'new chat turn carries environment + latest runtime/time + transcript')
     check(callsOf(server, 'thread/start')[0]?.params.sandbox === 'read-only', 'new chat thread carries real surface policy')
@@ -978,11 +1015,15 @@ const identityChild = (parent, self, root = 'lead') =>
     const m2 = [...m1, assistant('A1'), runtime([
       { name: 'subagent:identity', text: identityChild('lead', 'worker-one') },
       { name: 'harness:source', text: 'STATE_ONE' },
+      { name: 'tool:subagent:depth', text: 'DEPTH_SUBAGENT_CHANGED_ONLY' },
+      { name: 'tool:subagent_fork:depth', text: 'DEPTH_FORK_CHANGED_ONLY' },
       { name: 'approval:policy', text: 'filtered-changed-only' },
     ], { replacement: true }), user('TASK_TWO')]
     await drive(adapter, { sessionId: 's-dyn', messages: m2 })
     const turn2 = callsOf(server, 'turn/start')[1]
-    check(turn2?.params.input[0].text === envOf(state.surface, 'TASK_TWO'), 'filtered-only runtime update is not resent on append')
+    check(turn2?.params.input[0].text === envOf(state.surface, 'TASK_TWO'),
+      'depth/filtered-only runtime update is not resent on append')
+    check(callsOf(server, 'thread/start').length === 1, 'depth/filtered-only runtime update does not rebuild the thread')
     const m3 = [...m2, assistant('A2'), runtime([
       { name: 'subagent:identity', text: identityChild('lead', 'worker-one') },
       { name: 'harness:source', text: 'STATE_TWO' },

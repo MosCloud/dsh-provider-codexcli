@@ -218,6 +218,8 @@ const RUNTIME_DROP_SECTIONS: ReadonlySet<string> = new Set([
   'subagent:identity',
   'subagent:delegation',
   'timeline:maintenance',
+  'tool:subagent:depth',
+  'tool:subagent_fork:depth',
 ])
 
 /**
