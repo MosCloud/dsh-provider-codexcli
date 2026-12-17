@@ -1754,5 +1754,7 @@ Step 2A 还更新了 `README.md` 的 `verify` 步数（17→21）、`probe/READM
   ROADMAP。离线通过：`npm run typecheck`、`npm run smoke:client`、v012 **223 PASS**、
   `check-locale` 46/46、`check-defaults`、`check-versions`、`d0-inject-check`、
   `git diff --check`；`check-lib-current` 在未提交工作树预期报新 `lib/` 未提交。完整
-  `npm run verify -- --quiet`（29 步，含真实模型调用）待用户确认提交/真实调用后在干净候选
-  提交上运行一次。
+  `npm run verify -- --quiet` 已在干净提交 `5ffc467` 获授权运行：**29/29 ALL PASS**
+  （typecheck/build、built output 与 commit 一致、version guard、schema、全部 v0.1.1/v0.1.2
+  离线/假服务探针、model policy、thread filing、client injection、settings live、package
+  shape、fixture digests，含真实 CLI/模型探针）。本记录的文档 follow-up 不改变已验证代码与测试。
