@@ -23,6 +23,7 @@ import { BindingStore } from './binding-store.ts'
 import { ModelCatalog } from './catalog.ts'
 import { PlacementManager } from './placement-manager.ts'
 import {
+  LEGACY_CHAT_ROUTE_ID,
   migrateRouteDefaults,
   planRouteDefaults,
   ROUTE_DEFAULTS_VERSION,
@@ -236,13 +237,21 @@ export function apply(ctx: Context, config: Config): void {
     && Array.isArray(config.disabledDefaultRoutes.get())
     ? config.disabledDefaultRoutes.get()
     : []
-  const routeConfig = routeDefaultsVersion === undefined
-    ? configuredRoutes
+  const routePlan = routeDefaultsVersion === undefined
+    ? undefined
     : planRouteDefaults(
         configuredRoutes,
         routesDeclared ? routeDefaultsVersion : 0,
         disabledDefaultRoutes,
-      ).routes
+      )
+  if (routePlan !== undefined && routePlan.conflicts.length > 0) {
+    ctx.logger.warn(`codex-cli: route migration conflict (${routePlan.conflicts.join(', ')}); preserving settings and not registering legacy chat id`)
+  }
+  const routeConfig = routePlan === undefined
+    ? configuredRoutes
+    : Object.fromEntries(Object.entries(routePlan.routes).filter(([id]) => !(
+        routePlan.conflicts.length > 0 && id === LEGACY_CHAT_ROUTE_ID
+      )))
   /**
    * Re-probe the CLI when the configuration surface asks for a refresh.
    *
@@ -492,18 +501,22 @@ export function apply(ctx: Context, config: Config): void {
     ctx.effect(() => ctx.llm.registerAdapter([profile.provider], adapter), `codex-cli: route ${profile.provider}`)
   }
 
-  ctx.effect(() => ctx.llm.registerConfigurableProviders(profiles.map(profile => ({
-    provider: profile.provider,
-    displayName: profile.displayName,
-    settingsNs,
-    settingsPath: ['routes', profile.provider],
-    // The route ships with defaults, so it is the adapter's own, not a route
-    // that only configuration introduced. `declared: true` means the latter and
-    // makes the page treat the row as a user-added candidate.
-    declared: false,
-    // Authentication lives entirely in the CLI; nothing to sign in to here.
-    nativeAuth: { env: [], oauth: false },
-  }))), 'codex-cli: provider directory')
+  // The Host rejects an empty directory; an explicitly disabled/empty route
+  // set is valid configuration and simply contributes no configurable rows.
+  if (profiles.length > 0) {
+    ctx.effect(() => ctx.llm.registerConfigurableProviders(profiles.map(profile => ({
+      provider: profile.provider,
+      displayName: profile.displayName,
+      settingsNs,
+      settingsPath: ['routes', profile.provider],
+      // The route ships with defaults, so it is the adapter's own, not a route
+      // that only configuration introduced. `declared: true` means the latter and
+      // makes the page treat the row as a user-added candidate.
+      declared: false,
+      // Authentication lives entirely in the CLI; nothing to sign in to here.
+      nativeAuth: { env: [], oauth: false },
+    }))), 'codex-cli: provider directory')
+  }
 
   // Bindings outlive this process. The store normalizes expired/invalid
   // placement state without overwriting a file it could not read.

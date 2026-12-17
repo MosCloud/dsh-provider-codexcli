@@ -288,9 +288,12 @@ rmSync(bindDir, { recursive: true, force: true })
       if (expectedRevision !== state.revision) throw { code: 'SETTINGS_CONFLICT' }
       state.revision += 1
       for (const op of ops) {
-        if (op.path.join('.') === 'routes') {
-          state.user.routes = structuredClone(op.value)
-          state.value.routes = structuredClone(op.value)
+        if (op.path[0] === 'routes' && op.path.length === 2) {
+          const key = op.path[1]
+          for (const holder of [state.user.routes, state.value.routes]) {
+            if (op.op === 'set') holder[key] = structuredClone(op.value)
+            else delete holder[key]
+          }
         } else if (op.path.join('.') === 'disabledDefaultRoutes') {
           state.user.disabledDefaultRoutes = structuredClone(op.value)
           state.value.disabledDefaultRoutes = structuredClone(op.value)
@@ -305,7 +308,9 @@ rmSync(bindDir, { recursive: true, force: true })
   const second = await migrateRouteDefaults(fakeSettings, 'llm-codex-cli')
   check(first === 'migrated' && second === 'not-needed' && opsSeen.length === 1
     && opsSeen[0].expectedRevision === 7
-    && opsSeen[0].ops.some(op => op.path.join('.') === 'routes')
+    && opsSeen[0].ops.some(op => op.op === 'set' && op.path.join('.') === 'routes.codex-cli-work'
+      && op.value.displayName === 'My Codex Chat')
+    && opsSeen[0].ops.some(op => op.op === 'unset' && op.path.join('.') === 'routes.codex-cli-chat')
     && opsSeen[0].ops.some(op => op.path.join('.') === 'routeDefaultsVersion' && op.value === 3)
     && state.user.routes['codex-cli-work'].displayName === 'My Codex Chat'
     && !Object.hasOwn(state.user.routes, 'codex-cli-chat')
@@ -323,25 +328,30 @@ rmSync(bindDir, { recursive: true, force: true })
   }, {
     routes: { 'codex-cli-chat': structuredClone(customChat) }, disabledDefaultRoutes: ['codex-cli-agent'],
   })
-  check(disabledOps.length === 2 && disabledOps.some(op => op.path.join('.') === 'routes'
-    && Object.keys(op.value).join(',') === 'codex-cli-work')
+  check(disabledOps.length === 3 && disabledOps.some(op => op.op === 'unset'
+    && op.path.join('.') === 'routes.codex-cli-chat')
+    && disabledOps.some(op => op.op === 'set'
+    && op.path.join('.') === 'routes.codex-cli-work')
     && disabledOps.some(op => op.path.join('.') === 'routeDefaultsVersion' && op.value === 3),
   'legacy profile with disabled Agent renames Work and keeps Agent absent', JSON.stringify(disabledOps))
   const absentRoutesOps = verifyOps({}, { routes: {}, disabledDefaultRoutes: [] }, { routesDeclared: false })
-  check(absentRoutesOps.length === 2 && absentRoutesOps.some(op => op.path.join('.') === 'routes'
-    && Object.keys(op.value).sort().join(',') === 'codex-cli-agent,codex-cli-work')
+  check(absentRoutesOps.length === 3
+    && absentRoutesOps.some(op => op.op === 'set' && op.path.join('.') === 'routes.codex-cli-work')
+    && absentRoutesOps.some(op => op.op === 'set' && op.path.join('.') === 'routes.codex-cli-agent')
     && absentRoutesOps.some(op => op.path.join('.') === 'routeDefaultsVersion' && op.value === 3),
   'omitted routes initialize canonical Work + Agent and marker', JSON.stringify(absentRoutesOps))
   const absentRoutesDisabledOps = verifyOps({ disabledDefaultRoutes: ['codex-cli-agent'] }, {
     routes: {}, disabledDefaultRoutes: ['codex-cli-agent'],
   }, { routesDeclared: false })
   check(absentRoutesDisabledOps.length === 2
-    && absentRoutesDisabledOps.some(op => op.path.join('.') === 'routes' && Object.keys(op.value).join(',') === 'codex-cli-work')
+    && absentRoutesDisabledOps.some(op => op.op === 'set' && op.path.join('.') === 'routes.codex-cli-work')
+    && !absentRoutesDisabledOps.some(op => op.path.join('.') === 'routes.codex-cli-agent')
     && absentRoutesDisabledOps.some(op => op.path.join('.') === 'routeDefaultsVersion' && op.value === 3),
   'omitted routes + disabled Agent initialize Work only', JSON.stringify(absentRoutesDisabledOps))
   const absentCurrentOps = verifyOps({ routeDefaultsVersion: 3 }, { routes: {}, disabledDefaultRoutes: [], routeDefaultsVersion: 3 }, { routesDeclared: false })
-  check(absentCurrentOps.length === 1 && absentCurrentOps[0].path.join('.') === 'routes'
-    && Object.keys(absentCurrentOps[0].value).sort().join(',') === 'codex-cli-agent,codex-cli-work',
+  check(absentCurrentOps.length === 2
+    && absentCurrentOps.some(op => op.path.join('.') === 'routes.codex-cli-work')
+    && absentCurrentOps.some(op => op.path.join('.') === 'routes.codex-cli-agent'),
   'omitted routes still initialize complete defaults at the current marker without rewriting it', JSON.stringify(absentCurrentOps))
   const explicitEmptyOps = verifyOps({ routes: {}, routeDefaultsVersion: 2 }, { routes: {}, disabledDefaultRoutes: [], routeDefaultsVersion: 2 }, { routesDeclared: true })
   check(explicitEmptyOps.length === 1 && explicitEmptyOps[0].path.join('.') === 'routeDefaultsVersion',
@@ -367,7 +377,10 @@ rmSync(bindDir, { recursive: true, force: true })
       if (expectedRevision !== conflictState.revision) throw { code: 'SETTINGS_CONFLICT' }
       conflictState.revision += 1
       for (const op of ops) {
-        if (op.path.join('.') === 'routes') conflictState.user.routes = structuredClone(op.value)
+        if (op.path[0] === 'routes' && op.path.length === 2) {
+          if (op.op === 'set') conflictState.user.routes[op.path[1]] = structuredClone(op.value)
+          else delete conflictState.user.routes[op.path[1]]
+        }
         if (op.path.join('.') === 'routeDefaultsVersion') conflictState.user.routeDefaultsVersion = op.value
       }
     },
@@ -412,6 +425,84 @@ rmSync(bindDir, { recursive: true, force: true })
     && Object.keys(switchedState.user.routes).join(',') === 'codex-cli-work',
   'conflict re-read observes user-saved current Work-only routes and performs no stale second write',
   JSON.stringify({ switched, calls: switchedCalls, user: switchedState.user }))
+
+  // A declaration present in the startup snapshot may be removed by another
+  // writer while this migration is in flight; newest raw shape must win.
+  let latestNoRoutes = {
+    revision: 21,
+    user: { routes: { 'codex-cli-chat': structuredClone(customChat) }, routeDefaultsVersion: 2 },
+    value: { routes: { 'codex-cli-chat': structuredClone(customChat) }, routeDefaultsVersion: 2 },
+  }
+  let latestNoRoutesCalls = 0
+  const latestNoRoutesSettings = {
+    describe: () => [{
+      ns: 'llm-codex-cli', revision: latestNoRoutes.revision,
+      user: structuredClone(latestNoRoutes.user), value: structuredClone(latestNoRoutes.value),
+    }],
+    async mutate(ns, ops, expectedRevision) {
+      latestNoRoutesCalls += 1
+      if (latestNoRoutesCalls === 1) {
+        latestNoRoutes = { revision: 22, user: { codexBin: 'codex' }, value: { routes: {}, disabledDefaultRoutes: [] } }
+        throw { code: 'SETTINGS_CONFLICT' }
+      }
+      if (expectedRevision !== latestNoRoutes.revision) throw { code: 'SETTINGS_CONFLICT' }
+      latestNoRoutes.revision += 1
+      latestNoRoutes.user.routes ??= {}
+      for (const op of ops) {
+        if (op.path[0] === 'routes' && op.path.length === 2 && op.op === 'set') latestNoRoutes.user.routes[op.path[1]] = structuredClone(op.value)
+        if (op.path.join('.') === 'routeDefaultsVersion') latestNoRoutes.user.routeDefaultsVersion = op.value
+      }
+    },
+  }
+  const latestNoRoutesResult = await migrateRouteDefaults(latestNoRoutesSettings, 'llm-codex-cli', undefined, { routesDeclared: true })
+  check(latestNoRoutesResult === 'migrated' && latestNoRoutesCalls === 2
+    && Object.keys(latestNoRoutes.user.routes).sort().join(',') === 'codex-cli-agent,codex-cli-work'
+    && latestNoRoutes.user.routeDefaultsVersion === 3,
+  'conflict re-read from declared routes to omitted routes initializes full canonical defaults',
+  JSON.stringify({ result: latestNoRoutesResult, calls: latestNoRoutesCalls, user: latestNoRoutes.user }))
+
+  let latestEmpty = {
+    revision: 31,
+    user: { routes: { 'codex-cli-chat': structuredClone(customChat) }, routeDefaultsVersion: 2 },
+  }
+  let latestEmptyCalls = 0
+  const latestEmptySettings = {
+    describe: () => [{
+      ns: 'llm-codex-cli', revision: latestEmpty.revision,
+      user: structuredClone(latestEmpty.user), value: structuredClone(latestEmpty.user),
+    }],
+    async mutate(ns, ops, expectedRevision) {
+      latestEmptyCalls += 1
+      if (latestEmptyCalls === 1) {
+        latestEmpty = { revision: 32, user: { routes: {}, routeDefaultsVersion: 2 } }
+        throw { code: 'SETTINGS_CONFLICT' }
+      }
+      if (expectedRevision !== latestEmpty.revision) throw { code: 'SETTINGS_CONFLICT' }
+      latestEmpty.revision += 1
+      if (ops.some(op => op.path.join('.') === 'routes.codex-cli-work' || op.path.join('.') === 'routes.codex-cli-agent')) {
+        throw new Error('explicit empty routes must not be populated')
+      }
+      latestEmpty.user.routeDefaultsVersion = 3
+    },
+  }
+  const latestEmptyResult = await migrateRouteDefaults(latestEmptySettings, 'llm-codex-cli', undefined, { routesDeclared: true })
+  check(latestEmptyResult === 'migrated' && latestEmptyCalls === 2
+    && Object.keys(latestEmpty.user.routes).length === 0 && latestEmpty.user.routeDefaultsVersion === 3,
+  'conflict re-read from declared routes to explicit empty routes only advances the marker',
+  JSON.stringify({ result: latestEmptyResult, calls: latestEmptyCalls, user: latestEmpty.user }))
+
+  const rawExpressionRoute = { displayName: { __jsExpr: 'ctx.customLabel' }, tools: false, serviceTier: 'default' }
+  const expressionOps = verifyOps({
+    routes: { 'codex-cli-chat': structuredClone(customChat), custom: rawExpressionRoute },
+    routeDefaultsVersion: 2,
+  }, {
+    routes: { 'codex-cli-chat': structuredClone(customChat), custom: { ...rawExpressionRoute, displayName: 'resolved' } },
+    routeDefaultsVersion: 2,
+  })
+  check(!expressionOps.some(op => op.path.join('.') === 'routes.custom')
+    && expressionOps.some(op => op.op === 'set' && op.path.join('.') === 'routes.codex-cli-work'),
+  'route migration preserves untouched route expressions and never writes resolved values over them',
+  JSON.stringify(expressionOps))
 
   check(await migrateRouteDefaults(undefined, 'llm-codex-cli') === 'unavailable'
     && await migrateRouteDefaults({}, 'llm-codex-cli') === 'unavailable',
@@ -485,6 +576,67 @@ rmSync(bindDir, { recursive: true, force: true })
   if (previousBindings === undefined) delete process.env.DSH_CODEXCLI_BINDINGS
   else process.env.DSH_CODEXCLI_BINDINGS = previousBindings
   rmSync(chatDir, { recursive: true, force: true })
+}
+
+// Zero registered routes is valid explicit configuration; the Host rejects an
+// empty configurable-provider directory, so the plugin must skip that call.
+{
+  const { apply } = await import('../../lib/index.js')
+  const disposers = []
+  let adapterCalls = 0
+  let directoryCalls = 0
+  const previousBindings = process.env.DSH_CODEXCLI_BINDINGS
+  const emptyDir = mkdtempSync(join(tmpdir(), 'v020-empty-routes-'))
+  process.env.DSH_CODEXCLI_BINDINGS = join(emptyDir, 'bindings.json')
+  const getters = {
+    codexBin: { get: () => 'codex' },
+    cwd: { get: () => undefined },
+    modelCacheTtlMinutes: { get: () => 60 },
+    idleRecycleMinutes: { get: () => 10 },
+    maxThreads: { get: () => 8 },
+    models: { get: () => [] },
+    threadSection: { get: () => '' },
+    injectThirdPartyProfile: { get: () => false },
+    refreshToken: { get: () => 0 },
+    routes: { get: () => ({}) },
+    routeDefaultsVersion: { get: () => 2 },
+    disabledDefaultRoutes: { get: () => [] },
+  }
+  const emptyCtx = {
+    fiber: { entry: { options: { id: 'llm-codex-cli', config: { routes: {}, routeDefaultsVersion: 2 } } } },
+    inject: (names, callback) => {
+      if (names.includes('storageDomain')) throw new Error('no agent route should initialize activity storage')
+      return callback({
+        effect: fn => { const disposer = fn(); disposers.push(disposer); return disposer },
+        settings: { configure: () => {} },
+        sessions: { get: () => undefined },
+        get: () => undefined,
+      })
+    },
+    effect: fn => { const disposer = fn(); disposers.push(disposer); return disposer },
+    on: () => {},
+    logger: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
+    llm: {
+      registerAdapter: () => { adapterCalls += 1; return () => {} },
+      registerConfigurableProviders: providers => {
+        directoryCalls += 1
+        if (providers.length === 0) throw new Error('INVALID_DIRECTORY')
+        return () => {}
+      },
+    },
+  }
+  let applied = true
+  let applyError
+  try { apply(emptyCtx, getters) } catch (error) { applied = false; applyError = error }
+  check(applied && adapterCalls === 0 && directoryCalls === 0,
+    'explicit empty route set loads without empty-directory registration',
+    JSON.stringify({ applyError: applyError instanceof Error ? applyError.message : applyError, adapterCalls, directoryCalls }))
+  for (const dispose of disposers.reverse()) {
+    try { dispose?.() } catch { /* best effort */ }
+  }
+  if (previousBindings === undefined) delete process.env.DSH_CODEXCLI_BINDINGS
+  else process.env.DSH_CODEXCLI_BINDINGS = previousBindings
+  rmSync(emptyDir, { recursive: true, force: true })
 }
 
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)

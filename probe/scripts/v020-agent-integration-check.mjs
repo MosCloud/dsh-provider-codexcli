@@ -239,6 +239,60 @@ function sessionSummaries(home) {
   else console.log('kept migration home', home.home)
 }
 
+// 1b-v2. Explicit v2 profile with both routes and a custom Chat label: v3 is a
+// rename, not a fresh default addition, and delegation keeps working.
+{
+  const home = setupHome()
+  enablePluginBundle(home.profile)
+  const parentTrace = join(home.home, 'parent.jsonl')
+  const codexTrace = join(home.home, 'codex.jsonl')
+  const overlayFile = join(home.home, 'overlay.yml')
+  writeFileSync(overlayFile, stringify([
+    { id: 'agent-default-model', config: { provider: 'v020fake', model: 'parent' } },
+    { insert: [{ id: 'v020-fake-parent-llm', name: parentPlugin }] },
+  ]))
+  const profileFile = join(home.profile, 'cordis.patch.yml')
+  writeFileSync(profileFile, stringify([{
+    id: 'llm-codex-cli',
+    config: {
+      routes: {
+        'codex-cli-chat': { displayName: 'My v2 Work Label', tools: false, serviceTier: 'default' },
+        'codex-cli-agent': {
+          displayName: 'OpenAI (Codex CLI) · Agent',
+          mode: 'agent',
+          tools: false,
+          serviceTier: 'default',
+        },
+      },
+      routeDefaultsVersion: 2,
+      codexBin: fakeCodexBin,
+      threadSection: '',
+      modelCacheTtlMinutes: 60,
+      idleRecycleMinutes: 60,
+      maxThreads: 32,
+    },
+  }]))
+  const result = runHeadless({
+    parentTrace, codexTrace, task: 'v020 explicit v2 profile migration task',
+    overlay: { ...home, file: overlayFile }, includeRepoPatch: false,
+  })
+  const out = result.stdout.trim().split('\n').filter(Boolean).map(line => { try { return JSON.parse(line) } catch { return undefined } }).filter(Boolean)
+  const final = out.findLast(event => event.type === 'final')
+  const calls = out.filter(event => event.type === 'tool_call').map(event => event.tool)
+  const persisted = existsSync(profileFile) ? parse(readFileSync(profileFile, 'utf8')) : undefined
+  const row = Array.isArray(persisted) ? persisted.find(entry => entry?.id === 'llm-codex-cli') : undefined
+  const config = row?.config
+  check(result.status === 0 && calls.includes('subagent_codex_local') && calls.includes('send_message') && final?.text === 'PARENT_DONE'
+    && config?.routeDefaultsVersion === 3
+    && config?.routes?.['codex-cli-work']?.displayName === 'My v2 Work Label'
+    && config?.routes?.['codex-cli-agent']?.mode === 'agent'
+    && !Object.hasOwn(config?.routes ?? {}, 'codex-cli-chat'),
+  'explicit v2 profile renames Chat to Work, preserves custom label and delegates immediately',
+  JSON.stringify({ status: result.status, calls, final: final?.text, routes: config?.routes, version: config?.routeDefaultsVersion }))
+  if (process.env.KEEP_HOME !== '1') rmSync(home.home, { recursive: true, force: true })
+  else console.log('kept v2 migration home', home.home)
+}
+
 // 1c. Profiles whose raw config omits `routes` replace the bundle config block
 // with schema defaults; they must initialize the complete built-in table, not
 // only the newly introduced agent route.
