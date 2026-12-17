@@ -504,6 +504,41 @@ rmSync(bindDir, { recursive: true, force: true })
   'route migration preserves untouched route expressions and never writes resolved values over them',
   JSON.stringify(expressionOps))
 
+  const dynamicCases = [
+    {
+      label: 'whole routes expression',
+      user: { routes: { __jsExpr: 'ctx.dynamicRoutes' }, routeDefaultsVersion: 2 },
+      value: { routes: { 'codex-cli-chat': structuredClone(customChat) }, disabledDefaultRoutes: [], routeDefaultsVersion: 2 },
+    },
+    {
+      label: 'disabled list expression',
+      user: { disabledDefaultRoutes: [{ __jsExpr: "'codex-cli-agent'" }] },
+      value: { routes: {}, disabledDefaultRoutes: ['codex-cli-agent'] },
+    },
+    {
+      label: 'mixed disabled expression',
+      user: { routes: { 'codex-cli-chat': structuredClone(customChat) }, disabledDefaultRoutes: ['codex-cli-agent', { __jsExpr: 'ctx.extraDisabled' }] },
+      value: { routes: { 'codex-cli-chat': structuredClone(customChat) }, disabledDefaultRoutes: ['codex-cli-agent', 'custom'] },
+    },
+    {
+      label: 'dynamic legacy Chat route',
+      user: { routes: { 'codex-cli-chat': { __jsExpr: 'ctx.dynamicChatRoute' } }, routeDefaultsVersion: 2 },
+      value: { routes: { 'codex-cli-chat': structuredClone(customChat) }, routeDefaultsVersion: 2 },
+    },
+  ]
+  for (const sample of dynamicCases) {
+    let mutateCalls = 0
+    const dynamicSettings = {
+      describe: () => [{ ns: 'llm-codex-cli', revision: 1, user: structuredClone(sample.user), value: structuredClone(sample.value) }],
+      async mutate() { mutateCalls += 1 },
+    }
+    const result = await migrateRouteDefaults(dynamicSettings, 'llm-codex-cli')
+    check(result === 'failed' && mutateCalls === 0
+      && routeDefaultsMigrationOps({ ns: 'llm-codex-cli', revision: 1, user: sample.user, value: sample.value }, ROUTE_DEFAULTS_VERSION)
+        .length === 0,
+    `dynamic configuration is not rewritten: ${sample.label}`, JSON.stringify({ result, mutateCalls }))
+  }
+
   check(await migrateRouteDefaults(undefined, 'llm-codex-cli') === 'unavailable'
     && await migrateRouteDefaults({}, 'llm-codex-cli') === 'unavailable',
   'minimal hosts without the settings API keep loading without migration')

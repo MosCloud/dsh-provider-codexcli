@@ -114,6 +114,19 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined
 }
 
+function isExpression(value: unknown): boolean {
+  const record = asRecord(value)
+  return record !== undefined && typeof record['__jsExpr'] === 'string'
+}
+
+function containsExpression(value: unknown, seen = new Set<unknown>()): boolean {
+  if (isExpression(value)) return true
+  if (value === null || typeof value !== 'object' || seen.has(value)) return false
+  seen.add(value)
+  if (Array.isArray(value)) return value.some(entry => containsExpression(entry, seen))
+  return Object.values(value).some(entry => containsExpression(entry, seen))
+}
+
 /** Normalize the schema/default view of the persisted marker; anything malformed is legacy. */
 export function routeDefaultsVersionOf(value: unknown): number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 1
@@ -194,6 +207,26 @@ function migrationDecision(
   options: RouteMigrationOptions,
 ): MigrationDecision {
   const user = asRecord(descriptor.user)
+  if (user !== undefined) {
+    if (isExpression(user)) return { ops: [], conflicts: ['dynamic-user-config-expression'] }
+    if (Object.hasOwn(user, 'routeDefaultsVersion') && typeof user['routeDefaultsVersion'] !== 'number') {
+      return { ops: [], conflicts: ['dynamic-route-defaults-version'] }
+    }
+    if (Object.hasOwn(user, 'routes') && isExpression(user['routes'])) {
+      return { ops: [], conflicts: ['dynamic-routes-expression'] }
+    }
+    if (Object.hasOwn(user, 'disabledDefaultRoutes')) {
+      const disabled = user['disabledDefaultRoutes']
+      if (!Array.isArray(disabled) || disabled.some(entry => typeof entry !== 'string')) {
+        return { ops: [], conflicts: ['dynamic-disabled-default-routes'] }
+      }
+    }
+    const rawRoutes = asRecord(user['routes'])
+    if (rawRoutes !== undefined && Object.hasOwn(rawRoutes, LEGACY_CHAT_ROUTE_ID)
+      && containsExpression(rawRoutes[LEGACY_CHAT_ROUTE_ID])) {
+      return { ops: [], conflicts: ['dynamic-legacy-chat-route'] }
+    }
+  }
   const descriptorRoutesDeclared = user !== undefined && Object.hasOwn(user, 'routes')
   // A re-read after conflict reflects newer user intent in both directions:
   // a declaration present at startup may have been removed by another writer.
@@ -276,7 +309,7 @@ export async function migrateRouteDefaults(
     if (descriptor === undefined) return 'unavailable'
     const decision = migrationDecision(descriptor, toVersion, options)
     if (decision.conflicts.length > 0) {
-      logger?.warn(`codex-cli: route migration left unresolved conflict: ${decision.conflicts.join(', ')}`)
+      logger?.warn(`codex-cli: route migration skipped: ${decision.conflicts.join(', ')}`)
       return 'failed'
     }
     if (decision.ops.length === 0) return 'not-needed'
