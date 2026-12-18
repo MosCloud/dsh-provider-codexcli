@@ -1,6 +1,6 @@
 {
   "name": "dsh-provider-codexcli",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "private": true,
   "description": "OpenAI models in DeepSeek Harness through the locally signed-in codex CLI",
   "type": "module",
@@ -39,7 +39,7 @@
     "scripts/purge-probe-threads.mjs"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json && node scripts/sync-client-version.mjs",
+    "build": "tsc -p tsconfig.build.json && node scripts/embed-client-runtime.mjs && node scripts/sync-client-version.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "check:versions": "node scripts/check-versions.mjs",
     "upgrade:audit": "node scripts/codex-upgrade-audit.mjs",
@@ -70,6 +70,9 @@
     "@deepseek-ai/schemastery": "^3.20.1",
     "@types/node": "^22.0.0",
     "ajv": "^8.20.0",
+    "jsdom": "^24.1.3",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
     "typescript": "^5.7.0",
     "yaml": "^2.9.1",
     "zod": "4.6.6"

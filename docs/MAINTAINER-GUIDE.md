@@ -1,6 +1,6 @@
 # 维护指南：工程经验与常见反模式
 
-本文沉淀 `v0.1.1`–`v0.1.4` 开发中反复验证有效、或实际踩过坑的经验，供后续维护者与代码代理参考。
+本文沉淀 `v0.1.1`–`v0.2.3` 开发中反复验证有效、或实际踩过坑的经验，供后续维护者与代码代理参考。
 当前实现事实仍以 [`ARCHITECTURE.md`](ARCHITECTURE.md)、源码和 [`scripts/verify.mjs`](../scripts/verify.mjs) 为准；
 版本变化与证据分别见 [`CHANGELOG.md`](CHANGELOG.md) 与 [`FIX-LOG.md`](FIX-LOG.md)。
 
@@ -78,37 +78,112 @@
 - `package.json.version` 是**唯一版本源**；`npm run build` 通过
   `scripts/sync-client-version.mjs` 幂等同步 `client.js` 中带 `// @sync package.json version`
   标记的 `PLUGIN_VERSION` 常量。不要手写第二份版本。
-- `verify` 不运行同步脚本：它保持直接 `tsc` 并在运行前记录 client 摘要，由 d0 渲染探针捕获
-  版本漂移；不要让门禁静默改文件。
-- 设置页版本显示在 loading / ready / read-only 三态均可见，表示**当前加载的插件客户端构建**，
-  不是 DSH、Codex CLI 或后端进程版本。测试必须精确匹配完整 version span，不能用
-  `includes('v0.1.3')` 这类子串判断（会误放行 `0.1.3-rc.1`）。
-- `injectThirdPartyProfile` 的缺省值要在 UI 与 runtime 都视为 `false`（配置字段缺失等价 false）。`change`
-  对该字段用规范化 baseline（`section[key] === true`）；现有保存逻辑已把布尔 false 发为
-  `set false`，不要误改成 `unset`。
-- 设置控件必须受 `!writable` 控制（read-only / saving / refreshing 均锁定并视觉降级）；
-  checkbox 有清晰 label/`aria-label`，帮助文本通过 `aria-describedby` 关联。
-- `scripts/check-locale.mjs` 检查双语键集合、重复键及英文混入中文；`d0` 以真实 client 模块 +
-  fake React/服务的离线渲染验证控件语义与交互（不是真实浏览器）。模型 checkbox 定位使用
-  label（`toggleModel:`），不要依赖固定位置或“第一个 checkbox”；新增文案不要硬编码布局顺序。
+- `verify` 的 build 步骤直接跑 `tsc -p tsconfig.build.json`，不运行 `embed-client-runtime.mjs`
+  或 `sync-client-version.mjs`：它记录 client 摘要并在之后用 `embedded settings runtime`、
+  d0 源级探针与版本守卫检查漂移；不要让门禁静默改文件。改 `client.js` 或 `src/settings-*.ts`
+  后必须在允许写入时运行 `npm run build` 同步 `lib/` 与嵌入区。
+- 设置页公共 header（标题 + 精确 version span）在 loading、ready、failure、read-only 四态都
+  由同一个 `frame()` 渲染；不要再在提前返回里绕过 header。版本表示**当前加载的插件客户端构建**，
+  不是 DSH、Codex CLI 或后端进程版本。React 探针必须精确匹配完整 version span（当前
+  `v023-ui-react-check.mjs` 用 `package.json` 版本构造期望），不能用 `includes('v0.1.3')`
+  这类子串判断（会误放行 `0.1.3-rc.1`），并分别断言 loading、ready、read-only。
+- 设置页是 v0.2.3 **Flat Ledger + 即时字段状态机**：没有 `change` 草稿或整页保存/撤销。四个纯 TS
+  模块 `src/settings-{controller,refresh,refresh-coordinator,client-bridge}.ts` 由
+  `scripts/embed-client-runtime.mjs` 嵌入 `client.js` 唯一生成区；`check-client-runtime.mjs`
+  只读核对嵌入区与当前源码一致。生产 `settings.section` slot 直接注册 Flat Ledger，旧
+  Section/ModelPicker/旧刷新实现以及 All/Custom radio、`setAllModels`、`setCustomFromCatalog`、
+  旧 scope 焦点救援和对应 CSS/文案已删除；不要恢复“全部｜自选”表达或按旧
+  `change`/保存/全量刷新锁的描述改代码。
+- `injectThirdPartyProfile` 缺省值在 UI 与 runtime 都视为 `false`；关闭时点击写入显式
+  `set false`，开启写入显式 `set true`，不要改成 `unset` 或依赖 `change` baseline。Profile
+  与模型 switch 点击即走 controller 串行写；CLI 文本由本地 draft 保存，只有 Enter 或失焦
+  （含 IME composition 结束后）才 `commitCli()`，输入停顿不写。
+- 模型语义：`models: []` 为不限制（含未来新增模型）；非空为显式列表。UI 每个模型一个
+  `role=switch`，行来自稳定 inventory（按 routes+CLI 上下文缓存到浏览器
+  `localStorage: dsh-codexcli.catalogue.v2:<context>`，仅显示缓存非配置真源），与最近确认证据
+  分开。普通切换不重读目录、不重排、不插加载/提示行；`[]` 下不在确认集合的历史行保持原位
+  OFF 且非操作（aria-disabled+原因“当前不可用”），显式模式下缓存模型可重新开启但不算确认。
+- 证明与归一：从 `[]` 关闭写入完整目录减去 id，必带 `{action:'disable',id,contextKey,generation}`
+  proof；主动开启最后缺失项仅在可信完整证据、无 pending invalidation/recovery、baseline∪id
+  恰等于完整目录时生成 `target: []` + `{action:'enable',...}` proof。proof 必须随 intent 保存并
+  原样用于首写、conflict 重试和手动 retry；失效时零写报错，不能降级成其他显式集合。挂载、刷新
+  完成、外部同步、缓存都不得自动归一。至少保留一个已确认可用模型；最后一个用 focusable
+  `aria-disabled` + title + `aria-describedby` 原因 + handler 守卫，不能用原生 disabled 让它
+  从 Tab 顺序消失。`src/settings-controller.ts` 的 `clearFieldError` 用于成功获取或上下文切换
+  后清旧模型错误/重试，但当前真实上下文冲突（`models-context-changed`）要保留。
+- Refresh 是**跨标签局部锁**：持 `dsh-codexcli-refresh:llm-codex-cli` Web Lock 才执行；等待/运行
+  期间只锁模型编辑，Profile 仍可写，CLI 提交延后到 restore。lift 原子写 `models: [] +
+  refreshToken`（本来 `[]` 只写 token）；Coordinator 在 lift 前写恢复 marker，token 绑定；
+  completed marker 尽量删除，删除失败写 tombstone；无法清除 invalidation 时归一 `[]` 写入被拒绝。
+  恢复只在不覆盖外部非空选择、未知 token 或来源不明/动态 `__jsExpr` 模型配置时进行；这不限制
+  用户主动编辑。刷新恢复（resolved）若未读目录，必须丢弃旧证据并静默确认一次后才解锁编辑。
+- 完整目录核验：`onCatalog` 必须再读一次 fresh describe，只有同一 context/token、final
+  `models: []` 且 revision 等于本轮 lift baseline 时才提交 full evidence；final 非空只 partial；
+  revision 变了（含外部 `[A,B] → []` ABA）最多从 fresh.revision 实际重读一次，再不稳则 failed，
+  不提交第三次过滤读。原 full 候选只在 fresh 证明失败时判失败，coordinator 仍需继续 restore。
+  主动 refresh 未应用（Host 拒绝/锁请求失败/marker 存储失败）在 `RefreshOutcome.failure` 区分
+  lock/storage/rejected，UI 必须给出简短失败反馈而不是正常说明；它不制造恢复义务、不锁有效
+  清单，且只能通过获取按钮重试，绝不能绑定到 `controller.retry('models')` 的写入重试。
+- 模型错误呈现：`modelsErrorView.kind` 必须区分 recovery/fetch/write；只有可见错误是 write 且 retry
+  目标当前可执行时才渲染 inline Retry。新模型写入失败清旧 fetchFailure；旧 CLI/route/token
+  上下文的写入错误与 retry 要撤销，但当前写入真正触发的 context conflict 要继续在 assertive
+  alert 公告。assertive 摘要合并当前模型错误与其他字段错误并去重；无公开路由时过滤旧模型错误。
+  成功公告绑定本次主动获取 full evidence 的固定 count，不从后续 `confirmedIds.length` 重算；
+  token/context/selection 变化、过滤/被动读取和失败都要清空。固定说明位只显示优先级最高的一句
+  （恢复 > fetchFailure > catalogFailed > write error > 正常说明）；只读时用非操作型帮助，
+  无 Web Locks/存储不可用显示真实原因，Agent-only/零路由显示路由说明。
+- Host 目录刷新必须可等待、可判失败：`ModelCatalog.refresh()` 返回 boolean，`invalidate()`
+  递增代际并丢弃在途旧结果；`settingsRefresh` 绑定 token 代际（不是固定时间窗），adapter
+  `listModels()` 等待 fresh probe，失败后可在共享 6 s 预算内 `ensureServer` 重试，仍失败抛
+  `SERVER` 而不是返回旧缓存；bounded 必须惰性检查预算，耗尽后不得再调用 `ensureServer`。
+  Agent `listModels()` 仍先返回 `[]`，零启动、零等待。
+- 设置控件必须受 `!writable` 与对应 pending/lock 状态控制；Profile 帮助、CLI 输入与模型组
+  （标题 h2 + 固定说明位）都用每实例唯一（`React.useId` 或等价）的 `aria-id` 关联；模型 switch
+  的最后一项/不可用原因也用实例唯一 sr-only id；不要丢掉 aria-describedby。Refresh 忙碌
+  时同一个 outline button 节点切到「获取中…」+ `aria-busy="true"` + `aria-disabled="true"` 且
+  不原生 disabled，保持焦点并 handler 防重入；`aria-busy` 不在模型组/说明位。ON/OFF switch
+  用主题 token（OFF track 用 border-l3/border-l4，knob 用 switch-thumb/label-on-color），不要
+  退回与背景同色的 `cardFill`。
+- 键盘/读屏：模型行是原生 button `role=switch`，Enter/Space 原生激活；最后已确认和 `[]` 下
+  历史不可用行用 aria-disabled 可聚焦+原因关联+handler 守卫（鼠标/Enter/Space 零写），全局锁才
+  用原生 disabled。常驻 sr-only polite status 只在主动成功获取后播报固定数量；assertive alert
+  承载合并错误。长列表 >12 先显示 8 项，展开后切换开关不收起；固定说明位 min-height 不裁切，
+  英文/中文状态句切换不得移动模型行（真实坐标由 S5 Chromium 验收）。
+- `scripts/check-locale.mjs` 检查双语键集合、重复键及英文混入中文（当前 zh/en 各 69 键）。
+  `d0-client-render-smoke.mjs` 与 `d0-inject-check.mjs` 是源级/反向注入守卫，**不运行 React**；
+  真正挂载生产 slot 的语义与交互由 `v023-ui-react-check.mjs`（真实 ReactDOM + jsdom，假
+  Host/models/storage/Web Locks，当前 480 项）覆盖；真实浏览器与隔离 DSH 的验收脚本属于本地
+  开发区证据，不是默认 verify 步骤。模型控件按 `role=switch` + `aria-label`（`启用模型 <id>`、
+  `第三方 Profile 提示词注入`）或控件身份定位，不要依赖固定位置或 `checkboxes[0]`；新增文案
+  不要硬编码布局顺序；`tests/v023-ui-react-check` 禁止 stderr 噪声。
+- `scripts/check-locale.mjs` 检查双语键集合、重复键及英文混入中文。`d0-client-render-smoke.mjs`
+  与 `d0-inject-check.mjs` 现在是源级/反向注入守卫，**不运行 React**；真正挂载生产 slot 的语义与
+  交互由 `v023-ui-react-check.mjs`（真实 ReactDOM + jsdom，假 Host/models/storage/Web Locks）
+  覆盖；真实浏览器与隔离 DSH 的验收脚本属于本地开发区证据，不是默认 verify 步骤。模型控件按
+  `role=switch` + `aria-label`（`启用模型 <id>`、`第三方 Profile 提示词注入`）或控件身份定位，
+  不要依赖固定位置或 `checkboxes[0]`；新增文案不要硬编码布局顺序。
 
 ## 4. 测试策略与常见反模式
 
 - 行为变更先写能复现缺陷/新契约的断言，优先用旧构建或针对性负控确认红灯，再做最小实现转绿。
-- 优先扩充既有 `v012`（投影/假服务集成）与 `d0`（真实 client 渲染）探针，不轻易增加 verify
-  步骤或新框架；只在真实失败/契约变化处加测试，避免重复矩阵。
+- 优先扩充既有 `v012`（投影/假服务集成）与 `v023-*`（真实 ReactDOM/jsdom、集成、目录代际）
+  探针，不轻易增加 verify 步骤或新框架；只在真实失败/契约变化处加测试，避免重复矩阵。d0 已
+  收缩为源级守卫，不要把它当作 React 行为测试。
 - 高价值负控/反模式：
   - 版本断言用子串匹配 → 错放 pre-release；改为完整 span 精确匹配。
   - 受控段 sentinel 用会被更长名称包含的前缀 → 删除一个段仍通过；用带闭合符的独立 sentinel。
   - 声称“getter 缺失”但测试 harness 始终提供 getter → 应在 undefined 时真正省略字段。
-  - fake React setter 只记录写入→ 必须实际执行 draft updater，并只回放正确 useState 槽位；
-    否则误用 setKnown 也能通过。
-  - 用 `checkboxes[0]` 当模型 checkbox → 新开关插入后会选错；用 aria-label/label 定位。
-  - 只检查 `aria-label` 不检查 `aria-describedby` → 帮助文本可能与控件失联。
+  - 只做源级字符串守卫或只检查 `aria-label`，不挂真实 ReactDOM、不检查 `aria-describedby`
+    → 帮助文本、loading 版本 header 或控件禁用回归不会被发现；用 `v023-ui-react-check.mjs`
+    的真实挂载断言（精确 version span、help id 唯一且指向完整说明）。
+  - 只用固定等待/最终文档判断刷新：刷新失败后的延迟读取、过期 token 结果、锁释放前提前 restore
+    都是真实竞态；catalogue 探针要覆盖延迟 fresh probe、失败后超 2 秒再读、预算耗尽后零启动/
+    零 unhandledRejection、in-flight invalidate。
+  - 用 `checkboxes[0]` 或布局位置定位模型控件 → 新开关插入后会选错；用 role + aria-label/id 定位。
 - 代码/包体守卫的坑：
   - `check-lib-current` 在提交前会因未提交的新 `lib/` 失败，这是预期的开发中状态；正式验收
     必须在干净提交上跑，不能宣称未提交状态“完整 verify 通过”。
-  - 完整 `npm run verify -- --quiet`（当前 34 步）包含真实 CLI/模型探针，可能消耗额度；
+  - 完整 `npm run verify -- --quiet`（当前 38 步）包含真实 CLI/模型探针，可能消耗额度；
     未获用户明确授权时只跑离线子集并如实说明未覆盖项。
   - 真实模型 verify 在提交/授权后对干净候选提交跑一次；仅文档 follow-up 不必重复消耗额度。
 - 真实路径核对不可省：v012 的假服务断言要覆盖实际 `thread/start.baseInstructions` 与

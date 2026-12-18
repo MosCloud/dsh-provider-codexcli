@@ -19,7 +19,7 @@
 
 ```bash
 npm run build              # src -> lib + 从 package.json 同步 client.js 版本常量；lib 由 git 跟踪
-npm run verify -- --quiet  # 当前 34 步；包含真实 CLI 回合，可能消耗额度
+npm run verify -- --quiet  # 当前 38 步；包含真实 CLI 回合，可能消耗额度
 npm run upgrade:audit      # 候选 Codex CLI 静态协议审计，不调用模型
 npm run upgrade:check      # 静态审计 + 真实握手；不带 --live 不跑完整模型回合
 ```
@@ -84,4 +84,4 @@ npm run upgrade:check      # 静态审计 + 真实握手；不带 --live 不跑�
 - 代码或测试变更提交前至少：`npm run typecheck`、受影响离线探针通过、`git diff --check`、
   `git status --short`；纯文档变更按需检查。`check-lib-current` 在未提交的新 `lib/` 上预期失败；
   提交后且获得真实模型调用授权时，在干净候选提交上运行完整 `npm run verify -- --quiet`
-  （当前 34 步，含真实 CLI/模型探针），完整验证通过前不要宣称已通过。
+  （当前 38 步，含真实 CLI/模型探针），完整验证通过前不要宣称已通过。

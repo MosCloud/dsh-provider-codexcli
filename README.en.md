@@ -102,8 +102,14 @@ grep -c llm-codex-cli ~/.dsh/profiles/<profile>/cordis.patch.yml   # 1 by hand, 
 (`grep -c` exits 1 when nothing matches, which is the successful bundle case — read the
 number, do not script the exit code.)
 
-Open the plugin's settings: it should say **Codex CLI is connected**. If it says **not
-answering**, the CLI is the thing to look at, not the plugin.
+Open the plugin's settings: it should show the **Codex CLI** page in the Flat Ledger layout.
+The route configuration area lists the Work/Agent rows present in the profile and marks
+them as configured; that means the settings snapshot contains the entry, **not that the
+route is registered or healthy at runtime**. Actual catalogue results appear in the Models
+area: a successful read shows model rows and one short state note; while fetching, the
+button reads “Fetching…”, and a failure shows “Couldn't load models. Check Codex CLI and
+try again.” in the fixed note slot and locks model switches. If the catalogue fails or the
+public model selector lacks Work models, check the CLI.
 
 ## First run
 
@@ -117,29 +123,66 @@ answering**, the CLI is the thing to look at, not the plugin.
 
 ## Settings the panel shows
 
-`codexBin`, the model ticks and the **third-party profile prompt injection** switch. The
-working directory, the catalogue cache, the idle re-attach window and the thread pool
-ceiling live in the configuration file, because a reader would not want to change any of
-them.
+`codexBin`, the model switches and the **third-party profile prompt injection** switch. The
+working directory, catalogue cache, idle re-attach window and thread-pool ceiling live in
+the configuration file, because a reader would not want to change them.
 
-**Ticking nothing means every model is available**, not none — the same convention the
-harness uses elsewhere.
+v0.2.3 uses a single-column Flat Ledger with **no Save/Revert draft**: Profile and model
+switches commit on click; the CLI text commits on Enter or blur and does not write while
+typing. Profile shows its own pending state and every field keeps localized errors/retries
+separate; model switches update optimistically and roll back rejected writes to the confirmed value without a
+separate pending label. Unknown outcomes are reconciled by re-reading. The model area is one
+stable list with one switch per model; the All/Custom controls are gone.
 
-The settings page lists routes configured in the settings snapshot (not necessarily the
-runtime registration table). `codex-cli-work` and
-`codex-cli-agent` each have a short localized help line describing ordinary-session versus
-delegated-child use, the Agent entry's hidden visibility and the DSH-tool boundary; a
-Work-only profile shows no fictional Agent row, and custom route ids keep their own id and
-display name without invented help. An Agent-only profile does not report the hidden public
-catalog as a failure, show remembered models or offer a meaningless catalog refresh.
+- **`models: []` means unrestricted**: all current models are enabled and new models added
+  later are enabled automatically. A non-empty array is an explicit allowlist. Switches
+  only express this meaning.
+- Turning any model off from `[]` writes “complete available catalogue − that model”. When
+  a trusted complete catalogue is present and the user actively re-enables the last missing
+  model so the set equals that catalogue, it normalizes back to `[]` — so after reopening
+  every model, future additions default on. Partial catalogues, mount, external sync and
+  cache never trigger normalization.
+- At least one confirmed available model is kept: the last one stays focusable but
+  `aria-disabled`, with “Keep at least one available model enabled.” Explicit historical ids
+  can be removed. Under `[]`, a historical row outside the complete catalogue stays in
+  place OFF and non-operable (“Currently unavailable”) and produces no error. In explicit
+  mode a cached, not-yet-confirmed model can be re-enabled, but that does not upgrade it to
+  confirmed.
+- Ordinary switches never reread the catalogue, reorder rows, insert a hint row or drop
+  focus; a disabled model stays OFF in place. A failed read keeps rows and selection and
+  locks switches; a successful fetch clears stale model write errors and retries.
 
-**Third-party profile prompt injection is off by default**: recognized third-party plugin
-prompts are not sent to Codex. Enable it explicitly in Settings to forward them; only the
-exact recognized third-party profile system sections change, while unknown sections,
-official prompts, project instructions and IM context remain untouched. It takes effect
-on the next turn and may recreate the current Codex thread.
+**Fetch available models** first records a browser recovery marker, lifts the restriction
+with `models: [] + new refreshToken` (only the token when already `[]`), waits for the Host
+to really re-probe the CLI and verifies the result was a complete catalogue before restoring
+the selection. Selection, token or revision changes during the read (including an external
+`[A,B] → []` ABA) are never accepted as complete evidence: the probe is retried a bounded
+number of times, then downgraded to partial evidence or reported as failed. Success is
+silent visually and only announces the updated count to assistive tech; failure shows one
+actionable sentence in the fixed note. Only a real catalogue read or complete-candidate
+verification failure invalidates evidence and locks switches; a fetch that never ran (Host
+rejected the lift, lock acquisition failed, marker persistence failed) reports its reason,
+creates no recovery obligation and does not lock an existing valid list. Refresh requires Web Locks: mutually exclusive across
+tabs, blocks model editing while waiting/running, keeps Profile writable and defers CLI
+commits; other tabs protect a foreign lift, silently re-confirm under the new token
+generation and wait on the same lock. Interrupted refreshes are reconciled on the next open
+or when writability returns; refresh recovery never overwrites foreign non-empty selections,
+unknown tokens, or model configuration whose origin is unknown/dynamic `__jsExpr`. That
+protection is for recovery only, not a restriction on the user's own edits. Without Web
+Locks or readable browser storage the button is disabled, shows the real reason and writes
+nothing.
 
-The page header shows the current plugin version (for example `v0.2.2`), identifying the
+The fixed model note shows one current fact: “New models are enabled automatically.” for
+`[]`; “Disabled models won't appear in the chat model picker.” for a complete explicit set;
+“Fetch available models to see more options.” when only a partial catalogue is known. Failure,
+recovery and route-specific explanations replace the same slot by priority without moving
+the model rows.
+
+The page supports light/dark themes, keyboard and screen readers (native button `role=switch`,
+persistent polite/assertive live regions), long list collapse (over 12 shows 8; toggling does
+not collapse it again), and 720/430 px narrow layouts.
+
+The page header shows the current plugin version (for example `v0.2.3`), identifying the
 loaded client build rather than the DSH or Codex CLI version. The value is synced from
 `package.json` into the client by `npm run build`.
 
@@ -225,7 +268,7 @@ sections. See
 ## Development
 
 ```bash
-npm run verify            # 34 steps: typecheck, build, protocol/lifecycle and v0.2 offline probes, context projection, gates, upgrade-tool self-test, package shape, fixture digests
+npm run verify            # 38 steps: typecheck, build, protocol/lifecycle and v0.2 offline probes, context projection, gates, upgrade-tool self-test, package shape, fixture digests
 npm run smoke             # starts a real codex child and reads its model catalogue (no model inference)
 npm run upgrade:audit     # static candidate protocol audit (no repo writes, no model calls)
 npm run upgrade:check     # static audit + real handshake; add -- --live for one isolated model turn (uses quota)
