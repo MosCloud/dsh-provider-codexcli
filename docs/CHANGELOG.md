@@ -44,13 +44,18 @@
   assertive alert regions, localized error field names, focus-visible rings, distinct
   ON/OFF switch tokens in both themes, long model-list collapse (>12 → first 8), responsive
   container/viewport rules for 720/430 px, and context-scoped known-model cache. Added
-  real Chromium + isolated DSH + fake Codex acceptance (52 checks) covering immediate
+  real Chromium + isolated DSH + fake Codex acceptance (52 checks, plus 6 real-Chromium control-style checks) covering immediate
   writes, rejection rollback, theme/viewport layouts, model-picker Work filtering/Agent
   hiding, live two-tab Web Lock refresh, recovery, reconnect, CLI A→B→invalid→A and cold
-  catalogue failure/recovery.
+  catalogue failure/recovery. The model-scope control is now a
+  native-looking segmented pill (translucent track, raised layer-1 selected pill with `elevation-soft`,
+  interactive hover label) and Fetch available models / inline Retry use the native outline-button
+  recipe (28 px, radius 8, transparent fill, inset hairline `--dsh-button-outline-color`, native
+  hover/active fill, 0.4 disabled opacity), matching the settings header's Open config file button.
+
 - Added offline v0.2.3 probes for controller/events, refresh decisions, coordinator,
   bridge, two-tab integration, catalogue refresh/bounded startup and real ReactDOM/jsdom
-  UI (531 assertions total; 401 wired into verify), rewrote d0 source smoke/injection negative controls and migrated
+  UI (533 assertions total; 403 wired into verify), rewrote d0 source smoke/injection negative controls and migrated
   v020 Agent UI/activity/integration and model-policy regressions. `npm run verify` now
   has 38 steps; live probes still require explicit model/CLI authorization.
 

@@ -1324,7 +1324,12 @@ await test('Step2 radiogroup keyboard and focus', async () => {
     const all = m.buttonsByText('全部')[0]
     const custom = m.buttonsByText('自选')[0]
     check(all?.getAttribute('tabindex') === '-1' && custom?.getAttribute('tabindex') === '0', 'roving tabindex follows the checked radio')
-    check(custom?.className.includes('dsh-cx023-control') && custom?.style.borderColor.includes('business-primary'), 'selected radio carries focus class and selected visual style')
+    const refreshButton = m.buttonsByText('获取可用模型')[0]
+    const css = document.getElementById('dsh-codexcli-v023-styles')?.textContent ?? ''
+    const rule = selector => { const i = css.indexOf(selector + ' {'); return i < 0 ? '' : css.slice(i, css.indexOf('}', i)) }
+    check(custom?.className.includes('dsh-cx023-control') && custom?.className.includes('dsh-cx023-radio') && all?.className.includes('dsh-cx023-radio'), 'scope radios carry the segmented-pill control classes')
+    check(rule('.dsh-cx023-radio').includes('background: transparent') && rule('.dsh-cx023-radio').includes('height: 28px') && rule('.dsh-cx023-radio[aria-checked="true"]').includes('dsw-alias-bg-layer-1') && rule('.dsh-cx023-radio[aria-checked="true"]').includes('dsw-elevation-soft') && rule('.dsh-cx023-radio[aria-checked="true"]').includes('dsw-alias-label-primary'), 'selected radio uses the raised layer-1 pill with elevation-soft and primary label')
+    check(refreshButton?.className.includes('dsh-cx023-button') && rule('.dsh-cx023-button').includes('height: 28px') && rule('.dsh-cx023-button').includes('font-size: 12px') && rule('.dsh-cx023-button').includes('background: transparent') && rule('.dsh-cx023-button').includes('--dsh-button-outline-color') && rule('.dsh-cx023-button').includes('--dsh-hairline-width') && css.includes('.dsh-cx023-button:hover:not(:disabled)'), 'refresh uses the native outline-button size, radius, inset-hairline recipe and hover class', { present: rule('.dsh-cx023-button') !== '' })
     custom.focus()
     check(document.activeElement === custom, 'checked radio receives focus')
     await act(async () => { group.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true })); await new Promise(resolve => setTimeout(resolve, 25)) })

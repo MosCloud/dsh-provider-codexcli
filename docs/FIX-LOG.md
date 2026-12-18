@@ -13,7 +13,7 @@
   正常 drain；健康历史 token 锁失败不制造义务。正式探针：controller 11、events 19、refresh 13、
   coordinator 68、bridge 19、integration 21、catalogue refresh 13。
 - **Flat Ledger 生产 UI**：移除旧 Section/ModelPicker/draft-save-revert 与旧刷新实现，生产 slot
-  直接注册 V023Section；真实 ReactDOM/jsdom 探针 367 断言（stderr 0）覆盖即时写、字段错误/重试、
+  直接注册 V023Section；真实 ReactDOM/jsdom 探针 369 断言（stderr 0）覆盖即时写、字段错误/重试、
   只读、未知历史模型/最后确认模型、滚动恢复/StrictMode/卸载恢复、双标签被动保护、存储异常、
   目录上下文失效、键盘单选/IME/Enter+blur 去重、长列表折叠、响应式/主题/常驻公告。d0 重写为源级
   烟测 13 项 + 7/7 反向注入；v020 Agent UI 25、activity 30、integration 23、e0 model policy 10
@@ -37,8 +37,19 @@
   CLI Enter/失焦提交）、Custom lift 写 `[] + token`/All 只写 token、恢复保护不泛化到普通主动编辑、
   6 s 是等待上限而非启动保证、Agent-only 无健康指示器；ROADMAP 去重；MAINTAINER-GUIDE 与
   P2-7-MANUAL-WALK 更新为当前字段状态机/局部锁/ReactDOM 探针/新版人工清单。verify 实际接入
-  v023 React/integration/catalogue 共 401 项，其余 controller/events/refresh/coordinator/bridge
-  五组 130 项为独立离线探针，离线合计 531 项。
+  v023 React/integration/catalogue 共 403 项，其余 controller/events/refresh/coordinator/bridge
+  五组 130 项为独立离线探针，离线合计 533 项。
+- **PR #19 视觉打磨（按钮对齐宿主原语）**：用户截图指出模型范围“全部/自选”与“获取可用模型”
+  视觉突兀（细描边方块、蓝色选中描边、卡片底色背景）。参照 DSH 原生设置页“打开配置文件”按钮的
+  Button `outline size=sm` 与 SegmentedControl 原语：模型范围改为半透明互动底色的 4px 内边距分段
+  轨道（radius-md 12px），未选中项透明底 + secondary 文字，选中项为 layer-1 浮起胶囊 + elevation-soft
+  投影 + primary 文字；刷新与内联重试改为 28px 高、12px/18px 字号、8px 圆角、透明底、内嵌
+  `--dsh-button-outline-color` 发丝线，hover/active 使用 interactive-bg-hover/active，禁用 0.4。
+  控件视觉全部移入 token CSS 类（`.dsh-cx023-radio` / `.dsh-cx023-button`）而非内联样式，修复
+  内联背景覆盖 hover 的问题；焦点环与键盘/无障碍语义不变。jsdom 新增结构/CSS 规则断言，真实 rc4
+  Chromium 实测刷新按钮与原生“打开配置文件”几何/颜色完全一致（28px、12px、8px、透明底、相同
+  内嵌阴影），hover 填充与原生相同为 rgba(255,255,255,0.08)，明暗主题 label/pill 切换正确，
+  430px 无溢出。演示 bundle 已按新 client.js 重建并重装。
 - **验收边界**：完整 `npm run verify` 含真实 CLI/模型回合，本次未运行（未获 live 授权）；已运行
   离线子集、构建、嵌入门禁、package shape 与上述隔离真实 DSH 验收。真实硬件 IME、Host
   `writable:false`、真实冲突竞态、运行中 turn 切换 CLI、宽视口下窄容器仍为已声明未真实覆盖项。

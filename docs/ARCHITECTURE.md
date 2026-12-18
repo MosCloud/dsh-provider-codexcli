@@ -184,8 +184,8 @@ DSH Agent loop
   turnTail 渲染与真实 Cordis Client Gateway namespace 注入；
 - v0.2.3 设置页探针：controller/events（30）、refresh 决策（13）、refresh coordinator（68）、
   client bridge（19）为**独立离线探针**（共 130 项，不在 verify 默认步骤中）；verify 直接调用
-  真实 ReactDOM/jsdom Flat Ledger 交互（367）、双标签集成（21）、catalogue refresh 代际与有界
-  冷启动（13），共 401 项；离线合计 531 项。d0 源级烟测/反向注入；v020 Agent UI/activity/
+  真实 ReactDOM/jsdom Flat Ledger 交互（369）、双标签集成（21）、catalogue refresh 代际与有界
+  冷启动（13），共 403 项；离线合计 533 项。d0 源级烟测/反向注入；v020 Agent UI/activity/
   integration 回归；
 - 假/真实 CLI 冒烟、模型策略、会话输入、绑定恢复/持久化、策略应用、RPC deadline；
 - 客户端渲染烟测、设置页实时检查、安装包形态、fixture 摘要。

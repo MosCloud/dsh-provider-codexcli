@@ -2068,8 +2068,17 @@ function createRefreshCatalog(face, ns, getPublicIds) {
 .dsh-cx023-control:focus-visible, .dsh-cx023-input:focus-visible, .dsh-cx023-link:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary, var(--dsw-alias-link, currentColor)); outline-offset: 2px; }
 .dsh-cx023-link { border: 0; background: transparent; color: var(--dsw-alias-label-secondary, currentColor); padding: 4px 0; cursor: pointer; font-size: 12px; }
 .dsh-cx023-link:hover { color: var(--dsw-alias-label-primary, currentColor); }
-.dsh-cx023-segmented { display: inline-flex; gap: 2px; padding: 2px; border-radius: var(--dsw-radius-sm, 8px); }
-.dsh-cx023-radio[aria-checked="true"] { box-shadow: 0 0 0 var(--dsh-hairline-width, 0.5px) var(--dsw-alias-state-business-primary, var(--dsw-alias-link, currentColor)); }
+.dsh-cx023-segmented { display: inline-flex; align-items: center; gap: 2px; padding: 4px; border-radius: var(--dsw-radius-md, 12px); background: var(--dsw-alias-interactive-bg-hover, rgba(127,127,127,0.08)); }
+.dsh-cx023-radio { box-sizing: border-box; height: 28px; padding: 0 16px; border: 0; border-radius: var(--dsw-radius-sm, 8px); background: transparent; color: var(--dsw-alias-label-secondary, currentColor); font: inherit; font-size: 13px; line-height: 20px; font-weight: 500; white-space: nowrap; cursor: pointer; transition: color 120ms ease, background 120ms ease; }
+.dsh-cx023-radio[aria-checked="true"] { color: var(--dsw-alias-label-primary, currentColor); background: var(--dsw-alias-bg-layer-1, rgba(127,127,127,0.08)); box-shadow: var(--dsw-elevation-soft, 0 1px 2px rgba(0,0,0,0.14)); }
+.dsh-cx023-radio:disabled { cursor: default; opacity: 0.4; }
+.dsh-cx023-button { box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 28px; padding: 0 10px; border: 0; border-radius: var(--dsw-radius-sm, 8px); background: transparent; color: var(--dsw-alias-label-primary, currentColor); font: inherit; font-size: 12px; line-height: 18px; cursor: pointer; box-shadow: inset 0 0 0 var(--dsh-hairline-width, 0.5px) var(--dsh-button-outline-color, var(--dsw-alias-border-l3, rgba(127,127,127,0.35))); transition: background 120ms ease; }
+.dsh-cx023-button:active:not(:disabled) { background: var(--dsw-alias-interactive-bg-active, rgba(127,127,127,0.12)); }
+.dsh-cx023-button:disabled { cursor: not-allowed; opacity: 0.4; }
+@media (hover: hover) {
+  .dsh-cx023-radio:hover:not(:disabled):not([aria-checked="true"]) { color: var(--dsw-alias-label-primary, currentColor); }
+  .dsh-cx023-button:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover, rgba(127,127,127,0.08)); }
+}
 @container (max-width: 620px) {
   .dsh-cx023-header { flex-wrap: wrap; gap: 4px 12px; }
   .dsh-cx023-version { width: 100%; margin-left: 0 !important; }
@@ -2673,7 +2682,6 @@ function createRefreshCatalog(face, ns, getPublicIds) {
       const cli = state.cliDraft !== undefined ? state.cliDraft : (snapshot.value.codexBin ?? '')
       const row = { alignItems: 'center', padding: '13px 0', borderBottom: `${T.hairline} solid ${T.border}` }
       const desc = { color: T.secondary, fontSize: 12, lineHeight: '18px', marginTop: 3 }
-      const smallButton = disabled => ({ padding: '4px 10px', border: `${T.hairline} solid ${T.border}`, borderRadius: T.radiusSm, background: T.cardFill, color: T.label, cursor: disabled ? 'not-allowed' : 'pointer', opacity: disabled ? 0.5 : 1 })
       const sw = (checked, label, action, key, disabled, describedBy) => h('button', {
         key, type: 'button', role: 'switch', 'aria-checked': checked, 'aria-label': label, ...(describedBy === undefined ? {} : { 'aria-describedby': describedBy }),
         className: 'dsh-cx023-control dsh-cx023-switch',
@@ -2685,7 +2693,6 @@ function createRefreshCatalog(face, ns, getPublicIds) {
         tabIndex: tabbable && !disabled ? 0 : -1,
         className: 'dsh-cx023-control dsh-cx023-radio',
         onClick: () => { if (!disabled) action() },
-        style: { ...smallButton(disabled), borderColor: selected ? 'var(--dsw-alias-state-business-primary)' : T.border, fontWeight: selected ? 600 : 400 },
       }, label)
       const setScopeNode = node => {
         scopeRef.current = node
@@ -2740,7 +2747,7 @@ function createRefreshCatalog(face, ns, getPublicIds) {
         const canRetry = state.retry[field] !== undefined && writable && !(field === 'models' && (state.refreshing || !hasPublicRoute || engine.pendingRecovery || engine.catalogPending))
         return h('div', { 'data-field-error': field, style: { marginTop: 6, color: T.error, fontSize: 12, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
           h('span', null, v023ErrorText(t, error)),
-          canRetry ? h('button', { type: 'button', className: 'dsh-cx023-control', onClick: () => controller.retry(field), style: smallButton(false) }, t('retry')) : null)
+          canRetry ? h('button', { type: 'button', className: 'dsh-cx023-control dsh-cx023-button', onClick: () => controller.retry(field) }, t('retry')) : null)
       }
       const pending = field => state.pending[field] ? h('span', { style: { marginLeft: 8, fontSize: 11, color: T.tertiary } }, t('pendingWrite')) : null
       const outcome = engine.lastOutcome
@@ -2786,10 +2793,10 @@ function createRefreshCatalog(face, ns, getPublicIds) {
         section(`${t('models')} · ${custom ? t('modelsCustomCount').replace('{n}', String(scopeIds.length)) : t('modelsAllCount').replace('{n}', String(engine.confirmedIds.length))}`, h('div', null,
           h('div', { className: 'dsh-cx023-scope', style: { padding: '10px 0', borderBottom: `${T.hairline} solid ${T.border}` } },
             h('span', { id: modelsHelpId, style: { flex: '1 1 180px', ...desc, marginTop: 0 } }, custom ? t('modelsCustomHelp') : t('modelsAllHelp'), pending('models')),
-            h('div', { ref: setScopeNode, role: 'radiogroup', 'aria-label': t('modelScopeLabel'), 'aria-describedby': modelsHelpId, className: 'dsh-cx023-segmented', onKeyDown: onScopeKeyDown, onFocus: onScopeFocus, onBlur: onScopeBlur, style: { border: `${T.hairline} solid ${T.border}`, background: T.cardFill } },
+            h('div', { ref: setScopeNode, role: 'radiogroup', 'aria-label': t('modelScopeLabel'), 'aria-describedby': modelsHelpId, className: 'dsh-cx023-segmented', onKeyDown: onScopeKeyDown, onFocus: onScopeFocus, onBlur: onScopeBlur, style: { background: `var(--dsw-alias-interactive-bg-hover, ${T.cardFill})` } },
               radio(!custom, t('modelsAll'), () => { scopeFocusDesiredRef.current = 'all'; if (custom) controller.setAllModels() }, scopeAllDisabled, scopeTabbable === 0),
               radio(custom, t('modelsCustom'), () => { scopeFocusDesiredRef.current = 'custom'; if (!custom) controller.setCustomFromCatalog() }, scopeCustomDisabled, scopeTabbable === 1)),
-            h('button', { type: 'button', className: 'dsh-cx023-control', disabled: refreshDisabled, title: refreshTitle, onClick: () => engine.runRefresh(), style: smallButton(refreshDisabled) }, state.refreshing ? t('fetching') : t('fetchModels'))),
+            h('button', { type: 'button', className: 'dsh-cx023-control dsh-cx023-button', disabled: refreshDisabled, title: refreshTitle, onClick: () => engine.runRefresh() }, state.refreshing ? t('fetching') : t('fetchModels'))),
           h('div', { role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true', 'data-dsh-cx-status': true, style: { ...desc, marginTop: statusAnnouncement === '' ? 0 : 8 } }, statusAnnouncement),
           (entries.length === 0 ? t('modelsNoRoutes') : !hasPublicRoute ? t('modelsDelegatedOnly') : '')
             ? h('p', { style: desc }, entries.length === 0 ? t('modelsNoRoutes') : t('modelsDelegatedOnly')) : null,

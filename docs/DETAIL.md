@@ -265,7 +265,13 @@ radiogroup are linked to their help text with per-instance `aria-describedby` id
   catalogue does not confirm stay visible, labelled as not currently confirmed, and can be
   removed. The scope group supports arrow keys, Home/End and roving focus; when the selected
   radio is temporarily disabled during a catalogue read, focus falls back to the available
-  radio and returns when the selected one is re-enabled.
+  radio and returns when the selected one is re-enabled. Visually the scope is a native-style
+  segmented pill: a translucent interactive track (4 px inset, 12 px radius) with the selected
+  option raised on the layer-1 surface with the soft elevation token and primary label; the
+  unselected option is transparent with secondary text and a primary label on hover. Fetch
+  available models and inline Retry use the host outline-button recipe: 28 px high, 12 px/18 px
+  type, 8 px radius, transparent fill, inset hairline from `--dsh-button-outline-color`, native
+  hover/active fill and 0.4 disabled opacity.
 - **One switch per model**, each with an immediate write. A switched-off model leaves the
   ordinary DSH selector entirely because the route advertises only what it serves. The
   settings page keeps a browser-local record of previously seen models per routes + CLI
