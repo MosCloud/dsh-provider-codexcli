@@ -2043,3 +2043,70 @@ Step 2A 还更新了 `README.md` 的 `verify` 步数（17→21）、`probe/READM
   章节的子会话重选/标签限制；KNOWN 恢复截至 v0.1.4 的历史 `codex-cli-chat` 名称及事实，另注
   当前固定委派走 `codex-cli-agent` 但仍持久化可续聊线程。设置页路由列表改称“设置快照中配置”
   而非运行时注册表。生产逻辑无改动。
+
+## 升级兼容性检查与基线 promote（codex-cli 0.178.0 → 0.179.0，2026-12-18）
+
+- **范围**：本机 CLI 升级到 `codex-cli 0.179.0`（候选审计时基线 anchor 为 0.178.0）。按
+  `docs/CODEX-UPGRADE.md` 执行 L0 audit / L1 handshake / L2 真实回合，并用无推理的真实
+  CLI 探针 e0、i2 做定向验证；不改 `src/` 或 `lib/`，验证通过后按授权 promote anchor。
+- **L0/L1/L3**：`upgrade:audit` 为 `PASS_WITH_REVIEW`：JSON 499→499（8 changed）、TS
+  842→843（+1）、definitions 938→939（+1、3 changed）；映射面 13 requests/12 responses/
+  6 notifications 无缺失、分支无变化、88/88 正负控通过。实际消费的传递变化只有
+  `ThreadStartParams`/`ThreadStartResponse` 新增可选 `isolatedDynamicTools`（插件不发送、
+  不读取）；`ConfigRequirements` 新增可选 `workspaceAnnouncements` 不被调用；
+  `CommandExecutionRequestApprovalParams`/`ServerRequest` 仅 `approvalId` 描述变化
+  （沙箱重试保留同一 `itemId` 并分配新不透明 id），类型未变，插件始终 `approvalPolicy:
+  'never'` 且按方法名自动 decline，不消费 `approvalId`。`upgrade:check` L1 SMOKE PASS
+  （userAgent `codex_exec/0.179.0`、model/list 9、catalog 9、首项 gpt-6.3-astra 258400/7 efforts）；
+  `e0-model-policy-check`、`i2-policy-matrix-check` 均 ALL PASS。
+- **L2 首次失败与根因**：`npm run upgrade:check -- --live` 的真实回合本身成功（isolated
+  临时 `CODEX_HOME`，gpt-6.3-astra，finish stop，3 chunks，文本 `COMPAT_OK`，store delta 1，
+  rollout 存在），但 `it is the DSH group, not another one` 与 `the DSH group was not
+  duplicated` 两条失败。根因是探针腐化而非 CLI 回归：adapter 在 `8e2deed` 后把归组交给
+  可选的 `PlacementManager`，9b 的 runtime 仍只给 `threadSection`，没有
+  `sessionCoordinator`/`placementManager`/`importBindings`，于是归组分支被跳过，隔离库中
+  既无线程 section 也无 DSH 行。另用无模型直接 RPC 对 0.179.0 验证：`threadSection/list`
+  → `threadSection/create {name:"DSH"}` → `thread/start` → `thread/section/move` →
+  `thread/read` 读回 section id 全部正常。
+- **探针修复**：只改 `probe/scripts/9b-upgrade-compat-check.mjs`。live 在隔离 home 下用临时
+  binding 文件构造真实 `BindingStore → SessionCoordinator → PlacementManager({scopeName:
+  () => 'DSH'})`，通过共享的 `makePlacementRuntime()` 注入 runtime 并调用
+  `adapter.importBindings()`；正常路径检查 `flush()` ack 并 flush/close，异常路径 finally
+  尽力停止 child、恢复 env、清理临时目录。`makeRuntime` 对“有命名 section 但缺
+  sessionCoordinator/placementManager”直接抛错；self-test 新增负控（缺 wiring 被拒绝）与
+  正控（共享 builder 注入真实 coordinator/placement manager 实例）。不做 static 文本匹配
+  守卫，避免复审指出的假绿。探针 adapter profile 显式 `mode: 'chat'`。
+- **修复后验证**：`9b --self-test` SELF-TEST PASS（含新增两条）；`check-upgrade-tools`
+  ALL PASS；`typecheck`、`git diff --check` 通过。官方 `npm run upgrade:check -- --live`
+  最终输出 `UPGRADE CHECK PASS (L0 + L1 + L2)`：隔离 `CODEX_HOME`，gpt-6.3-astra，
+  finish stop、3 chunks、文本 `COMPAT_OK`、isolated binding store writes accepted、store delta 1、
+  thread `01a2895d-e79f-7ee2-94d3-e49899883e32` 与回合命名一致、DSH group 与 section id
+  一致且仅 1 行、rollout 存在。修复前的独立 scratch 复跑与官方修复版均通过（均只消耗小回合）。
+- **Astra（codex-cli-agent GPT-6.3-Astra High）独立审核**：结论 `PASS WITH NOTES`。确认
+  诊断成立、修复与生产 `index.ts` 接线一致、真实 L2 证据非假绿、现有证据足以判定“已验证
+  的现有功能无需修改运行代码”，可进入 promote；i5/i7/i6 等按风险面列为 NOT RUN，不夸大为
+  全部行为已验证。审核指出初版 static 正则守卫存在假绿（删除 live 参数或属性仍 PASS），已
+  按上述共享 builder + 抛错/self-test 正负控替换；并采纳 flush ack 检查、显式 mode:'chat'
+  及本记录。最终复核 `PASS`（三组内存负控确认缺少 wiring 均失败）。完整 `verify` 未运行。
+- **基线 promote（2026-12-18）**：用同一个已审计的 `codex-cli 0.179.0` 二进制重新生成并
+  整体替换 `probe/codex-schema`（499 文件，摘要
+  `735fb8819db24b3312e3e2d159a48c7ca6aaca1eea316468e64d6b11e1354c04`）与
+  `probe/app-server-ts`（843 文件，含新增 `v2/WorkspaceAnnouncement.ts`，摘要
+  `ff9fa2811beced60adcafc5db748e0029b973dd0218ac6cba38aeb4c0fca20fd`）；
+  `probe/codex-schema.anchor.json` 版本改为 `0.179.0`，摘要由
+  `scripts/lib/codex-anchor.mjs` 的 `digestDirectory()` 计算。活跃夹具/探针版本同步到
+  0.179.0：`scripts/lib/codex-fixtures.mjs`、`v011-protocol-contract-check.mjs`、
+  `v011-display-lifecycle-check.mjs`、`v020-fake-codex.mjs`；`probe/README.md` 更新当前
+  验证基线，`docs/CHANGELOG.md` 增补 0.179.0 验证说明。新增无推理真实 CLI 证据
+  `probe/evidence/policy-matrix-0.179.0.json`（18 arms、failed=0）。
+- **promote 后门禁**：`scripts/check-codex-schema.mjs` ALL PASS；`check-lib-current` 通过；
+  `typecheck` 通过；`npm run upgrade:check`（同版本候选）L0 `PASS`（0 files changed、88/88）
+  且 L1 `SMOKE PASS`；`check-upgrade-tools` ALL PASS；离线探针 v011/v012/v020、设置/目录/UI
+  等全部通过（UI 探针在本机补装未保存的 jsdom 后 ALL PASS）。`npm run check:versions` 的
+  Codex 行为 `codex 0.179.0 at codex (anchor 0.179.0)`，但本机 DSH 已为 0.3.0-rc.4 而
+  `verified-compat.json` 仍记录 rc.3，故版本守卫因既有 DSH 运行时漂移失败；本轮未修改
+  `verified-compat.json`、DSH 或其他 provider，完整 `npm run verify` 未运行。promote 后
+  复跑 `npm run upgrade:check -- --live`：L0 `PASS`、L1 `SMOKE PASS`、L2 `ALL PASS`
+  （gpt-6.3-astra、finish stop、3 chunks、文本 `COMPAT_OK`、binding store writes accepted、
+  DSH group 一致且 1 行、thread `01a28964-01b4-7312-a9ba-21f079880e02` 与回合命名一致、
+  rollout 存在）。

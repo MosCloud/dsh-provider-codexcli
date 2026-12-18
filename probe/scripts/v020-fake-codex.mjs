@@ -4,7 +4,7 @@ import { appendFileSync } from 'node:fs'
 import readline from 'node:readline'
 
 if (process.argv.includes('--version')) {
-  console.log('codex-cli 0.178.0')
+  console.log('codex-cli 0.179.0')
   process.exit(0)
 }
 
@@ -28,7 +28,7 @@ rl.on('line', line => {
   const { id, method, params = {} } = message
   log({ method, params: method === 'turn/start' ? { ...params, input: undefined } : params })
   if (method === 'initialize') {
-    send({ id, result: { userAgent: 'codex-cli/0.178.0' } })
+    send({ id, result: { userAgent: 'codex-cli/0.179.0' } })
     return
   }
   if (method === 'model/list') {

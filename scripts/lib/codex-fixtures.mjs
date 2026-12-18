@@ -15,7 +15,7 @@ export function threadStartResponse(threadId, options = {}) {
     sandbox: { type: 'readOnly', networkAccess: false },
     thread: {
       id: threadId,
-      cliVersion: '0.178.0',
+      cliVersion: '0.179.0',
       createdAt: 0,
       cwd,
       // Chat threads are non-ephemeral by default; auxiliary/sessionless probes

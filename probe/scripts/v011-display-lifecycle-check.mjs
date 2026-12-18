@@ -143,7 +143,7 @@ class FakeCodex {
   publicThread(thread) {
     return {
       id: thread.id,
-      cliVersion: '0.178.0',
+      cliVersion: '0.179.0',
       createdAt: thread.createdAt ?? 1,
       cwd: thread.cwd ?? '/tmp/v011-display',
       ephemeral: thread.ephemeral,
@@ -1507,7 +1507,7 @@ function platformHeld(server) {
 {
   const server = new CodexAppServer({
     bin: '/nonexistent/codex-not-spawned', cwd: '/tmp',
-    logger: { debug: () => {}, warn: () => {} }, clientVersion: '0.178.0',
+    logger: { debug: () => {}, warn: () => {} }, clientVersion: '0.179.0',
   })
   const before = server.requestDetached('thread/section/move', { threadId: 'x', sectionId: null })
   await server.stop()
@@ -2063,7 +2063,7 @@ for (const mode of ['active', 'systemError', 'ephemeral']) {
 {
   const server = new CodexAppServer({
     bin: '/nonexistent/codex-not-spawned', cwd: '/tmp',
-    logger: { debug: () => {}, warn: () => {} }, clientVersion: '0.178.0',
+    logger: { debug: () => {}, warn: () => {} }, clientVersion: '0.179.0',
   })
   server.transport = { request: async () => ({ ok: true }) }
   server.child = { exitCode: null, signalCode: null }
