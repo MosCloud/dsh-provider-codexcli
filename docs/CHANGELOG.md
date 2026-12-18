@@ -1,5 +1,59 @@
 # Changelog
 
+## 0.2.3
+
+- Replaced the settings page with the **Flat Ledger** production UI and an embedded tested
+  runtime. There is no Save/Revert draft: Profile, model scope/model switches commit on
+  click, while the CLI path commits on Enter or blur (a typing pause writes nothing). Fields
+  show per-field pending/localized errors and retry, reconcile unknown outcomes by
+  re-reading, and roll back rejected writes. The public header and exact version span show
+  in loading, ready, failure and read-only states; the Profile switch, CLI input and scope
+  radiogroup carry per-instance `aria-describedby` help links. The legacy Section, ModelPicker,
+  draft state machine and old refresh helpers were removed; the production slot registers
+  the new section directly behind the existing render boundary.
+- Added pure TypeScript settings modules embedded into `client.js` at build time:
+  `settings-controller` (single serial writer, intent generations/baselines, optimistic
+  fields, CLI draft/base, exclusive lease/draining, refresh window, model-context
+  validation), `settings-refresh` (strict/legacy markers, restore decisions, two-axis
+  outcomes), `settings-refresh-coordinator` (Web Locks, atomic lift, restore retry,
+  startup recovery, token-bound refresh outcomes, tombstones/pending invalidation) and
+  `settings-client-bridge` (exact namespace/revision/writable/origin mapping, gateway
+  carrier error normalization, dynamic catalog reading). `npm run build` regenerates the
+  single embedded runtime region and a read-only gate checks it is current.
+- Refresh now uses a cross-tab Web Lock and a recovery marker before lifting: a Custom
+  selection atomically writes `models: []` plus a new `refreshToken`, while an already-All
+  selection writes only `refreshToken` (never an extra `models` write). While waiting/running, model editing is blocked, Profile stays
+  writable and CLI commits are deferred until restore. Passive tabs protect a foreign lift
+  from the marker, wait on the same lock and recover interrupted work; explicit All writes
+  check shared storage so leftover markers cannot overwrite a deliberate selection.
+  Completed markers become tombstones when removal fails, and unresolved invalidation blocks
+  dangerous explicit All writes until storage recovers. Recovery never overwrites unknown
+  tokens or unknown-origin/dynamic `__jsExpr` model config; this protects recovery only,
+  not ordinary user edits. v0.2.2 legacy markers (fractional
+  tokens and All-mode empty arrays) are decoded conservatively; stale valid legacy markers
+  do not lock the page.
+- Catalogue refresh is now generation-aware: `ModelCatalog.refresh()` reports whether a
+  fresh non-empty snapshot committed and `invalidate()` drops stale cache/generation on
+  `codexBin` changes; the settings catalogue read awaits the token-bound refresh outcome
+  (even when delayed) and never reports old cache as fresh after a failure. Cold/corrected
+  CLI starts share one bounded 6 s startup + catalogue wait, fail honestly with `SERVER`,
+  and recover without waiting for a chat turn. Agent `listModels()` still returns `[]`
+  without starting a child.
+- Added keyboard and accessibility behavior: labelled radio group with arrow/Home/End and
+  roving focus (with focus rescue across catalogue rereads), persistent polite status and
+  assertive alert regions, localized error field names, focus-visible rings, distinct
+  ON/OFF switch tokens in both themes, long model-list collapse (>12 → first 8), responsive
+  container/viewport rules for 720/430 px, and context-scoped known-model cache. Added
+  real Chromium + isolated DSH + fake Codex acceptance (52 checks) covering immediate
+  writes, rejection rollback, theme/viewport layouts, model-picker Work filtering/Agent
+  hiding, live two-tab Web Lock refresh, recovery, reconnect, CLI A→B→invalid→A and cold
+  catalogue failure/recovery.
+- Added offline v0.2.3 probes for controller/events, refresh decisions, coordinator,
+  bridge, two-tab integration, catalogue refresh/bounded startup and real ReactDOM/jsdom
+  UI (531 assertions total; 401 wired into verify), rewrote d0 source smoke/injection negative controls and migrated
+  v020 Agent UI/activity/integration and model-policy regressions. `npm run verify` now
+  has 38 steps; live probes still require explicit model/CLI authorization.
+
 ## 0.2.2
 
 - Renamed the ordinary model route from `codex-cli-chat` to `codex-cli-work`. Work keeps

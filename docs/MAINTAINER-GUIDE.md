@@ -1,6 +1,6 @@
 # 维护指南：工程经验与常见反模式
 
-本文沉淀 `v0.1.1`–`v0.1.4` 开发中反复验证有效、或实际踩过坑的经验，供后续维护者与代码代理参考。
+本文沉淀 `v0.1.1`–`v0.2.3` 开发中反复验证有效、或实际踩过坑的经验，供后续维护者与代码代理参考。
 当前实现事实仍以 [`ARCHITECTURE.md`](ARCHITECTURE.md)、源码和 [`scripts/verify.mjs`](../scripts/verify.mjs) 为准；
 版本变化与证据分别见 [`CHANGELOG.md`](CHANGELOG.md) 与 [`FIX-LOG.md`](FIX-LOG.md)。
 
@@ -78,37 +78,74 @@
 - `package.json.version` 是**唯一版本源**；`npm run build` 通过
   `scripts/sync-client-version.mjs` 幂等同步 `client.js` 中带 `// @sync package.json version`
   标记的 `PLUGIN_VERSION` 常量。不要手写第二份版本。
-- `verify` 不运行同步脚本：它保持直接 `tsc` 并在运行前记录 client 摘要，由 d0 渲染探针捕获
-  版本漂移；不要让门禁静默改文件。
-- 设置页版本显示在 loading / ready / read-only 三态均可见，表示**当前加载的插件客户端构建**，
-  不是 DSH、Codex CLI 或后端进程版本。测试必须精确匹配完整 version span，不能用
-  `includes('v0.1.3')` 这类子串判断（会误放行 `0.1.3-rc.1`）。
-- `injectThirdPartyProfile` 的缺省值要在 UI 与 runtime 都视为 `false`（配置字段缺失等价 false）。`change`
-  对该字段用规范化 baseline（`section[key] === true`）；现有保存逻辑已把布尔 false 发为
-  `set false`，不要误改成 `unset`。
-- 设置控件必须受 `!writable` 控制（read-only / saving / refreshing 均锁定并视觉降级）；
-  checkbox 有清晰 label/`aria-label`，帮助文本通过 `aria-describedby` 关联。
-- `scripts/check-locale.mjs` 检查双语键集合、重复键及英文混入中文；`d0` 以真实 client 模块 +
-  fake React/服务的离线渲染验证控件语义与交互（不是真实浏览器）。模型 checkbox 定位使用
-  label（`toggleModel:`），不要依赖固定位置或“第一个 checkbox”；新增文案不要硬编码布局顺序。
+- `verify` 的 build 步骤直接跑 `tsc -p tsconfig.build.json`，不运行 `embed-client-runtime.mjs`
+  或 `sync-client-version.mjs`：它记录 client 摘要并在之后用 `embedded settings runtime`、
+  d0 源级探针与版本守卫检查漂移；不要让门禁静默改文件。改 `client.js` 或 `src/settings-*.ts`
+  后必须在允许写入时运行 `npm run build` 同步 `lib/` 与嵌入区。
+- 设置页公共 header（标题 + 精确 version span）在 loading、ready、failure、read-only 四态都
+  由同一个 `frame()` 渲染；不要再在提前返回里绕过 header。版本表示**当前加载的插件客户端构建**，
+  不是 DSH、Codex CLI 或后端进程版本。React 探针必须精确匹配完整 version span（当前
+  `v023-ui-react-check.mjs` 用 `package.json` 版本构造期望），不能用 `includes('v0.1.3')`
+  这类子串判断（会误放行 `0.1.3-rc.1`），并分别断言 loading、ready、read-only。
+- 设置页是 v0.2.3 **Flat Ledger + 即时字段状态机**：没有 `change` 草稿或整页保存/撤销。四个纯 TS
+  模块 `src/settings-{controller,refresh,refresh-coordinator,client-bridge}.ts` 由
+  `scripts/embed-client-runtime.mjs` 嵌入 `client.js` 唯一生成区；`check-client-runtime.mjs`
+  只读核对嵌入区与当前源码一致。生产 `settings.section` slot 直接注册 Flat Ledger，旧
+  Section/ModelPicker/旧刷新实现已删除；不要按旧 `change`/保存/全量刷新锁的描述改代码。
+- `injectThirdPartyProfile` 缺省值在 UI 与 runtime 都视为 `false`；关闭时点击写入显式
+  `set false`，开启写入显式 `set true`，不要改成 `unset` 或依赖 `change` baseline。Profile、
+  模型范围 radio 与模型 switch 点击即走 controller 串行写；CLI 文本由本地 draft 保存，只有 Enter
+  或失焦（含 IME composition 结束后）才 `commitCli()`，输入停顿不写。
+- Model scope：`models: []` 为 All；非空为显式 Custom。从 All 关闭任一模型写入剩余显式列表，
+  重开保持显式、不归一为 `[]`；选 All 写 `[]`；最后一个已确认模型禁止关闭。历史未确认 id 仍可
+  移除，known cache 按 routes+CLI 上下文写入浏览器 `localStorage`，不是配置真源。
+- Refresh 是**跨标签局部锁**：持 `dsh-codexcli-refresh:llm-codex-cli` Web Lock 才执行；等待/运行
+  期间只锁模型编辑，Profile 仍可写，CLI 提交延后到 restore；不要恢复旧版整页全锁或旧
+  `syncRestoredAfterChange` 文案。Custom 的 lift 原子写 `models: [] + refreshToken`；原本 All
+  只写 `refreshToken`。Coordinator 在 lift 前写恢复 marker，token 绑定；completed marker 尽量
+  删除，删除失败写 tombstone；无法清除 invalidation 时显式 All 写入被拒绝。恢复只在不覆盖
+  外部非空选择、未知 token 或来源不明/动态 `__jsExpr` 模型配置时进行；这不限制用户主动编辑。
+- Host 目录刷新必须可等待、可判失败：`ModelCatalog.refresh()` 返回 boolean，`invalidate()`
+  递增代际并丢弃在途旧结果；`settingsRefresh` 绑定 token 代际（不是固定时间窗），adapter
+  `listModels()` 等待 fresh probe，失败后可在共享 6 s 预算内 `ensureServer` 重试，仍失败抛
+  `SERVER` 而不是返回旧缓存；bounded 必须惰性检查预算，耗尽后不得再调用 `ensureServer`。
+  Agent `listModels()` 仍先返回 `[]`，零启动、零等待。
+- 设置控件必须受 `!writable` 与对应 pending/lock 状态控制；Profile 帮助文本、CLI 输入与模型
+  范围 radiogroup 都用每实例唯一（`React.useId` 或等价）的 `aria-describedby` 指向真实说明节点；
+  改文案不要丢掉该关联。ON/OFF switch 用主题 token（OFF track 用 border-l3/border-l4，
+  knob 用 switch-thumb/label-on-color），不要退回与背景同色的 `cardFill`。
+- 单选 radiogroup 支持方向键/Home/End 与 roving tabindex；目录重读使选中 radio 临时 disabled 时，
+  通过 `scopeFocusRef`/`scopeFocusDesiredRef` 与 document focusin/pointerdown 跟踪把焦点救援到可用
+  radio，并在恢复后回到目标。不要只依赖 jsdom 的 blur 顺序，真实 Chrome 的 pending 禁用时序已在
+  本地 Chromium 验收中暴露过问题。
+- `scripts/check-locale.mjs` 检查双语键集合、重复键及英文混入中文。`d0-client-render-smoke.mjs`
+  与 `d0-inject-check.mjs` 现在是源级/反向注入守卫，**不运行 React**；真正挂载生产 slot 的语义与
+  交互由 `v023-ui-react-check.mjs`（真实 ReactDOM + jsdom，假 Host/models/storage/Web Locks）
+  覆盖；真实浏览器与隔离 DSH 的验收脚本属于本地开发区证据，不是默认 verify 步骤。模型控件按
+  `role=switch` + `aria-label`（`启用模型 <id>`、`第三方 Profile 提示词注入`）或控件身份定位，
+  不要依赖固定位置或 `checkboxes[0]`；新增文案不要硬编码布局顺序。
 
 ## 4. 测试策略与常见反模式
 
 - 行为变更先写能复现缺陷/新契约的断言，优先用旧构建或针对性负控确认红灯，再做最小实现转绿。
-- 优先扩充既有 `v012`（投影/假服务集成）与 `d0`（真实 client 渲染）探针，不轻易增加 verify
-  步骤或新框架；只在真实失败/契约变化处加测试，避免重复矩阵。
+- 优先扩充既有 `v012`（投影/假服务集成）与 `v023-*`（真实 ReactDOM/jsdom、集成、目录代际）
+  探针，不轻易增加 verify 步骤或新框架；只在真实失败/契约变化处加测试，避免重复矩阵。d0 已
+  收缩为源级守卫，不要把它当作 React 行为测试。
 - 高价值负控/反模式：
   - 版本断言用子串匹配 → 错放 pre-release；改为完整 span 精确匹配。
   - 受控段 sentinel 用会被更长名称包含的前缀 → 删除一个段仍通过；用带闭合符的独立 sentinel。
   - 声称“getter 缺失”但测试 harness 始终提供 getter → 应在 undefined 时真正省略字段。
-  - fake React setter 只记录写入→ 必须实际执行 draft updater，并只回放正确 useState 槽位；
-    否则误用 setKnown 也能通过。
-  - 用 `checkboxes[0]` 当模型 checkbox → 新开关插入后会选错；用 aria-label/label 定位。
-  - 只检查 `aria-label` 不检查 `aria-describedby` → 帮助文本可能与控件失联。
+  - 只做源级字符串守卫或只检查 `aria-label`，不挂真实 ReactDOM、不检查 `aria-describedby`
+    → 帮助文本、loading 版本 header 或控件禁用回归不会被发现；用 `v023-ui-react-check.mjs`
+    的真实挂载断言（精确 version span、help id 唯一且指向完整说明）。
+  - 只用固定等待/最终文档判断刷新：刷新失败后的延迟读取、过期 token 结果、锁释放前提前 restore
+    都是真实竞态；catalogue 探针要覆盖延迟 fresh probe、失败后超 2 秒再读、预算耗尽后零启动/
+    零 unhandledRejection、in-flight invalidate。
+  - 用 `checkboxes[0]` 或布局位置定位模型控件 → 新开关插入后会选错；用 role + aria-label/id 定位。
 - 代码/包体守卫的坑：
   - `check-lib-current` 在提交前会因未提交的新 `lib/` 失败，这是预期的开发中状态；正式验收
     必须在干净提交上跑，不能宣称未提交状态“完整 verify 通过”。
-  - 完整 `npm run verify -- --quiet`（当前 34 步）包含真实 CLI/模型探针，可能消耗额度；
+  - 完整 `npm run verify -- --quiet`（当前 38 步）包含真实 CLI/模型探针，可能消耗额度；
     未获用户明确授权时只跑离线子集并如实说明未覆盖项。
   - 真实模型 verify 在提交/授权后对干净候选提交跑一次；仅文档 follow-up 不必重复消耗额度。
 - 真实路径核对不可省：v012 的假服务断言要覆盖实际 `thread/start.baseInstructions` 与

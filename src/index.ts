@@ -260,17 +260,25 @@ export function apply(ctx: Context, config: Config): void {
    * catalogue read without the plugin ever writing configuration itself.
    */
   let seenRefreshToken = config.refreshToken.get()
+  // Bound to the token generation, not a wall-clock window: a delayed settings
+  // read must still see a failed refresh instead of reporting the stale cache.
+  let settingsRefresh: { token: number; promise: Promise<boolean> } | undefined
   ctx.on('settings/document-updated', () => {
     const token = config.refreshToken.get()
     if (token !== seenRefreshToken) {
       seenRefreshToken = token
-      void catalog.refresh()
+      settingsRefresh = { token, promise: catalog.refresh() }
     }
     // The binary is a live setting. A child started from the previous one cannot be
     // re-pointed, so it is stopped and the next request starts the new one; the
     // threads live in that child, which is the honest cost of changing it.
     if (server !== undefined && runningBin !== undefined && runningBin !== configuredBin()) {
       ctx.logger.warn(`codex-cli: binary changed to "${configuredBin()}"; restarting the app-server`)
+      // A cached catalogue belongs to the retired binary and must never be served
+      // as confirmation for the new one. Any token-refresh evidence from the old
+      // child is void too; the next settings read must probe the new child cold.
+      catalog.invalidate()
+      settingsRefresh = undefined
       // The notice is kept until the replacement starts, so a turn that was already
       // running can say why it died instead of reporting an anonymous transport error.
       retire(`the codex binary changed to "${configuredBin()}", so this turn was cancelled`)
@@ -523,6 +531,8 @@ export function apply(ctx: Context, config: Config): void {
         sessionTurn: (sessionId) => sessionTurn?.(sessionId),
         activity,
         ensureServer,
+        pendingSettingsRefresh: () => settingsRefresh?.promise,
+        clearSettingsRefresh: promise => { if (settingsRefresh?.promise === promise) settingsRefresh = undefined },
         serverStopNotice: () => stopNotice,
       },
       DEFAULT_IDLE_TIMEOUT_MS,

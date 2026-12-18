@@ -105,6 +105,16 @@ export interface RouteRuntime {
   /** Model ids to advertise; empty advertises every visible model. */
   readonly enabledModels: () => readonly string[]
   /**
+   * The Host-side catalogue refresh started by a settings refreshToken change.
+   * Settings catalogue reads await its boolean result so a stale cache is never
+   * reported as a fresh refresh; ordinary selectors may omit this seam.
+   */
+  readonly pendingSettingsRefresh?: () => Promise<boolean> | undefined
+  /** Clears the token-bound refresh outcome after this read obtained a fresh catalogue. */
+  readonly clearSettingsRefresh?: (promise: Promise<boolean>) => void
+  /** Total budget for cold start + first catalogue wait; production defaults to 6000 ms. */
+  readonly catalogWaitMs?: () => number
+  /**
    * Where the threads this route starts should sit in the Codex app.
    *
    * A thread started here is a thread like any other, so the app lists it next to the
@@ -473,7 +483,49 @@ export class CodexChatAdapter extends LlmAdapter {
     if (this.profile.mode === 'agent') return []
     // Serving an empty snapshot would make the whole provider disappear from a
     // selector, so the first call waits (bounded) for the catalogue instead.
-    await this.catalog.ensureFilled()
+    // Startup and the first catalogue read share one bounded budget so a hung
+    // child cannot park the settings surface beyond the documented timeout.
+    const budget = this.runtime.catalogWaitMs?.() ?? 6000
+    const deadline = Date.now() + Math.max(1, budget)
+    const bounded = async <T>(start: () => Promise<T>): Promise<T> => {
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) throw new Error('catalogue wait budget exhausted')
+      let timer: ReturnType<typeof setTimeout> | undefined
+      let started: Promise<T>
+      try { started = Promise.resolve(start()) } catch (error) { started = Promise.reject(error) }
+      try {
+        return await Promise.race([
+          started,
+          new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('catalogue wait budget exhausted')), remaining) }),
+        ])
+      } finally {
+        if (timer !== undefined) clearTimeout(timer)
+      }
+    }
+    const pending = this.runtime.pendingSettingsRefresh?.()
+    if (pending !== undefined) {
+      let fresh = false
+      try { fresh = await bounded(() => pending) } catch { fresh = false }
+      if (!fresh) {
+        // The refresh can race a retired/cold child (for example codexBin just
+        // changed). Start the configured child once and retry the probe; a
+        // genuinely failing CLI still fails here instead of serving stale cache.
+        // bounded() checks the remaining budget before invoking anything, so an
+        // exhausted budget cannot start a late server or catalogue probe.
+        try {
+          await bounded(() => Promise.resolve(this.runtime.ensureServer?.()))
+          fresh = await bounded(() => this.catalog.refresh())
+        } catch { fresh = false }
+      }
+      if (!fresh) throw new LlmError('codex-cli: the model catalogue could not be refreshed', 'SERVER')
+      this.runtime.clearSettingsRefresh?.(pending)
+    }
+    if (this.catalog.current().length === 0) {
+      try {
+        await bounded(() => Promise.resolve(this.runtime.ensureServer?.()))
+      } catch { /* ensureFilled below reports the honest failure */ }
+    }
+    try { await bounded(() => this.catalog.ensureFilled()) } catch { /* empty catalogue fails below with SERVER */ }
     const enabled = this.runtime.enabledModels()
     const restricted = enabled.length > 0 ? new Set(enabled) : undefined
     const served = this.catalog.current()

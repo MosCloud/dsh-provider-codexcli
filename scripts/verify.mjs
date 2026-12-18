@@ -76,6 +76,13 @@ const steps = [
     args: ['scripts/check-lib-current.mjs'],
   },
   {
+    // The classic browser client embeds the tested settings runtime at build
+    // time; verify checks source/runtime drift without rewriting client.js.
+    name: 'embedded settings runtime',
+    command: process.execPath,
+    args: ['scripts/check-client-runtime.mjs'],
+  },
+  {
     name: 'version guard',
     command: process.execPath,
     args: ['scripts/check-versions.mjs'],
@@ -107,6 +114,27 @@ const steps = [
     name: 'client render smoke',
     command: process.execPath,
     args: ['probe/scripts/d0-client-render-smoke.mjs'],
+  },
+  {
+    // Real ReactDOM/jsdom mount of the v0.2.3 Flat Ledger section over the
+    // embedded runtime; no real profile, CLI or model is touched.
+    name: 'v0.2.3 real React settings component',
+    command: process.execPath,
+    args: ['probe/scripts/v023-ui-react-check.mjs'],
+  },
+  {
+    // Stage 2c integration over gateway-shaped remote faces, shared storage and
+    // a shared Web Locks manager standing in for two tabs; no real profile/CLI.
+    name: 'v0.2.3 settings integration',
+    command: process.execPath,
+    args: ['probe/scripts/v023-settings-integration-check.mjs'],
+  },
+  {
+    // Catalogue refresh generation and bounded cold start over a fake server;
+    // no real CLI/model is started.
+    name: 'v0.2.3 catalogue refresh',
+    command: process.execPath,
+    args: ['probe/scripts/v023-catalog-refresh-check.mjs'],
   },
   {
     // Auxiliary/sessionless requests stay outside bindings, pool slots and display

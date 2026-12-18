@@ -2,6 +2,47 @@
 
 规则：每点实现 → `npm run verify` → 三位评审（Kimi / GLM / MiniMax）确认 → 记录 → 才做下一点。
 
+## v0.2.3 Flat Ledger 设置页与目录刷新 —— 已通过阶段评审
+
+- **设置状态机/刷新协议**：`src/settings-controller.ts`、`settings-refresh.ts`、
+  `settings-refresh-coordinator.ts`、`settings-client-bridge.ts` 构建期嵌入 `client.js`。逐轮修复并固化
+  红灯断言：连接 reset 废止旧 controller/session 意图与迟到 ACK；Gateway `gateway/internal`/畸形
+  ACK 走 describe 核对；lift 丢 ACK 在独占内重读确认所有权后继续 restore；刷新窗口/独占锁 abort
+  不提前释放；completed tombstone、pending invalidation、legacy 空数组/不同 token 兼容；恢复
+  `recoveryRequired` 显式区分未提交与未核对；显式 All 写入前共享存储核对；刷新前已接受模型意图
+  正常 drain；健康历史 token 锁失败不制造义务。正式探针：controller 11、events 19、refresh 13、
+  coordinator 68、bridge 19、integration 21、catalogue refresh 13。
+- **Flat Ledger 生产 UI**：移除旧 Section/ModelPicker/draft-save-revert 与旧刷新实现，生产 slot
+  直接注册 V023Section；真实 ReactDOM/jsdom 探针 367 断言（stderr 0）覆盖即时写、字段错误/重试、
+  只读、未知历史模型/最后确认模型、滚动恢复/StrictMode/卸载恢复、双标签被动保护、存储异常、
+  目录上下文失效、键盘单选/IME/Enter+blur 去重、长列表折叠、响应式/主题/常驻公告。d0 重写为源级
+  烟测 13 项 + 7/7 反向注入；v020 Agent UI 25、activity 30、integration 23、e0 model policy 10
+  保持通过。
+- **真实隔离 DSH + fake Codex + Chromium 验收**（本地开发区脚本，不改真实 profile/不调用真实
+  模型）：基础 26、高级 14、刷新与多标签 12，共 52/52 PASS。修复真实浏览器暴露的 OFF 开关浅色
+  不可见（改用 border-l3/border-l4/switch-thumb 令牌，像素裁剪确认 light 467 / dark 712 非背景
+  像素）、目录重读禁用 radio 导致焦点丢失（document focusin/pointerdown + roving focus 恢复）、
+  模型写 pending 与范围切换竞态（pending 禁用 radio）、刷新读旧缓存却报成功（ModelCatalog
+  refresh 返回 boolean + invalidate 代际；index token 绑定 settingsRefresh；adapter 等待 fresh
+  probe/失败重试后仍失败抛 SERVER）、冷启动 ensureServer 绕过等待预算（共享 6s deadline，bounded
+  惰性执行，预算耗尽不调用 ensureServer、无未处理拒绝）。真实验收覆盖明暗主题、1440/720/430、
+  Profile/模型/CLI 即时写与拒绝回滚/字段重试、真实模型选择器 Work 过滤/Agent 隐藏、真实双标签
+  Web Lock 刷新保护/恢复、种子 marker 启动恢复、WebSocket 重建重连、CLI A→B→无效→A、冷目录
+  失败→修复。
+- **Step 6 收口回归修复**：最终评审发现 loading/failure 提前返回绕过公共 header 导致版本 span
+  回退；改为统一 `frame()` 在所有状态渲染标题与精确 `当前插件版本 v0.2.3`，UI 探针精确匹配
+  loading/ready/read-only 完整 span（不用子串）。Profile switch、CLI 输入、模型范围 radiogroup
+  恢复 `aria-describedby`，help id 使用 React.useId（回退计数器）保证每实例唯一并断言引用存在、
+  内容完整、两实例不同。同步修正 README/ DETAIL/ARCHITECTURE/CHANGELOG 的即时写（开关点击即写、
+  CLI Enter/失焦提交）、Custom lift 写 `[] + token`/All 只写 token、恢复保护不泛化到普通主动编辑、
+  6 s 是等待上限而非启动保证、Agent-only 无健康指示器；ROADMAP 去重；MAINTAINER-GUIDE 与
+  P2-7-MANUAL-WALK 更新为当前字段状态机/局部锁/ReactDOM 探针/新版人工清单。verify 实际接入
+  v023 React/integration/catalogue 共 401 项，其余 controller/events/refresh/coordinator/bridge
+  五组 130 项为独立离线探针，离线合计 531 项。
+- **验收边界**：完整 `npm run verify` 含真实 CLI/模型回合，本次未运行（未获 live 授权）；已运行
+  离线子集、构建、嵌入门禁、package shape 与上述隔离真实 DSH 验收。真实硬件 IME、Host
+  `writable:false`、真实冲突竞态、运行中 turn 切换 CLI、宽视口下窄容器仍为已声明未真实覆盖项。
+
 ## P1-1 焦点可见性 —— 已通过
 
 - 改动：`client.js` 的 `field` 删除 `outline: 'none'`（改为注释说明不得覆盖全局焦点环）。

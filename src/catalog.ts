@@ -134,7 +134,8 @@ function project(model: WireModel, contextWindow: number | undefined): CatalogEn
 export class ModelCatalog {
   private entries: readonly CatalogEntry[] = []
   private loadedAt = 0
-  private inflight: Promise<void> | undefined
+  private inflight: Promise<boolean> | undefined
+  private generation = 0
 
   constructor(
     private readonly server: () => CodexAppServer | undefined,
@@ -204,18 +205,30 @@ export class ModelCatalog {
     return this.loadedAt > 0 && Date.now() - this.loadedAt < this.ttlMs()
   }
 
-  /** Refresh in the background; failures keep the previous snapshot. */
-  async refresh(): Promise<void> {
+  /** Drop the cached snapshot; the next read must probe the configured child again. */
+  invalidate(): void {
+    this.generation += 1
+    this.entries = []
+    this.loadedAt = 0
+  }
+
+  /**
+   * Probe the CLI and report whether a fresh non-empty snapshot was committed.
+   * Failures keep the previous snapshot for ordinary selectors, but the boolean
+   * lets a settings refresh distinguish "fresh catalogue read" from "old cache".
+   */
+  async refresh(): Promise<boolean> {
     if (this.inflight !== undefined) {
       const origin = this.server()
-      await this.inflight
+      const ok = await this.inflight
       // The snapshot that just landed may belong to a child this catalog no longer has;
       // waiting callers would otherwise keep the stale entries until the next tick.
-      if (this.server() === origin) return
+      if (this.server() === origin) return ok
     }
+    const generation = this.generation
     this.inflight = (async () => {
       const server = this.server()
-      if (server === undefined) return
+      if (server === undefined) return false
       // Remembered for the whole read: a refresh that started against one child must
       // not commit a snapshot into the catalog that now belongs to another.
       const origin = server
@@ -235,17 +248,20 @@ export class ModelCatalog {
         const entry = project(row, typeof id === 'string' ? windows.get(id) : undefined)
         if (entry !== undefined) next.push(entry)
       }
-      if (this.server() !== origin) return
+      if (this.server() !== origin || this.generation !== generation) return false
       if (next.length > 0) {
         this.entries = next
         this.loadedAt = Date.now()
+        return true
       }
+      return false
     })().catch(() => {
       // A failed refresh keeps the previous snapshot on purpose.
+      return false
     }).finally(() => {
       this.inflight = undefined
     })
-    await this.inflight
+    return await this.inflight
   }
 
   /** Project one exact model, falling back to the wire identity when unknown. */

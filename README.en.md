@@ -102,8 +102,13 @@ grep -c llm-codex-cli ~/.dsh/profiles/<profile>/cordis.patch.yml   # 1 by hand, 
 (`grep -c` exits 1 when nothing matches, which is the successful bundle case — read the
 number, do not script the exit code.)
 
-Open the plugin's settings: it should say **Codex CLI is connected**. If it says **not
-answering**, the CLI is the thing to look at, not the plugin.
+Open the plugin's settings: it should show the **Codex CLI** page in the Flat Ledger layout.
+The route configuration area lists the Work/Agent rows present in the profile and marks
+them as configured; that means the settings snapshot contains the entry, **not that the
+route is registered or healthy at runtime**. Actual catalogue results appear in the Models
+area: a successful read shows the All/Custom count and model rows, a pending read shows
+loading, and a failure shows the localized unreadable-catalogue message and locks model
+switches. If the catalogue fails or the public model selector lacks Work models, check the CLI.
 
 ## First run
 
@@ -117,29 +122,40 @@ answering**, the CLI is the thing to look at, not the plugin.
 
 ## Settings the panel shows
 
-`codexBin`, the model ticks and the **third-party profile prompt injection** switch. The
-working directory, the catalogue cache, the idle re-attach window and the thread pool
-ceiling live in the configuration file, because a reader would not want to change any of
-them.
+`codexBin`, the model scope/model switches and the **third-party profile prompt injection**
+switch. The working directory, catalogue cache, idle re-attach window and thread-pool
+ceiling live in the configuration file, because a reader would not want to change them.
 
-**Ticking nothing means every model is available**, not none — the same convention the
-harness uses elsewhere.
+v0.2.3 uses a single-column Flat Ledger with **no Save/Revert draft**: Profile, model
+scope and model switches commit on click; the CLI text commits on Enter or blur and does
+not write while typing. Each field shows its own pending/localized error and retry,
+reconciles unknown outcomes by re-reading, and rolls back rejected writes to the confirmed
+value. Model scope is one
+All | Custom radio group: **All** means `models: []` (including future additions), while
+**Custom** is an explicit non-empty set; turning one off from All writes the explicit
+remaining ids, re-enabling keeps the explicit set (never normalised to `[]`), and the last
+confirmed model cannot be disabled. Historical unconfirmed models stay visible, labelled
+and removable. Agent-only/zero-route profiles do not offer a meaningless catalogue refresh.
 
-The settings page lists routes configured in the settings snapshot (not necessarily the
-runtime registration table). `codex-cli-work` and
-`codex-cli-agent` each have a short localized help line describing ordinary-session versus
-delegated-child use, the Agent entry's hidden visibility and the DSH-tool boundary; a
-Work-only profile shows no fictional Agent row, and custom route ids keep their own id and
-display name without invented help. An Agent-only profile does not report the hidden public
-catalog as a failure, show remembered models or offer a meaningless catalog refresh.
+**Fetch available models** first records a browser recovery marker; for Custom it atomically
+writes `models: []` plus a new `refreshToken`, while an already-All selection writes only
+`refreshToken` (no extra `models` write). It waits for the Host to really re-probe the CLI,
+restores the previous selection, and reports catalogue readability and selection restoration
+as two independent facts. Refresh requires Web Locks: it is mutually exclusive across tabs, blocks
+model editing while waiting/running, keeps Profile writable and defers CLI commits; other
+open tabs protect a foreign lift and wait on the same lock. Interrupted refreshes are
+reconciled on the next open or when writability returns; **refresh recovery** never rewrites
+foreign non-empty selections, unknown tokens, or model configuration whose origin is
+unknown/dynamic `__jsExpr`. That protection is for recovery only, not a restriction on the
+user's own edits: an ordinary scope edit is a normal settings write and may replace the
+current expression or unknown value. Without Web Locks or readable browser storage the
+refresh button is disabled and performs zero writes.
 
-**Third-party profile prompt injection is off by default**: recognized third-party plugin
-prompts are not sent to Codex. Enable it explicitly in Settings to forward them; only the
-exact recognized third-party profile system sections change, while unknown sections,
-official prompts, project instructions and IM context remain untouched. It takes effect
-on the next turn and may recreate the current Codex thread.
+The page supports light/dark themes, arrow/Home/End radio navigation, persistent
+status/alert announcements, long model-list collapse (over 12 items shows 8 first), and
+720/430 px narrow layouts.
 
-The page header shows the current plugin version (for example `v0.2.2`), identifying the
+The page header shows the current plugin version (for example `v0.2.3`), identifying the
 loaded client build rather than the DSH or Codex CLI version. The value is synced from
 `package.json` into the client by `npm run build`.
 
@@ -225,7 +241,7 @@ sections. See
 ## Development
 
 ```bash
-npm run verify            # 34 steps: typecheck, build, protocol/lifecycle and v0.2 offline probes, context projection, gates, upgrade-tool self-test, package shape, fixture digests
+npm run verify            # 38 steps: typecheck, build, protocol/lifecycle and v0.2 offline probes, context projection, gates, upgrade-tool self-test, package shape, fixture digests
 npm run smoke             # starts a real codex child and reads its model catalogue (no model inference)
 npm run upgrade:audit     # static candidate protocol audit (no repo writes, no model calls)
 npm run upgrade:check     # static audit + real handshake; add -- --live for one isolated model turn (uses quota)
