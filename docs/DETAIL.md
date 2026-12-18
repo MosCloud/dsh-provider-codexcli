@@ -241,82 +241,115 @@ route:
 ## The model list
 
 The v0.2.3 settings page is a single-column **Flat Ledger**. There is no Save, Revert or
-form-wide draft state: Profile, model scope and model switches commit on click through the
-Host settings service; the CLI text is a local draft that commits on Enter or blur, and a
-typing pause alone writes nothing. Each field shows its own pending/error state and
-reconciles unknown outcomes by re-reading the document before retrying. A failed or
-rejected write rolls the optimistic value back to the last confirmed snapshot. The same
-page is used in light and dark themes, at desktop and narrow widths, and from the keyboard.
-The public header and exact `当前插件版本 v0.2.3` / `Plugin version v0.2.3` span render in
-loading, ready, failure and read-only states. The Profile switch, CLI input and model-scope
-radiogroup are linked to their help text with per-instance `aria-describedby` ids.
+form-wide draft state: Profile and model switches commit on click through the Host settings
+service; the CLI text is a local draft that commits on Enter or blur, and a typing pause
+alone writes nothing. Profile shows its own pending state and each field keeps localized
+errors/retries separate; model switches update optimistically and roll back a rejected write
+to the last confirmed snapshot without rendering a separate pending label. Unknown outcomes
+are reconciled by re-reading the document before retrying. The page is used in light/dark themes,
+at desktop and narrow widths, and from the keyboard. The public header and exact
+`当前插件版本 v0.2.3` / `Plugin version v0.2.3` span render in loading, ready, failure and
+read-only states. The Profile switch, CLI input and model group carry per-instance
+`aria-describedby` links to their help text.
 
 - **Agent is execution-only here.** `codex-cli-agent` publishes no public model list, so it
   is absent from the ordinary selector and cannot be chosen from that menu. Fixed delegation
-  still resolves its strict configured model. This also means a continuable child cannot
-  reselect its model from the menu, and its current model label may show as a prompt to
-  choose; follow-up, stop and activity summaries do not depend on the label. The reserved
-  id (and any route with `mode: 'agent'`) is treated as non-public by the settings page too.
-- **Model scope is one radio group: All or Custom.** `models: []` means All, including
-  models added in the future. A non-empty array is an explicit Custom selection; turning a
-  model off from All writes the explicit remaining ids, re-adding it keeps the explicit set
-  (it is never normalised back to `[]`), and choosing All writes `[]`. The last confirmed
-  model cannot be disabled. Historical ids in the stored selection that the current
-  catalogue does not confirm stay visible, labelled as not currently confirmed, and can be
-  removed. The scope group supports arrow keys, Home/End and roving focus; when the selected
-  radio is temporarily disabled during a catalogue read, focus falls back to the available
-  radio and returns when the selected one is re-enabled. Visually the scope is a native-style
-  segmented pill: a translucent interactive track (4 px inset, 12 px radius) with the selected
-  option raised on the layer-1 surface with the soft elevation token and primary label; the
-  unselected option is transparent with secondary text and a primary label on hover. Fetch
-  available models and inline Retry use the host outline-button recipe: 28 px high, 12 px/18 px
-  type, 8 px radius, transparent fill, inset hairline from `--dsh-button-outline-color`, native
-  hover/active fill and 0.4 disabled opacity.
-- **One switch per model**, each with an immediate write. A switched-off model leaves the
-  ordinary DSH selector entirely because the route advertises only what it serves. The
-  settings page keeps a browser-local record of previously seen models per routes + CLI
-  context (`localStorage` key `dsh-codexcli.catalogue.v2:<context>`) so a model switched
-  off can be switched back on without a refresh. This record is a UI cache, never
-  configuration; the current catalogue confirmation is separate from the cached known set,
-  and an unconfirmed cached row is shown as such.
-- **Fetch available models** writes a recovery marker to browser storage before the lift.
-  For a Custom selection it atomically writes `models: []` plus a new `refreshToken`; when
-  the confirmed selection is already All (`models: []`), it writes only `refreshToken` and
-  does not add a `models` write. The Host re-probes the CLI when the token changes; the settings catalogue read is
-  bound to that token generation and waits for the fresh probe, so a delayed probe returns
-  the new model set rather than the previous cache. A failed probe reports catalogue
-  failure instead of stale success. The previous selection is then restored against the
-  latest revision (one bounded conflict retry), and the status line reports two independent
-  facts: whether the catalogue was read and whether the selection was restored.
-- **Refresh is a cross-tab critical section.** Refresh requires the browser Web Locks API;
-  without it the refresh button is disabled and coordinator entry points perform zero
-  writes. The lock spans lift, probe and restore. While a refresh waits for the lock or runs,
-  model editing is disabled, Profile remains writable, and CLI writes are deferred until
-  after restore. A passive tab receiving a snapshot with `models: []` and a matching local
-  marker protects the marker's original selection, waits on the same lock, and unlocks only
-  after a verified check; other open tabs also check shared storage before an explicit All
-  write so a leftover marker cannot overwrite that choice.
-- **Interrupted or legacy refreshes are recovered safely.** On startup and when writable
-  access returns, the page checks a fresh snapshot against the local marker. Recovery only
-  restores when the namespace, writable state, revision, full numeric token and explicit
-  `modelsOrigin` all match; refresh recovery never overwrites foreign tokens, unset/dynamic
-  (`__jsExpr`) model config or non-empty foreign selections. This protects recovery only:
-  a user's own explicit edit is a normal settings write and may replace a dynamic or
-  unknown-origin model value. v0.2.2 legacy markers
-  (`dsh-codexcli.pending.<ns>`, including fractional tokens and an All-mode empty array) are
-  decoded conservatively; a well-formed legacy marker for another token is ignored rather
-  than locking the page. Completed markers that cannot be removed are replaced with a
-  non-recoverable tombstone when possible; if storage refuses both, explicit All writes are
-  rejected until durable invalidation succeeds.
-- **Errors are field-local and announced.** Each field shows its localized error and a
-  retry action when the Host's rejection is retryable; the page keeps a persistent polite
-  status region and assertive alert region. Unknown transport results are reconciled by a
-  fresh describe instead of blindly replaying a write. `codexBin` changes take effect
-  immediately, restart the app-server and invalidate the old CLI's catalogue cache; a cold
-  or corrected CLI starts its app-server and reads its first catalogue inside one shared
-  waiting budget (6 s total by default). The 6 s is a bound on how long the settings read
-  waits, not a guarantee that the CLI starts or answers within 6 s; on timeout the read
-  reports catalogue failure and a later call may retry.
+  still resolves its strict configured model. The reserved id (and any route with
+  `mode: 'agent'`) is treated as non-public by the settings page too.
+- **One switch per model; no All/Custom controls.** `models: []` means unrestricted: every
+  current model is on and models added later default on. A non-empty array is an explicit
+  allowlist. Turning a model off from `[]` writes the complete available catalogue minus that
+  id; turning a model on from an explicit set normally appends it. At least one confirmed
+  available model must remain: the last such switch is focusable but `aria-disabled`, with
+  the localized reason linked by `aria-describedby` and a handler guard for mouse/Space/Enter.
+  Removing the last historical id from an explicit list is refused rather than writing `[]`.
+- **Normalization to `[]` needs an enable proof.** Re-enabling a model normalizes back to
+  unrestricted only when the user actively enables it, a trustworthy complete catalogue for
+  the same routes/CLI/refresh-token generation is present, the pre-action explicit baseline
+  plus that id equals the complete catalogue exactly (no ids outside it), there is no foreign
+  lift/recovery/marker cleanup pending, and the fresh snapshot still matches the baseline.
+  The intent carries `{action:'enable', id, baseline, contextKey, generation}` through the
+  controller and every conflict/manual retry. A stale or unverifiable proof cancels the
+  write with zero mutations and is never downgraded to a different explicit target. Mount,
+  refresh completion, external sync and cache never normalize by themselves. Because `[]`
+  also opts into future models, re-enabling every available model means later additions
+  default on. The symmetric `[] → explicit` disable intent carries `{action:'disable', id,
+  contextKey, generation}` and is accepted only while the target equals the same complete
+  catalogue minus id.
+- **Inventory and evidence are separate.** The displayed rows come from a stable inventory
+  per routes/CLI context (`localStorage` key `dsh-codexcli.catalogue.v2:<context>` is only a
+  display cache). Ordinary switches never shrink, sort by state, add a loading row or drop
+  focus; a disabled model stays OFF in place. Under `[]` an id is shown ON only when it is
+  in the last confirmed available set; a historical row outside that set stays in place OFF
+  and non-operable (“当前不可用” / “Currently unavailable”). In explicit mode a cached model
+  can be explicitly re-enabled without becoming confirmed; it does not disarm the
+  last-confirmed-available guard until a complete read confirms it.
+- **Catalogue read policy.** Mount performs one initial read (`[]` complete; explicit
+  filtered). Ordinary switches, successful ACK events and Profile edits do not reread the
+  catalogue. An external `[]` without complete evidence, or an explicit selection with
+  unknown ids, triggers a silent read. Route/CLI changes and a changed refresh token clear
+  evidence and stale model write errors/retries and reread; ordinary same-field ACK revision
+  bumps do not invalidate evidence. A failed read keeps the inventory and selection,
+  invalidates confirmation, locks switches and shows a concise failure; it does not write
+  `[]` or clear the user's selection.
+- **Fetch available models is verified, not just awaited.** Refresh first writes a recovery
+  marker, then lifts with `models: [] + new refreshToken` (only the token when already `[]`),
+  waits for the Host to really re-probe the CLI, restores the previous selection and clears
+  the marker. A full candidate is only committed after a fresh describe proves the Host was
+  still unrestricted with the same routes/token and the same revision as before the read;
+  a changed revision with a final `[]` (an external `[A,B] → []` ABA) triggers one bounded
+  reread, then partial evidence or failure. A candidate whose fresh describe fails or whose
+  token/context differs is reported as a failed catalogue, never as success. Suspicious
+  filtered results are at most partial evidence and never overwrite a trusted complete
+  inventory. Internal two-axis `RefreshOutcome` facts (`catalogue`, `selection`,
+  `recoveryRequired`, optional failure reason) remain for correctness, but normal outcomes
+  are not rendered as banners. The visible note shows one current fact: “新模型也会自动启用。”
+  for `[]`; “关闭的模型不会出现在对话的模型列表中。” for complete explicit evidence; “获取
+  可用模型，查看其他选项。” for partial evidence; route/read-only/failure instructions replace
+  the same fixed slot by priority. Success is silent visually and only announces the fixed
+  count from that active complete fetch (“模型列表已更新，共 {n} 个。”); a later filtered read
+  or token/selection change cannot recompute or resurrect that count.
+- **Errors are local, concise and executable.** The fixed model note distinguishes: unresolved
+  recovery (“模型设置尚未恢复，请重新获取。”); a fetch that never applied (“未能获取模型，请
+  重试。”, with lock/storage-specific wording when known); catalogue failure (“获取失败，请
+  检查 Codex CLI 后重试。”); explicit write rejection (“未能保存模型设置，请重试。”); conflict
+  or external context change (“模型设置已在别处修改，请重新选择。”); uncertain outcome (“暂时
+  无法确认模型设置，请稍后再试。”). Field-level inline Retry is shown only when the visible
+  error is a write error, a retry target exists, evidence is valid and the retry is currently
+  executable; fetch failures retry through Fetch available models. A newer write error clears
+  an older fetch failure; write errors/retries from an old CLI/route/token context are revoked,
+  while a context-conflict from the current write stays announced. The assertive alert merges
+  and de-duplicates the current model error with other field errors. Fetch available models and the Profile/CLI inline retry buttons reuse the native
+  outline-button recipe (28 px high, 12 px/18 px type, 8 px radius, transparent fill, inset
+  hairline from `--dsh-button-outline-color`, native hover/active fill, 0.4 disabled opacity);
+  model switches use the theme ON/OFF tokens. `aria-busy` is placed only on the
+  refresh button, never on the model group or note.
+- **Refresh is a cross-tab critical section.** Refresh requires Web Locks; without it the
+  button is disabled with the real reason and coordinator entry points write nothing. The
+  lock spans lift, probe and restore. While waiting/running, model editing is disabled,
+  Profile remains writable, CLI writes are deferred, and the busy button stays focusable with
+  `aria-busy`/`aria-disabled`. A passive tab protects a foreign lift, waits on the same lock
+  and, after the new token generation is restored, silently re-confirms before unlocking;
+  leftover markers are never allowed to override a non-empty explicit selection. Normalized
+  `[]` writes also require durable marker invalidation (`ensureExplicitAllSafe`) and are
+  refused until removal/tombstone succeeds.
+- **Interrupted or legacy refreshes recover safely.** On startup and when writable access
+  returns, the page checks a fresh snapshot against the local marker. Recovery restores only
+  when namespace, writable state, revision, full numeric token and explicit `modelsOrigin`
+  match; refresh recovery never overwrites foreign tokens, unset/dynamic (`__jsExpr`) model
+  config or non-empty foreign selections. When a restore resolves without a catalogue read,
+  the page keeps rows/selection, drops stale evidence and silently confirms once before
+  unlocking. v0.2.2 legacy markers (`dsh-codexcli.pending.<ns>`, including fractional tokens
+  and an All-mode empty array) are decoded conservatively; a well-formed marker for another
+  token is ignored. Completed markers that cannot be removed are replaced with a
+  non-recoverable tombstone; if storage refuses both, normalization to `[]` remains blocked.
+- **Unknown results and CLI changes.** Unknown transport results are reconciled by a fresh
+  describe instead of blindly replaying a write. `codexBin` changes take effect immediately,
+  restart the app-server and invalidate the old CLI's catalogue cache; a cold or corrected
+  CLI starts its app-server and reads its first catalogue inside one shared waiting budget
+  (6 s total by default). The 6 s bounds how long the settings read waits, not a guarantee
+  that the CLI starts within 6 s; on timeout the read reports catalogue failure and a later
+  call may retry.
 - **One DSH session stays one conversation.** The route keeps its thread binding after
   the conversation goes quiet: the next turn resumes that same codex thread instead of
   starting a second one, so the Codex app shows one conversation and the prompt prefix
@@ -484,7 +517,7 @@ Three layers, in precedence order:
    `Plugin version v0.2.3`), visible in loading, ready and read-only states. The value is
    synced from `package.json` into the client bundle at build time; it identifies the
    loaded client build, not the DSH, Codex CLI or backend process version.
-   Every field here commits without a form-wide Save: switches and radios apply on click,
+   Every field here commits without a form-wide Save: Profile and model switches apply on click,
    while the CLI text commits on Enter or blur. Changing `codexBin` has one deliberate
    consequence: it stops the running `codex app-server`. A turn that is already running then
    fails, saying the binary changed. For Work, DSH may retry according to its retry policy;
@@ -495,8 +528,8 @@ Three layers, in precedence order:
 2. **The profile patch.** `~/.dsh/profiles/<profile>/cordis.patch.yml` under the
    `llm-codex-cli` row. Note the patch dialect replaces a row's whole `config`, so a
    hand-written override must restate every field it wants to keep.
-3. **The bundle default.** `cordis.patch.yml` in this package, which registers the
-   tool-free chat route out of the box.
+3. **The bundle default.** `cordis.patch.yml` in this package, which registers the Work
+   (tool-free chat) and Agent (fixed delegation) routes out of the box.
 
 This route appears in Settings → Models only as a row: that page's editors are
 curated per adapter family (`deepseek` and `pi-ai`), so a third-party adapter gets

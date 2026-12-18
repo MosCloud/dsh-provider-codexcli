@@ -36,7 +36,7 @@ check(host.maxInFlight === 1 && host.calls.length === 1, 'profile write starts a
 host.release(); await waitFor(() => host.calls.length === 2); host.release(); await waitFor(() => !ctl.getState().busy)
 check(host.maxInFlight === 1 && host.value.injectThirdPartyProfile === true && host.value.models.join() === 'gpt-b,gpt-c', 'strictly one in-flight write; model removal materializes explicit set')
 // All->off two; first rejected cancels dependent second and restores confirmed.
-host.auto = true; ctl.setAllModels(); await waitFor(() => !ctl.getState().busy && host.value.models.length === 0)
+host.auto = true; host.external(v => { v.models = [] }); ctl.acceptExternal(host.snapshot()); await waitFor(() => !ctl.getState().busy && host.value.models.length === 0)
 const rev = host.revision; host.auto = false; host.status = 'reject'
 const beforeRejectedModels = host.calls.length
 ctl.toggleModel('gpt-a'); ctl.toggleModel('gpt-b')
@@ -69,5 +69,217 @@ host.status = 'ok'; host.writable = false; ctl.acceptExternal(host.snapshot()); 
 ctl.setProfile(true); ctl.retry('profile'); await new Promise(r => setTimeout(r, 20))
 check(host.revision === rr && host.calls.length === calls, 'readonly blocks direct set/retry without Host calls')
 ctl.dispose(); check(ctl.getState().busy === false, 'dispose exposes no active writer')
+
+// --- S1 simplified per-model semantics (no All/Custom UI) -------------------
+class ModelHost {
+  constructor(models = []) {
+    this.ns = 'llm-codex-cli'; this.revision = 1; this.writable = true
+    this.value = { models: [...models], injectThirdPartyProfile: false, codexBin: '/old' }
+    this.calls = []; this.reject = false; this.conflictOnce = false
+  }
+  snapshot() { return { ns: this.ns, revision: this.revision, writable: this.writable, value: structuredClone(this.value) } }
+  async describe() { return { ok: true, value: this.snapshot() } }
+  async mutate(ns, ops, expected) {
+    this.calls.push({ ops: structuredClone(ops), expected })
+    await Promise.resolve()
+    if (this.reject) return { ok: false, error: { code: 'settings/rejected' } }
+    if (this.conflictOnce) { this.conflictOnce = false; this.revision += 1; return { ok: false, error: { code: 'settings/conflict' } } }
+    if (expected !== this.revision) return { ok: false, error: { code: 'settings/conflict' } }
+    for (const op of ops) {
+      const key = op.path[0]
+      if (op.op === 'set') this.value[key] = structuredClone(op.value); else delete this.value[key]
+    }
+    this.revision += 1
+    return { ok: true, value: this.snapshot() }
+  }
+  external(mutator) { mutator(this.value); this.revision += 1 }
+}
+async function modelCtl(models, info, validate) {
+  const host = new ModelHost(models)
+  const state = { host, info, validations: [], validate }
+  const controller = new SettingsController(host, {
+    ns: host.ns,
+    getCatalogInfo: () => ({ ...state.info, ids: [...state.info.ids] }),
+    validateModels: (snapshot, target, baseline, proof) => {
+      state.validations.push({ revision: snapshot.revision, target: [...target], baseline: structuredClone(baseline), proof: structuredClone(proof) })
+      return state.validate ? state.validate(snapshot, target, baseline, proof, state) : true
+    },
+  })
+  await controller.start()
+  return { host, state, controller }
+}
+const settleModel = async controller => { await waitFor(() => !controller.getState().busy); await new Promise(r => setTimeout(r, 10)) }
+const proofValidator = (snapshot, target, baseline, proof, state) => {
+  if (proof === undefined) return true
+  return proof.contextKey === state.info.contextKey && proof.generation === state.info.generation && state.info.full === true
+}
+{
+  // A1: complete [] -> off B writes [A,C], no proof.
+  const { host, state, controller } = await modelCtl([], { ids: ['a', 'b', 'c'], full: true, contextKey: 'ctx', generation: 7 })
+  controller.toggleModel('b'); await settleModel(controller)
+  check(host.value.models.join() === 'a,c' && host.calls.length === 1 && state.validations[0]?.proof?.action === 'disable'
+    && state.validations[0]?.proof?.id === 'b' && JSON.stringify(state.validations[0]?.proof?.baseline) === '[]'
+    && state.validations[0]?.proof?.contextKey === 'ctx' && state.validations[0]?.proof?.generation === 7,
+    'A1 complete [] off B writes [a,c] with disable proof (id/context/generation)', { models: host.value.models, proof: state.validations[0]?.proof })
+  controller.dispose()
+}
+{
+  // A2: complete [A,C] -> on B normalizes to [] with an enable proof.
+  const { host, state, controller } = await modelCtl(['a', 'c'], { ids: ['a', 'b', 'c'], full: true, contextKey: 'ctx', generation: 7 }, proofValidator)
+  controller.toggleModel('b'); await settleModel(controller)
+  const proof = state.validations[0]?.proof
+  check(host.value.models.length === 0 && host.calls.length === 1 && proof?.action === 'enable' && proof?.id === 'b'
+    && JSON.stringify(proof?.baseline) === '["a","c"]' && proof?.contextKey === 'ctx' && proof?.generation === 7,
+    'A2 complete [a,c] on B writes [] with enable id/baseline/context/generation proof', { models: host.value.models, proof })
+  controller.dispose()
+}
+{
+  // A3: partial evidence never authorizes normalization.
+  const { host, state, controller } = await modelCtl(['a', 'b'], { ids: ['a', 'b'], full: false, contextKey: 'ctx', generation: 8 }, proofValidator)
+  controller.toggleModel('b'); await settleModel(controller)
+  controller.toggleModel('b'); await settleModel(controller)
+  check(host.value.models.join() === 'a,b' && host.calls.length === 2 && state.validations.every(v => v.proof === undefined),
+    'A3 partial catalogue off/on B stays explicit [a,b], never guesses []', { models: host.value.models, proofs: state.validations.map(v => v.proof) })
+  controller.dispose()
+}
+{
+  // A4: obsolete id outside the complete catalogue blocks normalization.
+  const { host, state, controller } = await modelCtl(['a', 'b', 'obsolete'], { ids: ['a', 'b', 'c'], full: true, contextKey: 'ctx', generation: 9 }, proofValidator)
+  controller.toggleModel('c'); await settleModel(controller)
+  check(host.value.models.join() === 'a,b,obsolete,c' && state.validations[0]?.proof === undefined,
+    'A4 enabling the last missing model keeps obsolete explicit id and does not normalize', { models: host.value.models })
+  controller.dispose()
+}
+{
+  // A5: [A, obsolete] protects A as the last confirmed-available model; obsolete can be removed.
+  const { host, controller } = await modelCtl(['a', 'obsolete'], { ids: ['a', 'b', 'c'], full: true, contextKey: 'ctx', generation: 10 })
+  controller.toggleModel('a'); await settleModel(controller)
+  check(host.calls.length === 0 && host.value.models.join() === 'a,obsolete' && controller.getState().errors.models?.code === 'last-model',
+    'A5 turning off A in [a,obsolete] is rejected with zero writes (A is last confirmed available)', { calls: host.calls.length, error: controller.getState().errors.models })
+  controller.toggleModel('obsolete'); await settleModel(controller)
+  check(host.calls.length === 1 && host.value.models.join() === 'a', 'A5 obsolete historical id can still be removed while A stays', { models: host.value.models })
+  controller.dispose()
+}
+{
+  // A6: the only available model cannot be switched off.
+  const { host, controller } = await modelCtl([], { ids: ['a'], full: true, contextKey: 'ctx', generation: 11 })
+  controller.toggleModel('a'); await settleModel(controller)
+  check(host.calls.length === 0 && host.value.models.length === 0 && controller.getState().errors.models?.code === 'last-model',
+    'A6 the only available model cannot be turned off', { calls: host.calls.length })
+  controller.dispose()
+}
+{
+  // Off from [] requires a complete catalogue; no fake explicit reconstruction from partial data.
+  const { host, controller } = await modelCtl([], { ids: ['a', 'b'], full: false, contextKey: 'ctx', generation: 12 })
+  controller.toggleModel('a'); await settleModel(controller)
+  check(host.calls.length === 0 && controller.getState().errors.models?.code === 'catalogue-required',
+    'off from unrestricted state is refused without complete evidence', { calls: host.calls.length, error: controller.getState().errors.models })
+  controller.dispose()
+}
+{
+  // A8: mounting/external state equal to full catalogue never auto-normalizes.
+  const { host, state, controller } = await modelCtl(['a', 'b', 'c'], { ids: ['a', 'b', 'c'], full: true, contextKey: 'ctx', generation: 13 })
+  controller.acceptExternal(host.snapshot())
+  host.external(v => { v.models = ['a', 'b'] }); controller.acceptExternal(host.snapshot())
+  await new Promise(r => setTimeout(r, 15))
+  check(host.calls.length === 0 && host.value.models.join() === 'a,b' && state.validations.length === 0,
+    'A8 mount and external updates that equal a subset/full never write or normalize', { calls: host.calls.length, models: host.value.models })
+  controller.dispose()
+}
+{
+  // A9: the intent is formed as [] under the old evidence, then the context/generation changes before validate; zero writes, no explicit fallback.
+  const { host, state, controller } = await modelCtl(['a', 'c'], { ids: ['a', 'b', 'c'], full: true, contextKey: 'ctx', generation: 14 },
+    (snapshot, target, baseline, proof, inner) => {
+      if (proof !== undefined) inner.info = { ids: ['a', 'b', 'c', 'd'], full: true, contextKey: 'ctx-next', generation: 15 }
+      return proofValidator(snapshot, target, baseline, proof, inner)
+    })
+  controller.toggleModel('b'); await settleModel(controller)
+  check(host.calls.length === 0 && host.value.models.join() === 'a,c' && controller.getState().errors.models?.code === 'models-context-changed' && controller.getState().optimistic.models === undefined && state.validations[0]?.proof?.id === 'b',
+    'A9 stale normalization proof cancels the write; no fallback explicit set is sent', { calls: host.calls.length, models: host.value.models, error: controller.getState().errors.models, proof: state.validations[0]?.proof })
+  controller.dispose()
+}
+{
+  // Marker cleanup failure refuses normalization and propagates its code.
+  const { host, controller } = await modelCtl(['a', 'c'], { ids: ['a', 'b', 'c'], full: true, contextKey: 'ctx', generation: 16 },
+    (snapshot, target, baseline, proof) => proof === undefined ? true : 'marker-cleanup-pending')
+  controller.toggleModel('b'); await settleModel(controller)
+  check(host.calls.length === 0 && host.value.models.join() === 'a,c' && controller.getState().errors.models?.code === 'marker-cleanup-pending',
+    'normalization does not bypass marker-cleanup refusal', { error: controller.getState().errors.models })
+  controller.dispose()
+}
+{
+  // Conflict retry revalidates the exact proof against the fresh snapshot revision.
+  const { host, state, controller } = await modelCtl(['a', 'c'], { ids: ['a', 'b', 'c'], full: true, contextKey: 'ctx', generation: 17 }, proofValidator)
+  host.conflictOnce = true
+  controller.toggleModel('b'); await settleModel(controller)
+  const first = state.validations[0]; const second = state.validations[1]
+  check(host.calls.length === 2 && host.value.models.length === 0 && state.validations.length === 2 && first?.revision === 1 && second?.revision === 2
+    && first?.proof?.id === 'b' && second?.proof?.id === 'b' && second?.proof?.generation === 17 && controller.getState().errors.models === undefined,
+    'conflict retry revalidates the same enable proof on the fresh snapshot before the second mutate', { calls: host.calls.map(c => c.expected), validations: state.validations.map(v => ({ r: v.revision, proof: v.proof?.id, gen: v.proof?.generation })) })
+  controller.dispose()
+}
+{
+  // A14: enabling a cached but unconfirmed model stays explicit and does not disarm the last-confirmed guard.
+  const { host, state, controller } = await modelCtl(['a'], { ids: ['a'], full: false, contextKey: 'ctx', generation: 18 })
+  controller.toggleModel('b'); await settleModel(controller)
+  check(host.value.models.join() === 'a,b' && state.validations[0]?.proof === undefined, 'A14 unconfirmed cached model can be explicitly enabled', { models: host.value.models })
+  const callsBefore = host.calls.length
+  controller.toggleModel('a'); await settleModel(controller)
+  check(host.calls.length === callsBefore && host.value.models.join() === 'a,b' && controller.getState().errors.models?.code === 'last-model',
+    'A14 A stays protected as the only confirmed available model while B is unconfirmed', { calls: host.calls.length, error: controller.getState().errors.models })
+  state.info = { ids: ['a', 'b'], full: false, contextKey: 'ctx', generation: 19 }
+  controller.toggleModel('a'); await settleModel(controller)
+  check(host.value.models.join() === 'b' && host.calls.length === callsBefore + 1,
+    'A14 once B is confirmed, A can be turned off and B remains', { models: host.value.models })
+  controller.dispose()
+}
+{
+  // A15: a normalized intent rejected by settings/rejected keeps its proof; after CLI/context changes the manual retry is refused with zero new writes.
+  const { host, state, controller } = await modelCtl(['a', 'c'], { ids: ['a', 'b', 'c'], full: true, contextKey: 'ctx', generation: 20 }, proofValidator)
+  host.reject = true
+  controller.toggleModel('b'); await settleModel(controller)
+  check(host.calls.length === 1 && host.value.models.join() === 'a,c' && controller.getState().errors.models?.code === 'settings/rejected' && JSON.stringify(controller.getState().retry.models) === '[]',
+    'rejected normalization keeps retry only for the exact [] target', { error: controller.getState().errors.models, retry: controller.getState().retry.models })
+  state.info = { ids: ['a', 'b', 'c', 'd'], full: true, contextKey: 'ctx-next', generation: 21 }
+  host.reject = false
+  controller.retry('models'); await settleModel(controller)
+  check(host.calls.length === 1 && host.value.models.join() === 'a,c' && controller.getState().errors.models?.code === 'models-context-changed' && controller.getState().retry.models === undefined,
+    'A15 stale proof on manual retry is cancelled with zero writes and never falls back to explicit [a,b,c]', { calls: host.calls.length, models: host.value.models, error: controller.getState().errors.models })
+  controller.dispose()
+}
+
+
+{
+  // A17: a rejected [] → [a,c] disable intent must not revive after the catalogue grew to include D.
+  const { host, state, controller } = await modelCtl([], { ids: ['a', 'b', 'c'], full: true, contextKey: 'ctx', generation: 30 }, proofValidator)
+  host.reject = true
+  controller.toggleModel('b'); await settleModel(controller)
+  const proof = state.validations[0]?.proof
+  check(host.calls.length === 1 && host.value.models.length === 0 && proof?.action === 'disable' && proof?.id === 'b' && JSON.stringify(controller.getState().retry.models) === '["a","c"]',
+    'A17 [] off B rejected keeps disable retry for exact [a,c] with id/context/generation proof', { calls: host.calls.length, retry: controller.getState().retry.models, proof })
+  state.info = { ids: ['a', 'b', 'c', 'd'], full: true, contextKey: 'ctx', generation: 31 }
+  host.reject = false
+  controller.retry('models'); await settleModel(controller)
+  check(host.calls.length === 1 && host.value.models.length === 0 && controller.getState().errors.models?.code === 'models-context-changed' && controller.getState().retry.models === undefined,
+    'A17 stale disable proof after catalogue gained D is cancelled with zero new writes (D is not silently disabled)', { calls: host.calls.length, models: host.value.models, error: controller.getState().errors.models })
+  controller.dispose()
+}
+{
+  // A17 conflict variant: first mutate conflicts, evidence changes before the retry validation → only the first mutate happens.
+  const { host, state, controller } = await modelCtl([], { ids: ['a', 'b', 'c'], full: true, contextKey: 'ctx', generation: 32 },
+    (snapshot, target, baseline, proof, inner) => {
+      if (proof?.action === 'disable' && inner.validations.filter(v => v.proof?.action === 'disable').length >= 2) {
+        inner.info = { ids: ['a', 'b', 'c', 'd'], full: true, contextKey: 'ctx', generation: 33 }
+      }
+      return proofValidator(snapshot, target, baseline, proof, inner)
+    })
+  host.conflictOnce = true
+  controller.toggleModel('b'); await settleModel(controller)
+  check(host.calls.length === 1 && host.value.models.length === 0 && controller.getState().errors.models?.code === 'models-context-changed' && state.validations.length === 2
+    && state.validations.every(v => v.proof?.action === 'disable' && v.proof?.id === 'b'),
+    'A17 conflict retry revalidates disable proof; stale evidence cancels the retry instead of disabling D', { calls: host.calls.length, models: host.value.models, validations: state.validations.length, error: controller.getState().errors.models })
+  controller.dispose()
+}
+
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)
 process.exitCode = failed ? 1 : 0

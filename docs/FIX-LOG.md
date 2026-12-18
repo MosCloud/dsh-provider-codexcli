@@ -4,6 +4,91 @@
 
 ## v0.2.3 Flat Ledger 设置页与目录刷新 —— 已通过阶段评审
 
+> 说明：下方原有条目保留第一轮 Flat Ledger 迭代证据（旧 All/Custom 范围 UI、radio 焦点救援等）。
+> 这些范围控件已被后续“模型区简化（S0–S3）”整体移除并替换；当前计数与契约以本节置顶的新记录及
+> 当前探针输出为准。
+
+### 模型区简化（S0–S3，Astra 逐步审核 ✅）
+
+- **S0 定稿 PASS**：计划纳入 Astra 条件：enable/disable 双向 proof 随 intent 保存；外部 refreshToken
+  失效；缓存可开启但不升级确认；heldModels 优先遗留 optimistic；固定说明位不裁切；真实 Chromium
+  验行 Y；verify 保持 38 步（旧步骤内扩充，不新增步）。A1–A16 契约矩阵定稿。
+- **S1 PASS**：controller 增加 `ModelCatalogInfo/ModelEnableProof/ModelDisableProof/ModelToggleProof`
+  与 `validateModels` editor；`toggleModel` 覆盖 [] 关闭写完整目录减 id、主动开启最后缺失项生成
+  target [] + enable proof、缓存未确认可开启但不 disarm last-confirmed；proof 随首写/conflict 重试/
+  手动 retry 原样保持，失效零写不降级；外部 token 改变/上下文改变失效对应证据；A1–A17 负控补齐。
+- **S2 PASS**：controller/coordinator 与嵌入 engine 拆开稳定 inventory、最近确认证据与 selection；
+  `loadCatalog` 完整候选需 freshHostSnapshot 的 context/token 一致、final []、revision 同 baseline，
+  revision 变时 ABA 有界重读一次，仍不稳降 partial/failed；目录读取失败保留行/选择、失效确认；
+  失败第 2 次仍 partial；S2-A..O 覆盖完整/部分/缓存/外部 token/失败恢复/迟 initial 事件/lost ACK
+  not-read 静默确认/刷新 ABA/不可核对失败；旧 optimistic 不覆盖 heldModels，generation 递增。
+- **S3 PASS（四轮复审闭环）**：
+  * 删除生产 controller `modelScope/setAllModels/setCustomFromCatalog` 与 engine legacy no-proof
+    []/baseline=[] 分支；移除 radio、scopeRef、document focusin/pointerdown rescue、旧 scope/label/
+    outcome CSS 与旧 zh/en 键。
+  * 新 UI：标题行左“模型”右 outline“获取可用模型”；固定说明位 min-height 18px、flex wrap 一句
+    状态（[] 自动启用 / 完整显式关闭项不出现 / 部分证据提示获取 / needFetch / 路由 / 只读非操作 /
+    恢复 / 失败 / 写入错误按优先级）；行仅 id+`role=switch`；稳定 inventory（含 held/历史），[] 下
+    确认集合决定 ON、历史 OFF 行 aria-disabled+“当前不可用”；最后已确认可用模型 focusable
+    aria-disabled+title+describedby+handler 守卫；busy 同节点“获取中…”+aria-busy/aria-disabled+
+    handler 防重入，aria-busy 仅在按钮；普通成功仅 sr-only polite 固定数量，失败 assertive 合并
+    去重；长列表展开后开关不收起。
+  * S3 第一轮 FAIL 修复：fetch 未应用（Host 拒绝/锁请求失败/marker 存储失败）新增 RefreshOutcome
+    failure 与固定失败反馈、clear on next success；[] 历史 OFF 行禁用与原因；旧重试仅在可执行写入
+    错误显示、目录失效隐藏；错误摘要合并 Profile+模型失败；成功公告绑定本次主动完整获取固定
+    count，不在后续过滤读取/代际变化重算；补 S3-I 残留 marker 阻塞归一 []。
+  * S3 第二轮 FAIL 修复：`modelsErrorView.kind` recovery/fetch/write 防止获取失败绑定字段重试；
+    新写入失败清旧 fetchFailure；只读用非操作帮助；无公共路由优先路由说明并清过期 fetchFailure；
+    补 S3-J/K。
+  * S3 第三轮 FAIL 修复：context/token 变化撤销旧 settings/rejected 等模型写入错误与重试，
+    保留当前写入真实触发的 models-context-changed 公告；无公共路由过滤旧模型错误；补 S3-L。
+    最终 React 479 PASS（S5 补一条成功公告被模型写入尝试清空的离线断言后 480）、locale 69/69、无 stderr、d0 13 + 7/7 inject。
+- **当前离线证据**：controller 31、controller events 19、refresh 13、refresh coordinator 68、client
+  bridge 19、integration 21、catalogue refresh 13、ReactDOM/jsdom 480 =
+  **664 PASS**；verify 接入 UI 480 + integration 21 + catalogue 13 = 514，独立 150。typecheck、
+  build、check-client-runtime、check-locale(69/69)、d0 smoke 13、d0 inject 7/7、diff --check 通过。
+  S4 文档已同步 README 中英/DETAIL/ARCHITECTURE/MAINTAINER-GUIDE/P2-7/ROADMAP/本记录。
+- **S5 已完成（真实 rc4 Chromium + fake Codex，未调用真实模型/真实 profile）**：
+  * 旧验收脚本全部迁移新 UI 语义并逐项重跑：基础 18（Profile 双向、显式过滤/Work picker/Agent
+    隐藏、完整目录归一、CLI Enter/blur、外部 profile 更新、chmod 真拒绝回滚+inline retry、
+    720/430/焦点/live）；高级 15（双标签真 Web Lock 持锁保护/Profile 穿插/恢复解锁、WebView
+    marker 启动恢复、离线重连、无效 CLI 冷失败/恢复）；刷新/双标签 12（新增 fake 模型 [] 下
+    默认 ON、目录失败固定 note/alert 无成功 status、CLI A→B→无效→A、真实双标签 lift/restore）；
+    样式几何 7（outline 按钮与原生按钮同高 28/12px/8px/透明/inset；36×21 原生 switch；固定
+    note 18px 不裁切；hover、明暗 OFF 轨道/滑块可见；430 无溢出）。
+  * 新增 `verify-isolated-models.mjs` 43 PASS / 19 截图：1440 初始/显式/归一 geometry 行 Y
+    maxDelta=0；busy 同节点「获取中…」、aria-busy/aria-disabled、焦点保持且 Enter 不重入；
+    Tab/Space/Enter 原生开关；新增模型默认 ON（models 保持 []）；目录失败/真实 chmod 保存拒绝
+    +inline retry/中断恢复未完成（Host [] + marker + held 锁定）三类区分；唯一模型与 [] 历史
+    OFF 行 aria-disabled+原因+零写；权限恢复后 Profile 可写触发自动恢复并清 marker，重载
+    保持显式 [A,B]；英文 430 自动/错误长句不裁切、行 Y maxDelta=0；明暗 OFF 截图。
+  * S5 发现并修复：成功 refresh 公告在后续模型写入尝试/错误时未立即清空（engine onStateChange
+    对 optimistic/pending/error 清 `refreshAnnouncementCount`，S3-C 增离线反例，UI 480 PASS）。
+  * 本地 `build-demo.mjs` 更新为内存 Host 初始 `models: []` + 六个虚拟模型；重建
+    `flat-ledger-demo/client.js` 165854 bytes，plugin_manager 重新应用 demo bundle（application
+    applied；无关 orca-agent-hooks 警告）。
+  * 报告归档：isolated-dsh-rc4-{basic,advanced,refresh}-report.json、control-styles-rc4-report.json、
+    isolated-models-rc4-report.json 与 `shots-v023/s5-*.png` / isolated-*.png；真实 Chromium
+    合计 **95 PASS**。仅本地 harness 加长 openSettingsPage 菜单等待与 CDP close 错误处理用于
+    验收稳定性，不改变产品代码。
+  * S5 复审补证：430px `[]→显式→[]` 切换截图 `s5-430-en-{auto,explicit,back-auto}.png`、
+    row Y maxDelta=0、note rect 与模型组高度 214→214→214、焦点保持在同一 switch；全新浏览器
+    无缓存 + CLI 实际 A/B/C + 配置 `[A,B]`：首挂仅 A/B ON、部分证据提示、零写；关开 B 仍显式
+    且未写 refreshToken；获取后 C 才出现 OFF、恢复显式 [A,B]；开 C 归一 []、status 清空；真实
+    Work picker 恢复三模型且隐藏 Agent（截图 s5-first-explicit-{ab,fetched,normalized}.png）。
+    高级脚本补被动标签等待真 Web Lock 时 `获取中…`/aria-busy=true/aria-disabled=true/native
+    disabled=false/焦点保持/group 无 aria-busy，DOM 断言通过（18+15+12+7+43=95）。
+  * S5-01 demo 隔离：`build-demo.mjs` 仅替换为 demo 缓存前缀
+    `dsh-codexcli-demo.catalogue.v2:`（生产代码不变）；重建 flat-ledger-demo/client.js（UTF-8
+    165854 bytes，日志改用 Buffer.byteLength）；新增 `verify-demo-isolation.mjs` 同源 jsdom
+    10 PASS：默认路径与清空 CLI 路径两种上下文下，demo 6→7 模型、demo 写 demo 前缀缓存且生产
+    缓存原值不变；同源生产 Section（fixture CLI 与 demo 同路径）显式 [real-a] 不显示 orion 等
+    虚拟模型且只写含 real-* 的生产缓存；两命名空间独立。重新 apply demo bundle（applied）。
+  * 最终离线全量复跑：controller 31、events 19、refresh 13、coordinator 68、bridge 19、
+    integration 21、catalogue 13、ui-react 480 = 664 PASS；v020 route 47/answer 23/activity 30/
+    integration 23/ui 25；typecheck/build/runtime/locale 69/69/d0 13+7/diff --check/pack 31 files。
+
+
 - **设置状态机/刷新协议**：`src/settings-controller.ts`、`settings-refresh.ts`、
   `settings-refresh-coordinator.ts`、`settings-client-bridge.ts` 构建期嵌入 `client.js`。逐轮修复并固化
   红灯断言：连接 reset 废止旧 controller/session 意图与迟到 ACK；Gateway `gateway/internal`/畸形

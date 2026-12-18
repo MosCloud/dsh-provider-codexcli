@@ -46,16 +46,58 @@ export interface ExclusiveIO {
   mutate(ops: readonly { readonly op: 'set' | 'unset'; readonly path: readonly string[]; readonly value?: unknown }[], expectedRevision: number): Promise<MutateResult>
 }
 
+export interface ModelCatalogInfo {
+  /** Models currently usable as evidence for this routes/CLI context. */
+  readonly ids: readonly string[]
+  /** True only when ids is a trustworthy complete catalogue for the context. */
+  readonly full: boolean
+  readonly contextKey?: string
+  readonly generation?: number
+}
+
+/**
+ * Proof attached to an intent that would replace an explicit selection with
+ * the unrestricted `[]`. `[]` also opts into future models, so it is only
+ * legal for the single user action "enable B" when baseline ∪ {B} equals the
+ * complete catalogue. The engine re-checks this proof before every mutate,
+ * including conflict and manual retries; an invalid proof cancels the intent
+ * and never falls back to a different explicit target.
+ */
+export interface ModelEnableProof {
+  readonly action: 'enable'
+  readonly id: string
+  readonly baseline: readonly string[]
+  readonly contextKey?: string
+  readonly generation?: number
+}
+/**
+ * Proof for `[] → explicit` (turning one model off from unrestricted). The
+ * explicit target is only legal while `target === complete catalogue − id`
+ * for the same context/generation. Without this, a rejected intent retried
+ * after the CLI added D would silently disable D as well.
+ */
+export interface ModelDisableProof {
+  readonly action: 'disable'
+  readonly id: string
+  readonly baseline: readonly []
+  readonly contextKey?: string
+  readonly generation?: number
+}
+export type ModelToggleProof = ModelEnableProof | ModelDisableProof
+
 export interface ControllerOptions {
   readonly ns: string
+  /** Legacy shorthand for a complete catalogue. Production supplies getCatalogInfo. */
   readonly getCatalog?: () => readonly string[]
+  readonly getCatalogInfo?: () => ModelCatalogInfo
   readonly onChange?: () => void
   readonly now?: () => number
   /**
-   * Re-validate a model intent against the fresh pre-write snapshot. Routes or
-   * catalog context may have changed while the intent waited in the queue.
+   * Re-validate a model intent against the fresh pre-write snapshot. Routes,
+   * CLI, refresh token generation or catalog context may have changed while
+   * the intent waited in the queue.
    */
-  readonly validateModels?: (snapshot: SettingsSnapshot, target: readonly string[], baseline?: unknown) => boolean | string
+  readonly validateModels?: (snapshot: SettingsSnapshot, target: readonly string[], baseline?: unknown, proof?: ModelToggleProof) => boolean | string
 }
 
 export interface ErrorView { readonly code: string; readonly detail?: string }
@@ -79,8 +121,9 @@ interface Intent {
   readonly baseGeneration: number
   readonly target: unknown
   readonly baseline: unknown
+  readonly proof?: ModelToggleProof
 }
-interface RetryRecord { readonly target: unknown; readonly baseline: unknown }
+interface RetryRecord { readonly target: unknown; readonly baseline: unknown; readonly proof?: ModelToggleProof }
 
 type Target = unknown
 
@@ -241,31 +284,63 @@ export class SettingsController {
   setProfile(target: boolean): void { this.enqueue('profile', target) }
   toggleProfile(): void { if (this.status === 'ready') this.setProfile(!Boolean(this.effective('profile'))) }
 
-  get modelScope(): { mode: 'all' | 'custom'; ids: readonly string[] } {
-    const value = this.effective('models')
-    return Array.isArray(value) && value.length > 0 ? { mode: 'custom', ids: value as string[] } : { mode: 'all', ids: [] }
+  private confirmedCatalog(): readonly string[] { return this.catalogInfo().ids }
+  private catalogInfo(): ModelCatalogInfo {
+    const info = this.options.getCatalogInfo?.()
+    if (info !== undefined) return info
+    // Probe-only shorthand: callers without evidence still get the pure
+    // controller, but production always supplies the full evidence object.
+    return { ids: this.options.getCatalog?.() ?? [], full: true }
   }
-  private confirmedCatalog(): readonly string[] { return this.options.getCatalog?.() ?? [] }
-  setAllModels(): void { this.enqueue('models', []) }
-  setCustomFromCatalog(): void {
-    const ids = this.confirmedCatalog()
-    if (ids.length === 0) { this.setError('models', 'catalogue-required'); this.notify(); return }
-    this.enqueue('models', [...ids])
-  }
+  /**
+   * One switch per model. Persisted semantics stay `[]` = unrestricted and a
+   * non-empty array = explicit allowlist. Turning any model off from `[]`
+   * materializes the remaining complete catalogue. Turning a model back on
+   * normalizes to `[]` only when the intent can carry a complete-catalogue
+   * enable proof; every other enable stays explicit.
+   */
   toggleModel(id: string): void {
-    const scope = this.modelScope
-    if (scope.mode === 'all') {
-      const catalog = this.confirmedCatalog()
-      if (!catalog.includes(id)) return
-      if (catalog.length <= 1) { this.setError('models', 'last-model'); this.notify(); return }
-      this.enqueue('models', catalog.filter(item => item !== id)); return
-    }
-    if (scope.ids.includes(id)) {
-      const next = scope.ids.filter(item => item !== id)
-      const confirmed = next.filter(item => this.confirmedCatalog().includes(item))
+    if (this.disposed || this.status !== 'ready' || !this.snapshot?.writable) return
+    if (typeof id !== 'string' || id.length === 0) return
+    const effective = this.effective('models')
+    const raw = Array.isArray(effective) ? effective.filter((item): item is string => typeof item === 'string' && item.length > 0) : []
+    const explicit = [...new Set(raw)]
+    const info = this.catalogInfo()
+    const ids = [...new Set(info.ids)]
+    const unrestricted = explicit.length === 0
+    const on = unrestricted || explicit.includes(id)
+    if (on) {
+      if (unrestricted) {
+        if (!info.full || ids.length === 0 || !ids.includes(id)) { this.setError('models', 'catalogue-required'); this.notify(); return }
+        if (ids.length <= 1) { this.setError('models', 'last-model'); this.notify(); return }
+        const proof: ModelDisableProof = {
+          action: 'disable', id, baseline: [],
+          ...(info.contextKey === undefined ? {} : { contextKey: info.contextKey }),
+          ...(info.generation === undefined ? {} : { generation: info.generation }),
+        }
+        this.enqueue('models', ids.filter(item => item !== id), undefined, proof)
+        return
+      }
+      const next = explicit.filter(item => item !== id)
+      const confirmed = next.filter(item => ids.includes(item))
       if (next.length === 0 || confirmed.length === 0) { this.setError('models', 'last-model'); this.notify(); return }
       this.enqueue('models', next)
-    } else this.enqueue('models', [...scope.ids, id])
+      return
+    }
+    const next = [...explicit, id]
+    const completesFull = info.full && ids.length > 0
+      && ids.every(candidate => next.includes(candidate))
+      && next.every(candidate => ids.includes(candidate))
+    if (completesFull) {
+      const proof: ModelEnableProof = {
+        action: 'enable', id, baseline: [...explicit],
+        ...(info.contextKey === undefined ? {} : { contextKey: info.contextKey }),
+        ...(info.generation === undefined ? {} : { generation: info.generation }),
+      }
+      this.enqueue('models', [], undefined, proof)
+    } else {
+      this.enqueue('models', next)
+    }
   }
   editCli(text: string): void {
     if (this.disposed || this.status !== 'ready' || !this.snapshot?.writable) return
@@ -285,7 +360,15 @@ export class SettingsController {
   retry(field: EditableField): void {
     const record = this.retryTargets[field]
     if (record === undefined || !this.snapshot?.writable || !same(field, record.baseline, valueOf(this.snapshot, field))) return
-    this.enqueue(field, record.target, record.baseline)
+    // A retry replays the exact intent, including its enable proof. There is
+    // no fallback to a different target when that proof is no longer valid.
+    this.enqueue(field, record.target, record.baseline, record.proof)
+  }
+  /** Clear a local field error without starting a write (used after a successful refresh). */
+  clearFieldError(field: EditableField): void {
+    if (this.disposed) return
+    this.clearError(field)
+    this.notify()
   }
   setDeferred(field: EditableField, deferred: boolean): void {
     if (deferred) this.deferred.add(field); else this.deferred.delete(field)
@@ -407,7 +490,7 @@ export class SettingsController {
     delete this.optimistic[field]; delete this.pending[field]
     this.generation[field] = (this.generation[field] ?? 0) + 1
   }
-  private enqueue(field: EditableField, target: Target, baselineOverride?: unknown): void {
+  private enqueue(field: EditableField, target: Target, baselineOverride?: unknown, proof?: ModelToggleProof): void {
     if (this.disposed || this.status !== 'ready' || !this.snapshot?.writable) return
     if (field === 'models' && this.refreshWindows > 0) return
     if (field === 'models' && Array.isArray(target) && target.length > 0) {
@@ -424,7 +507,8 @@ export class SettingsController {
     this.generation[field] = baseGeneration + 1
     const generation = this.generation[field]!
     this.optimistic[field] = clone(target); this.pending[field] = true; this.clearError(field)
-    this.queue.push({ field, sequence: ++this.nextSequence, generation, baseGeneration, target: clone(target), baseline: clone(baseline) })
+    const savedProof = proof === undefined ? undefined : clone(proof)
+    this.queue.push({ field, sequence: ++this.nextSequence, generation, baseGeneration, target: clone(target), baseline: clone(baseline), ...(savedProof === undefined ? {} : { proof: savedProof }) })
     this.kick(); this.notify()
   }
   private kick(): void {
@@ -470,7 +554,7 @@ export class SettingsController {
     if (!reply.value.writable) { this.reject(field, intent, 'readonly'); return }
     if (same(field, target, valueOf(reply.value, field))) { this.settle(field, intent); return }
     if (field === 'models' && this.options.validateModels !== undefined) {
-      const verdict = this.options.validateModels(reply.value, Array.isArray(target) ? target as string[] : [], intent.baseline)
+      const verdict = this.options.validateModels(reply.value, Array.isArray(target) ? target as string[] : [], intent.baseline, intent.proof)
       if (verdict !== true) { this.reject(field, intent, typeof verdict === 'string' ? verdict : 'models-context-changed'); return }
     }
     const base = valueOf(reply.value, field)
@@ -521,7 +605,7 @@ export class SettingsController {
       // A conflict retry is another model mutate against a newer snapshot: the
       // same context validation must gate it before the retry is sent.
       if (field === 'models' && this.options.validateModels !== undefined) {
-        const verdict = this.options.validateModels(check.value, Array.isArray(target) ? target as string[] : [], intent.baseline)
+        const verdict = this.options.validateModels(check.value, Array.isArray(target) ? target as string[] : [], intent.baseline, intent.proof)
         if (verdict !== true) { this.reject(field, intent, typeof verdict === 'string' ? verdict : 'models-context-changed'); return }
       }
       let retried: MutateResult
@@ -565,7 +649,7 @@ export class SettingsController {
     if (code === 'settings/rejected' && this.snapshot !== undefined
       && same(field, intent.baseline, valueOf(this.snapshot, field))
       && !same(field, intent.target, valueOf(this.snapshot, field))) {
-      this.retryTargets[field] = { target: clone(intent.target), baseline: clone(intent.baseline) }
+      this.retryTargets[field] = { target: clone(intent.target), baseline: clone(intent.baseline), ...(intent.proof === undefined ? {} : { proof: clone(intent.proof) }) }
     }
     if (field === 'cli' && this.cliDraftValue !== undefined && this.cliDraftValue.trim() === (intent.target ?? '')) { this.cliDraftValue = undefined; this.cliBase = undefined }
     this.notify()

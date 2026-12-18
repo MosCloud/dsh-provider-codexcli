@@ -106,9 +106,10 @@ Open the plugin's settings: it should show the **Codex CLI** page in the Flat Le
 The route configuration area lists the Work/Agent rows present in the profile and marks
 them as configured; that means the settings snapshot contains the entry, **not that the
 route is registered or healthy at runtime**. Actual catalogue results appear in the Models
-area: a successful read shows the All/Custom count and model rows, a pending read shows
-loading, and a failure shows the localized unreadable-catalogue message and locks model
-switches. If the catalogue fails or the public model selector lacks Work models, check the CLI.
+area: a successful read shows model rows and one short state note; while fetching, the
+button reads “Fetching…”, and a failure shows “Couldn't load models. Check Codex CLI and
+try again.” in the fixed note slot and locks model switches. If the catalogue fails or the
+public model selector lacks Work models, check the CLI.
 
 ## First run
 
@@ -122,38 +123,64 @@ switches. If the catalogue fails or the public model selector lacks Work models,
 
 ## Settings the panel shows
 
-`codexBin`, the model scope/model switches and the **third-party profile prompt injection**
-switch. The working directory, catalogue cache, idle re-attach window and thread-pool
-ceiling live in the configuration file, because a reader would not want to change them.
+`codexBin`, the model switches and the **third-party profile prompt injection** switch. The
+working directory, catalogue cache, idle re-attach window and thread-pool ceiling live in
+the configuration file, because a reader would not want to change them.
 
-v0.2.3 uses a single-column Flat Ledger with **no Save/Revert draft**: Profile, model
-scope and model switches commit on click; the CLI text commits on Enter or blur and does
-not write while typing. Each field shows its own pending/localized error and retry,
-reconciles unknown outcomes by re-reading, and rolls back rejected writes to the confirmed
-value. Model scope is one
-All | Custom radio group: **All** means `models: []` (including future additions), while
-**Custom** is an explicit non-empty set; turning one off from All writes the explicit
-remaining ids, re-enabling keeps the explicit set (never normalised to `[]`), and the last
-confirmed model cannot be disabled. Historical unconfirmed models stay visible, labelled
-and removable. Agent-only/zero-route profiles do not offer a meaningless catalogue refresh.
+v0.2.3 uses a single-column Flat Ledger with **no Save/Revert draft**: Profile and model
+switches commit on click; the CLI text commits on Enter or blur and does not write while
+typing. Profile shows its own pending state and every field keeps localized errors/retries
+separate; model switches update optimistically and roll back rejected writes to the confirmed value without a
+separate pending label. Unknown outcomes are reconciled by re-reading. The model area is one
+stable list with one switch per model; the All/Custom controls are gone.
 
-**Fetch available models** first records a browser recovery marker; for Custom it atomically
-writes `models: []` plus a new `refreshToken`, while an already-All selection writes only
-`refreshToken` (no extra `models` write). It waits for the Host to really re-probe the CLI,
-restores the previous selection, and reports catalogue readability and selection restoration
-as two independent facts. Refresh requires Web Locks: it is mutually exclusive across tabs, blocks
-model editing while waiting/running, keeps Profile writable and defers CLI commits; other
-open tabs protect a foreign lift and wait on the same lock. Interrupted refreshes are
-reconciled on the next open or when writability returns; **refresh recovery** never rewrites
-foreign non-empty selections, unknown tokens, or model configuration whose origin is
-unknown/dynamic `__jsExpr`. That protection is for recovery only, not a restriction on the
-user's own edits: an ordinary scope edit is a normal settings write and may replace the
-current expression or unknown value. Without Web Locks or readable browser storage the
-refresh button is disabled and performs zero writes.
+- **`models: []` means unrestricted**: all current models are enabled and new models added
+  later are enabled automatically. A non-empty array is an explicit allowlist. Switches
+  only express this meaning.
+- Turning any model off from `[]` writes “complete available catalogue − that model”. When
+  a trusted complete catalogue is present and the user actively re-enables the last missing
+  model so the set equals that catalogue, it normalizes back to `[]` — so after reopening
+  every model, future additions default on. Partial catalogues, mount, external sync and
+  cache never trigger normalization.
+- At least one confirmed available model is kept: the last one stays focusable but
+  `aria-disabled`, with “Keep at least one available model enabled.” Explicit historical ids
+  can be removed. Under `[]`, a historical row outside the complete catalogue stays in
+  place OFF and non-operable (“Currently unavailable”) and produces no error. In explicit
+  mode a cached, not-yet-confirmed model can be re-enabled, but that does not upgrade it to
+  confirmed.
+- Ordinary switches never reread the catalogue, reorder rows, insert a hint row or drop
+  focus; a disabled model stays OFF in place. A failed read keeps rows and selection and
+  locks switches; a successful fetch clears stale model write errors and retries.
 
-The page supports light/dark themes, arrow/Home/End radio navigation, persistent
-status/alert announcements, long model-list collapse (over 12 items shows 8 first), and
-720/430 px narrow layouts.
+**Fetch available models** first records a browser recovery marker, lifts the restriction
+with `models: [] + new refreshToken` (only the token when already `[]`), waits for the Host
+to really re-probe the CLI and verifies the result was a complete catalogue before restoring
+the selection. Selection, token or revision changes during the read (including an external
+`[A,B] → []` ABA) are never accepted as complete evidence: the probe is retried a bounded
+number of times, then downgraded to partial evidence or reported as failed. Success is
+silent visually and only announces the updated count to assistive tech; failure shows one
+actionable sentence in the fixed note. Only a real catalogue read or complete-candidate
+verification failure invalidates evidence and locks switches; a fetch that never ran (Host
+rejected the lift, lock acquisition failed, marker persistence failed) reports its reason,
+creates no recovery obligation and does not lock an existing valid list. Refresh requires Web Locks: mutually exclusive across
+tabs, blocks model editing while waiting/running, keeps Profile writable and defers CLI
+commits; other tabs protect a foreign lift, silently re-confirm under the new token
+generation and wait on the same lock. Interrupted refreshes are reconciled on the next open
+or when writability returns; refresh recovery never overwrites foreign non-empty selections,
+unknown tokens, or model configuration whose origin is unknown/dynamic `__jsExpr`. That
+protection is for recovery only, not a restriction on the user's own edits. Without Web
+Locks or readable browser storage the button is disabled, shows the real reason and writes
+nothing.
+
+The fixed model note shows one current fact: “New models are enabled automatically.” for
+`[]`; “Disabled models won't appear in the chat model picker.” for a complete explicit set;
+“Fetch available models to see more options.” when only a partial catalogue is known. Failure,
+recovery and route-specific explanations replace the same slot by priority without moving
+the model rows.
+
+The page supports light/dark themes, keyboard and screen readers (native button `role=switch`,
+persistent polite/assertive live regions), long list collapse (over 12 shows 8; toggling does
+not collapse it again), and 720/430 px narrow layouts.
 
 The page header shows the current plugin version (for example `v0.2.3`), identifying the
 loaded client build rather than the DSH or Codex CLI version. The value is synced from

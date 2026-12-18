@@ -57,15 +57,18 @@ src/appserver.ts    单个长驻 codex app-server 子进程：启动参数、JSO
 src/catalog.ts      将 codex model/list + 本机 models_cache.json 映射为 DSH 模型/推理档位；
                     refresh() 返回是否提交 fresh 快照，invalidate() 递增代际丢弃旧缓存/在途结果
 src/settings-controller.ts  纯设置状态机：单一串行写仲裁、意图 generation/baseline、乐观字段与
-                    回滚、CLI draft/base、独占 lease/draining、refresh window、模型上下文复验
-src/settings-refresh.ts 严格/旧版刷新 marker 解码、lift/restore 决策、双轴结果
+                    回滚、CLI draft/base、独占 lease/draining、refresh window、模型上下文复验；
+                    enable/disable proof 随意图及冲突/手动重试保持，证明失效零写
+src/settings-refresh.ts 严格/旧版刷新 marker 解码、lift/restore 决策、双轴结果与失败原因
 src/settings-refresh-coordinator.ts 跨标签 Web Locks、原子 lift、restore 重试、启动恢复、
-                    token 绑定刷新结果、completed tombstone 与 pending invalidation
+                    token 绑定刷新结果、completed tombstone 与 pending invalidation；
+                    主动获取未应用时返回 lock/storage/rejected 原因
 src/settings-client-bridge.ts Remote settings/models 适配：精确 ns/revision/writable/user 来源、
                     gateway 载波错误归一、动态目录过滤
 src/bindings.ts     v2 绑定类型/规范历史指纹与旧文件兼容工具（探针与维护脚本仍用）；
                     生产端持久化与 CAS 统一走 src/binding-store.ts
-client.js           v0.2.3 Flat Ledger 设置页（即时写、无 Save/Revert）+ conversation.chat.turnTail
+client.js           v0.2.3 Flat Ledger 设置页（即时写、无 Save/Revert；每模型一开关、无 All/Custom
+                    范围控件；稳定 inventory、固定说明位、证明校验与完整目录核验）+ conversation.chat.turnTail
                     已完成回合摘要（按 Tab 合并/取消读取，仅 subagent、按 session+turn 绑定、仅展示
                     受限摘要）；含构建期静态嵌入的 settings runtime 与同步版本号
 scripts/embed-client-runtime.mjs 将编译后的四个 settings-*.js 转译为模块局部 CommonJS 嵌入
@@ -182,11 +185,11 @@ DSH Agent loop
 - v0.2 离线探针：agent route policy/最终答复聚合/答案与状态归约、真实 storageDomain + Gateway
   授权读、隔离 DSH 运行时 + fake Codex 的完整委派/续聊/停止/模型拒绝/断连不重放、客户端
   turnTail 渲染与真实 Cordis Client Gateway namespace 注入；
-- v0.2.3 设置页探针：controller/events（30）、refresh 决策（13）、refresh coordinator（68）、
-  client bridge（19）为**独立离线探针**（共 130 项，不在 verify 默认步骤中）；verify 直接调用
-  真实 ReactDOM/jsdom Flat Ledger 交互（369）、双标签集成（21）、catalogue refresh 代际与有界
-  冷启动（13），共 403 项；离线合计 533 项。d0 源级烟测/反向注入；v020 Agent UI/activity/
-  integration 回归；
+- v0.2.3 设置页探针：controller（31）、controller events（19）、refresh 决策（13）、refresh
+  coordinator（68）、client bridge（19）为**独立离线探针**（共 150 项，不在 verify 默认步骤
+  中）；verify 直接调用真实 ReactDOM/jsdom Flat Ledger 生产交互（480）、双标签集成（21）、
+  catalogue refresh 代际与有界冷启动（13），共 514 项；离线合计 664 项。d0 源级烟测/反向注入；
+  v020 Agent UI/activity/integration 回归；
 - 假/真实 CLI 冒烟、模型策略、会话输入、绑定恢复/持久化、策略应用、RPC deadline；
 - 客户端渲染烟测、设置页实时检查、安装包形态、fixture 摘要。
 
@@ -232,7 +235,15 @@ DSH Agent loop
   配置迁移，并从公共模型目录隐藏 `codex-cli-agent` 保留固定委派。本开发态不兼容历史
   OpenAI 主/子会话旧模型选择；需要宿主菜单过滤的严格方案不在本版范围。
 - `v0.2.3` 以 Flat Ledger 重写设置页并移除旧保存/撤销实现：四个纯 TS 设置模块构建期嵌入
-  client.js；即时写、字段级错误/重试、跨标签 Web Lock 刷新与恢复、completed tombstone 与
-  显式 All 安全核对；catalogue refresh 绑定 token 代际并等待 fresh probe，冷启动与首次目录
-  共用 6 s 预算；响应式/主题/键盘/常驻公告与 52 项真实隔离 DSH + fake Codex Chromium 验收。
+  client.js；即时写、字段级错误/可执行重试、跨标签 Web Lock 刷新与恢复、completed tombstone
+  与归一 [] 安全核对；模型区简化为每模型一开关（无 All/Custom radio），稳定 inventory 与确认
+  证据分离，enable/disable proof 贯穿冲突重试，只有可信完整目录下用户主动开启最后缺失项才
+  归一 []；catalogue refresh 绑定 token 代际、fresh describe 与 revision/ABA 复验并等待 fresh
+  probe，主动获取未应用区分 lock/storage/rejected；冷启动与首次目录共用 6 s 预算；固定说明位
+  状态文案、错误来源绑定、常量成功公告、响应式/主题/键盘/常驻 live regions；旧 scope/radio/CSS
+  清理由 `v023-ui-react-check`（S3-A 与 CSS 断言）覆盖，d0 源级烟测继续覆盖旧
+  Section/ModelPicker、旧刷新实现、生产 slot 与源码形状。真实隔离 DSH rc4 + fake Codex
+  Chromium 已重跑并归档：基础 18、高级 15、刷新/双标签 12、样式几何 7、新模型区 S5 43 =
+  **95 项 PASS**；本地 flat demo 已重建为 [] 初态 + 新建模默认启用，demo 专用缓存前缀
+  `dsh-codexcli-demo.catalogue.v2:` 经同源 jsdom 隔离反例 10 PASS（默认路径与清空 CLI 路径）验证不污染生产缓存。
 - 后续拆分适配器、整理文档/测试目录的候选项记录在本地开发清单，不构成本文承诺的接口。

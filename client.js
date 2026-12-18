@@ -275,47 +275,70 @@ class SettingsController {
     setProfile(target) { this.enqueue('profile', target); }
     toggleProfile() { if (this.status === 'ready')
         this.setProfile(!Boolean(this.effective('profile'))); }
-    get modelScope() {
-        const value = this.effective('models');
-        return Array.isArray(value) && value.length > 0 ? { mode: 'custom', ids: value } : { mode: 'all', ids: [] };
-    }
-    confirmedCatalog() { return this.options.getCatalog?.() ?? []; }
-    setAllModels() { this.enqueue('models', []); }
-    setCustomFromCatalog() {
-        const ids = this.confirmedCatalog();
-        if (ids.length === 0) {
-            this.setError('models', 'catalogue-required');
-            this.notify();
-            return;
-        }
-        this.enqueue('models', [...ids]);
+    confirmedCatalog() { return this.catalogInfo().ids; }
+    catalogInfo() {
+        const info = this.options.getCatalogInfo?.();
+        if (info !== undefined)
+            return info;
+        return { ids: this.options.getCatalog?.() ?? [], full: true };
     }
     toggleModel(id) {
-        const scope = this.modelScope;
-        if (scope.mode === 'all') {
-            const catalog = this.confirmedCatalog();
-            if (!catalog.includes(id))
-                return;
-            if (catalog.length <= 1) {
-                this.setError('models', 'last-model');
-                this.notify();
+        if (this.disposed || this.status !== 'ready' || !this.snapshot?.writable)
+            return;
+        if (typeof id !== 'string' || id.length === 0)
+            return;
+        const effective = this.effective('models');
+        const raw = Array.isArray(effective) ? effective.filter((item) => typeof item === 'string' && item.length > 0) : [];
+        const explicit = [...new Set(raw)];
+        const info = this.catalogInfo();
+        const ids = [...new Set(info.ids)];
+        const unrestricted = explicit.length === 0;
+        const on = unrestricted || explicit.includes(id);
+        if (on) {
+            if (unrestricted) {
+                if (!info.full || ids.length === 0 || !ids.includes(id)) {
+                    this.setError('models', 'catalogue-required');
+                    this.notify();
+                    return;
+                }
+                if (ids.length <= 1) {
+                    this.setError('models', 'last-model');
+                    this.notify();
+                    return;
+                }
+                const proof = {
+                    action: 'disable', id, baseline: [],
+                    ...(info.contextKey === undefined ? {} : { contextKey: info.contextKey }),
+                    ...(info.generation === undefined ? {} : { generation: info.generation }),
+                };
+                this.enqueue('models', ids.filter(item => item !== id), undefined, proof);
                 return;
             }
-            this.enqueue('models', catalog.filter(item => item !== id));
-            return;
-        }
-        if (scope.ids.includes(id)) {
-            const next = scope.ids.filter(item => item !== id);
-            const confirmed = next.filter(item => this.confirmedCatalog().includes(item));
+            const next = explicit.filter(item => item !== id);
+            const confirmed = next.filter(item => ids.includes(item));
             if (next.length === 0 || confirmed.length === 0) {
                 this.setError('models', 'last-model');
                 this.notify();
                 return;
             }
             this.enqueue('models', next);
+            return;
         }
-        else
-            this.enqueue('models', [...scope.ids, id]);
+        const next = [...explicit, id];
+        const completesFull = info.full && ids.length > 0
+            && ids.every(candidate => next.includes(candidate))
+            && next.every(candidate => ids.includes(candidate));
+        if (completesFull) {
+            const proof = {
+                action: 'enable', id, baseline: [...explicit],
+                ...(info.contextKey === undefined ? {} : { contextKey: info.contextKey }),
+                ...(info.generation === undefined ? {} : { generation: info.generation }),
+            };
+            this.enqueue('models', [], undefined, proof);
+        }
+        else {
+            this.enqueue('models', next);
+        }
     }
     editCli(text) {
         if (this.disposed || this.status !== 'ready' || !this.snapshot?.writable)
@@ -349,7 +372,13 @@ class SettingsController {
         const record = this.retryTargets[field];
         if (record === undefined || !this.snapshot?.writable || !same(field, record.baseline, valueOf(this.snapshot, field)))
             return;
-        this.enqueue(field, record.target, record.baseline);
+        this.enqueue(field, record.target, record.baseline, record.proof);
+    }
+    clearFieldError(field) {
+        if (this.disposed)
+            return;
+        this.clearError(field);
+        this.notify();
     }
     setDeferred(field, deferred) {
         if (deferred)
@@ -508,7 +537,7 @@ class SettingsController {
         delete this.pending[field];
         this.generation[field] = (this.generation[field] ?? 0) + 1;
     }
-    enqueue(field, target, baselineOverride) {
+    enqueue(field, target, baselineOverride, proof) {
         if (this.disposed || this.status !== 'ready' || !this.snapshot?.writable)
             return;
         if (field === 'models' && this.refreshWindows > 0)
@@ -538,7 +567,8 @@ class SettingsController {
         this.optimistic[field] = clone(target);
         this.pending[field] = true;
         this.clearError(field);
-        this.queue.push({ field, sequence: ++this.nextSequence, generation, baseGeneration, target: clone(target), baseline: clone(baseline) });
+        const savedProof = proof === undefined ? undefined : clone(proof);
+        this.queue.push({ field, sequence: ++this.nextSequence, generation, baseGeneration, target: clone(target), baseline: clone(baseline), ...(savedProof === undefined ? {} : { proof: savedProof }) });
         this.kick();
         this.notify();
     }
@@ -610,7 +640,7 @@ class SettingsController {
                 return;
             }
             if (field === 'models' && this.options.validateModels !== undefined) {
-                const verdict = this.options.validateModels(reply.value, Array.isArray(target) ? target : [], intent.baseline);
+                const verdict = this.options.validateModels(reply.value, Array.isArray(target) ? target : [], intent.baseline, intent.proof);
                 if (verdict !== true) {
                     this.reject(field, intent, typeof verdict === 'string' ? verdict : 'models-context-changed');
                     return;
@@ -680,7 +710,7 @@ class SettingsController {
                     return;
                 }
                 if (field === 'models' && this.options.validateModels !== undefined) {
-                    const verdict = this.options.validateModels(check.value, Array.isArray(target) ? target : [], intent.baseline);
+                    const verdict = this.options.validateModels(check.value, Array.isArray(target) ? target : [], intent.baseline, intent.proof);
                     if (verdict !== true) {
                         this.reject(field, intent, typeof verdict === 'string' ? verdict : 'models-context-changed');
                         return;
@@ -759,7 +789,7 @@ class SettingsController {
         if (code === 'settings/rejected' && this.snapshot !== undefined
             && same(field, intent.baseline, valueOf(this.snapshot, field))
             && !same(field, intent.target, valueOf(this.snapshot, field))) {
-            this.retryTargets[field] = { target: clone(intent.target), baseline: clone(intent.baseline) };
+            this.retryTargets[field] = { target: clone(intent.target), baseline: clone(intent.baseline), ...(intent.proof === undefined ? {} : { proof: clone(intent.proof) }) };
         }
         if (field === 'cli' && this.cliDraftValue !== undefined && this.cliDraftValue.trim() === (intent.target ?? '')) {
             this.cliDraftValue = undefined;
@@ -978,7 +1008,7 @@ class SettingsRefreshCoordinator {
     async runLocked() {
         const lock = this.options.lock;
         if (lock === undefined && this.options.requireLock === true)
-            return { catalogue: 'not-read', selection: 'not-applied' };
+            return { catalogue: 'not-read', selection: 'not-applied', failure: 'lock' };
         this.controller.beginRefreshWindow();
         if (lock === undefined) {
             try {
@@ -994,17 +1024,17 @@ class SettingsRefreshCoordinator {
         }
         catch {
             this.controller.endRefreshWindow();
-            return { catalogue: 'not-read', selection: 'not-applied' };
+            return { catalogue: 'not-read', selection: 'not-applied', failure: 'lock' };
         }
         if (release === undefined || this.disposed) {
             this.controller.endRefreshWindow();
             release?.();
-            return { catalogue: 'not-read', selection: 'not-applied' };
+            return { catalogue: 'not-read', selection: 'not-applied', failure: this.disposed ? undefined : 'lock' };
         }
         if (this.options.canRefresh !== undefined && !this.options.canRefresh()) {
             this.controller.endRefreshWindow();
             release?.();
-            return { catalogue: 'not-read', selection: 'not-applied' };
+            return { catalogue: 'not-read', selection: 'not-applied', failure: 'rejected' };
         }
         try {
             return await this.run();
@@ -1021,6 +1051,7 @@ class SettingsRefreshCoordinator {
         let marker;
         let key = '';
         let lifted = false;
+        let liftRevision;
         let recovered;
         let recoveryMarker;
         try {
@@ -1069,7 +1100,12 @@ class SettingsRefreshCoordinator {
                 const candidate = { ns: this.options.ns, token, previousModels, started: this.now() };
                 if ((0, settings_refresh_ts_1.parseMarker)(candidate) === undefined)
                     throw new Error('invalid-marker');
-                this.storage.setItem(key, JSON.stringify(candidate));
+                try {
+                    this.storage.setItem(key, JSON.stringify(candidate));
+                }
+                catch {
+                    throw new Error('storage-write-failed');
+                }
                 marker = candidate;
                 const ops = previousModels.length === 0
                     ? [{ op: 'set', path: ['refreshToken'], value: token }]
@@ -1086,6 +1122,7 @@ class SettingsRefreshCoordinator {
                 }
                 if (reply.ok && owns(reply.value)) {
                     lifted = true;
+                    liftRevision = reply.value.revision;
                     return;
                 }
                 let checked;
@@ -1097,12 +1134,13 @@ class SettingsRefreshCoordinator {
                 }
                 if (owns(checked)) {
                     lifted = true;
+                    liftRevision = checked.revision;
                     return;
                 }
                 throw new Error(reply.ok ? 'lift-not-observed' : (reply.error?.code ?? 'lift-failed'));
             });
         }
-        catch {
+        catch (error) {
             if (recovered !== undefined)
                 return recovered;
             if (recoveryMarker !== undefined) {
@@ -1115,7 +1153,7 @@ class SettingsRefreshCoordinator {
                         const check = await io.describe();
                         if (check.value.refreshToken !== pendingMarker.token) {
                             this.invalidateMarker(key, pendingMarker);
-                            return { catalogue: 'not-read', selection: 'not-applied' };
+                            return { catalogue: 'not-read', selection: 'not-applied', failure: 'rejected' };
                         }
                         const selection = await this.restoreWithIO(io, key, pendingMarker);
                         return outcomeWithRecovery({ catalogue: 'not-read', selection }, pendingMarker);
@@ -1123,14 +1161,16 @@ class SettingsRefreshCoordinator {
                 }
                 catch { }
             }
+            const message = error instanceof Error ? error.message : String(error);
+            const failure = message === 'storage-unreadable' || message === 'storage-write-failed' ? 'storage' : 'rejected';
             return marker === undefined
-                ? { catalogue: 'not-read', selection: 'not-applied' }
+                ? { catalogue: 'not-read', selection: 'not-applied', failure }
                 : { catalogue: 'not-read', selection: 'pending-verification', recoveryRequired: true, previousModels: [...marker.previousModels] };
         }
         if (recovered !== undefined)
             return recovered;
         if (!lifted || marker === undefined)
-            return { catalogue: 'not-read', selection: 'not-applied' };
+            return { catalogue: 'not-read', selection: 'not-applied', failure: 'rejected' };
         const liftedMarker = marker;
         let catalogue = 'read';
         try {
@@ -1138,7 +1178,7 @@ class SettingsRefreshCoordinator {
             if (read.ok && Array.isArray(read.models)
                 && read.models.every(id => typeof id === 'string' && id.length > 0 && id.trim() === id)
                 && new Set(read.models).size === read.models.length) {
-                this.options.onCatalog?.([...read.models]);
+                await this.options.onCatalog?.([...read.models], { token: liftedMarker.token, ...(liftRevision === undefined ? {} : { revision: liftRevision }) });
             }
             else if (read.ok && read.models === undefined) {
             }
@@ -1579,40 +1619,30 @@ function createRefreshCatalog(face, ns, getPublicIds) {
       readOnly: '当前设置不可写。',
       failed: '读取设置失败',
       models: '模型',
-      modelsFailed: '读不到模型目录',
-      modelsLoading: '正在读取模型目录…',
-      modelsEmpty: 'CLI 当前没有报告任何可见模型。',
       modelsDelegatedOnly: '当前只配置了委派 Agent；它不出现在普通模型目录，由委派工具固定使用。',
       modelsNoRoutes: '当前没有配置任何路由；模型目录不适用。',
       fetchModels: '获取可用模型',
-      fetching: '读取中…',
+      fetching: '获取中…',
       routeConfig: '路由配置',
       routesEmpty: '未配置路由。',
       configured: '配置中',
-      modelsAll: '全部',
-      modelsCustom: '自选',
-      modelsAllCount: '全部 {n} 个',
-      modelsCustomCount: '自选 {n} 个',
-      modelsAllHelp: '包含以后新增的模型，关闭任一项会切换到自选。',
-      modelsCustomHelp: '只使用所选模型，未来新增默认关闭。',
-      modelSeenEarlier: '上次见过 · 当前未确认',
-      modelScopeLabel: '模型范围',
+      modelsHelpAuto: '新模型也会自动启用。',
+      modelsHelpDisabled: '关闭的模型不会出现在对话的模型列表中。',
+      modelsHelpPartial: '获取可用模型，查看其他选项。',
+      modelsNeedFetch: '请先获取可用模型。',
+      modelsFetchFailed: '获取失败，请检查 Codex CLI 后重试。',
+      modelsFetchNotApplied: '未能获取模型，请重试。',
+      modelsFetchLockFailed: '未能获取模型：无法取得刷新锁，请重试。',
+      modelsFetchStorageFailed: '未能获取模型：浏览器存储不可用，请重试。',
+      modelsRecoverPending: '模型设置尚未恢复，请重新获取。',
+      modelsUpdated: '模型列表已更新，共 {n} 个。',
+      modelKeepOne: '至少保留一个可用模型',
+      modelUnavailable: '当前不可用',
       modelsShowAll: '展开全部模型（{n}）',
       modelsShowLess: '收起模型列表',
       enableModelPrefix: '启用模型',
       refreshUnsupported: '当前浏览器不支持安全刷新，已禁用。',
       refreshStorageUnavailable: '浏览器存储不可用，已禁用刷新。',
-      outcomeLabel: '刷新结果',
-      catalogueRead: '模型目录已读取',
-      catalogueFailed: '模型目录读取失败',
-      catalogueNotRead: '未读取模型目录',
-      selectionRestored: '已恢复原模型选择',
-      selectionConfirmedOriginal: '原选择为全部模型，已确认',
-      selectionPendingVerification: '无法核对模型选择，已保留恢复标记',
-      selectionKeptForeign: '检测到外部改动，已保留外部选择',
-      selectionRestoreFailed: '恢复原模型选择失败，已保留恢复标记',
-      selectionNotApplied: '刷新未提交，原模型选择未变',
-      recoveredNotice: '上次刷新被中断，已恢复原模型选择',
       retry: '重试',
       pendingWrite: '写入中…',
       errorExternalEdit: '设置已被外部修改，请重新选择',
@@ -1624,12 +1654,9 @@ function createRefreshCatalog(face, ns, getPublicIds) {
       errorReadOnly: '当前设置不可写',
       errorStaleResponse: '收到过期响应，请重试',
       errorUnexpectedResponse: '写入结果与预期不符',
-      errorLastModel: '至少保留一个已确认的模型',
-      errorCatalogueRequired: '尚未读取模型目录，无法切换为自选',
-      errorNoConfirmedModel: '至少保留一个已确认的模型',
-      errorDependentCancelled: '此前的修改失败，后续修改已取消',
-      errorModelsContextChanged: '模型目录或路由已变化，请重新选择',
-      errorMarkerCleanupPending: '刷新恢复标记尚未清理，请稍后重试',
+      errorModelRejected: '未能保存模型设置，请重试。',
+      errorModelConflict: '模型设置已在别处修改，请重新选择。',
+      errorModelUncertain: '暂时无法确认模型设置，请稍后再试。',
       errorGeneric: '操作失败',
       fieldProfile: '第三方 Profile',
       fieldModels: '模型',
@@ -1663,40 +1690,30 @@ function createRefreshCatalog(face, ns, getPublicIds) {
       readOnly: 'These settings are read-only here.',
       failed: 'Reading settings failed',
       models: 'Models',
-      modelsFailed: 'The model catalogue is unavailable',
-      modelsLoading: 'Reading the model catalogue…',
-      modelsEmpty: 'The CLI reports no visible models right now.',
       modelsDelegatedOnly: 'Only the delegation Agent is configured; it is not published to the ordinary model catalog and is used by the fixed delegation tool.',
       modelsNoRoutes: 'No routes are configured, so there is no model catalogue to read.',
       fetchModels: 'Fetch available models',
-      fetching: 'Reading…',
+      fetching: 'Fetching…',
       routeConfig: 'Route configuration',
       routesEmpty: 'No routes configured.',
       configured: 'Configured',
-      modelsAll: 'All',
-      modelsCustom: 'Custom',
-      modelsAllCount: 'All {n}',
-      modelsCustomCount: 'Custom {n}',
-      modelsAllHelp: 'Includes models added later; turning any off switches to Custom.',
-      modelsCustomHelp: 'Only selected models are used; future additions stay off by default.',
-      modelSeenEarlier: 'Seen earlier · not currently confirmed',
-      modelScopeLabel: 'Model scope',
+      modelsHelpAuto: 'New models are enabled automatically.',
+      modelsHelpDisabled: "Disabled models won't appear in the chat model picker.",
+      modelsHelpPartial: 'Fetch available models to see more options.',
+      modelsNeedFetch: 'Fetch available models first.',
+      modelsFetchFailed: "Couldn't load models. Check Codex CLI and try again.",
+      modelsFetchNotApplied: "Couldn't fetch models. Try again.",
+      modelsFetchLockFailed: "Couldn't fetch models: the refresh lock is unavailable. Try again.",
+      modelsFetchStorageFailed: "Couldn't fetch models: browser storage is unavailable. Try again.",
+      modelsRecoverPending: "Model settings haven't been restored. Fetch again to retry.",
+      modelsUpdated: 'Model list updated. {n} models available.',
+      modelKeepOne: 'Keep at least one available model enabled.',
+      modelUnavailable: 'Currently unavailable',
       modelsShowAll: 'Show all models ({n})',
       modelsShowLess: 'Show fewer models',
       enableModelPrefix: 'Enable model',
       refreshUnsupported: 'Safe refresh is disabled because this browser has no Web Locks.',
       refreshStorageUnavailable: 'Refresh is disabled because browser storage is unavailable.',
-      outcomeLabel: 'Refresh result',
-      catalogueRead: 'Model catalogue read',
-      catalogueFailed: 'Model catalogue read failed',
-      catalogueNotRead: 'Model catalogue was not read',
-      selectionRestored: 'Original model selection restored',
-      selectionConfirmedOriginal: 'Original selection was All models; confirmed',
-      selectionPendingVerification: 'Could not verify the model selection; recovery marker kept',
-      selectionKeptForeign: 'External change detected; the external selection was kept',
-      selectionRestoreFailed: 'Restoring the original model selection failed; recovery marker kept',
-      selectionNotApplied: 'Refresh did not apply; the model selection is unchanged',
-      recoveredNotice: 'The previous refresh was interrupted; the original model selection was restored',
       retry: 'Retry',
       pendingWrite: 'Writing…',
       errorExternalEdit: 'Settings changed externally; choose again',
@@ -1708,12 +1725,9 @@ function createRefreshCatalog(face, ns, getPublicIds) {
       errorReadOnly: 'These settings are read-only',
       errorStaleResponse: 'A stale response arrived; try again',
       errorUnexpectedResponse: 'The write result did not match the request',
-      errorLastModel: 'Keep at least one confirmed model',
-      errorCatalogueRequired: 'The model catalogue has not been read yet; cannot switch to Custom',
-      errorNoConfirmedModel: 'Keep at least one confirmed model',
-      errorDependentCancelled: 'An earlier change failed, so later changes were cancelled',
-      errorModelsContextChanged: 'Model catalogue or routes changed; choose again',
-      errorMarkerCleanupPending: 'The refresh recovery marker could not be cleared yet; try again',
+      errorModelRejected: "Couldn't save model settings. Try again.",
+      errorModelConflict: 'Model settings changed elsewhere. Select again.',
+      errorModelUncertain: "Couldn't confirm the model settings. Try again later.",
       errorGeneric: 'Operation failed',
       fieldProfile: 'Third-party profile',
       fieldModels: 'Models',
@@ -2031,23 +2045,17 @@ function createRefreshCatalog(face, ns, getPublicIds) {
       readonly: 'errorReadOnly',
       'stale-response': 'errorStaleResponse',
       'unexpected-response': 'errorUnexpectedResponse',
-      'last-model': 'errorLastModel',
-      'catalogue-required': 'errorCatalogueRequired',
-      'no-confirmed-model': 'errorNoConfirmedModel',
-      'dependent-cancelled': 'errorDependentCancelled',
-      'models-context-changed': 'errorModelsContextChanged',
-      'marker-cleanup-pending': 'errorMarkerCleanupPending',
     }
-    const V023_OUTCOME_KEYS = {
-      catalogue: { read: 'catalogueRead', failed: 'catalogueFailed', 'not-read': 'catalogueNotRead' },
-      selection: {
-        'not-applied': 'selectionNotApplied',
-        restored: 'selectionRestored',
-        'confirmed-original': 'selectionConfirmedOriginal',
-        'pending-verification': 'selectionPendingVerification',
-        'kept-foreign': 'selectionKeptForeign',
-        'restore-failed': 'selectionRestoreFailed',
-      },
+    function modelErrorText(t, error) {
+      if (error === undefined) return ''
+      switch (error.code) {
+        case 'settings/rejected': case 'rejected': return t('errorModelRejected')
+        case 'settings/conflict': case 'conflict': case 'external-edit': case 'models-context-changed': case 'stale-response': case 'unexpected-response': return t('errorModelConflict')
+        case 'last-model': return t('modelKeepOne')
+        case 'catalogue-required': case 'no-confirmed-model': return t('modelsNeedFetch')
+        case 'dependent-cancelled': return t('errorModelConflict')
+        default: return t('errorModelUncertain')
+      }
     }
     function v023ErrorText(t, error) {
       if (error === undefined) return ''
@@ -2059,7 +2067,6 @@ function createRefreshCatalog(face, ns, getPublicIds) {
     const V023_CSS = `
 .dsh-cx023-root { container-type: inline-size; min-width: 0; overflow-wrap: anywhere; }
 .dsh-cx023-header { display: flex; align-items: baseline; gap: 12px; }
-.dsh-cx023-scope { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .dsh-cx023-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 18px; align-items: center; }
 .dsh-cx023-cli-row { grid-template-columns: minmax(0, 1fr) auto; }
 .dsh-cx023-side { min-width: 0; display: flex; align-items: center; justify-content: flex-end; }
@@ -2068,16 +2075,14 @@ function createRefreshCatalog(face, ns, getPublicIds) {
 .dsh-cx023-control:focus-visible, .dsh-cx023-input:focus-visible, .dsh-cx023-link:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary, var(--dsw-alias-link, currentColor)); outline-offset: 2px; }
 .dsh-cx023-link { border: 0; background: transparent; color: var(--dsw-alias-label-secondary, currentColor); padding: 4px 0; cursor: pointer; font-size: 12px; }
 .dsh-cx023-link:hover { color: var(--dsw-alias-label-primary, currentColor); }
-.dsh-cx023-segmented { display: inline-flex; align-items: center; gap: 2px; padding: 4px; border-radius: var(--dsw-radius-md, 12px); background: var(--dsw-alias-interactive-bg-hover, rgba(127,127,127,0.08)); }
-.dsh-cx023-radio { box-sizing: border-box; height: 28px; padding: 0 16px; border: 0; border-radius: var(--dsw-radius-sm, 8px); background: transparent; color: var(--dsw-alias-label-secondary, currentColor); font: inherit; font-size: 13px; line-height: 20px; font-weight: 500; white-space: nowrap; cursor: pointer; transition: color 120ms ease, background 120ms ease; }
-.dsh-cx023-radio[aria-checked="true"] { color: var(--dsw-alias-label-primary, currentColor); background: var(--dsw-alias-bg-layer-1, rgba(127,127,127,0.08)); box-shadow: var(--dsw-elevation-soft, 0 1px 2px rgba(0,0,0,0.14)); }
-.dsh-cx023-radio:disabled { cursor: default; opacity: 0.4; }
 .dsh-cx023-button { box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 28px; padding: 0 10px; border: 0; border-radius: var(--dsw-radius-sm, 8px); background: transparent; color: var(--dsw-alias-label-primary, currentColor); font: inherit; font-size: 12px; line-height: 18px; cursor: pointer; box-shadow: inset 0 0 0 var(--dsh-hairline-width, 0.5px) var(--dsh-button-outline-color, var(--dsw-alias-border-l3, rgba(127,127,127,0.35))); transition: background 120ms ease; }
-.dsh-cx023-button:active:not(:disabled) { background: var(--dsw-alias-interactive-bg-active, rgba(127,127,127,0.12)); }
+.dsh-cx023-button:active:not(:disabled):not([aria-disabled="true"]) { background: var(--dsw-alias-interactive-bg-active, rgba(127,127,127,0.12)); }
 .dsh-cx023-button:disabled { cursor: not-allowed; opacity: 0.4; }
+.dsh-cx023-button[aria-disabled="true"] { opacity: 0.4; cursor: not-allowed; }
+.dsh-cx023-models-note { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin: 0 0 4px; min-height: 18px; font-size: 12px; line-height: 18px; }
+.dsh-cx023-models-note .dsh-cx023-link { padding: 0; font-size: inherit; line-height: inherit; color: inherit; text-decoration: underline; }
 @media (hover: hover) {
-  .dsh-cx023-radio:hover:not(:disabled):not([aria-checked="true"]) { color: var(--dsw-alias-label-primary, currentColor); }
-  .dsh-cx023-button:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover, rgba(127,127,127,0.08)); }
+  .dsh-cx023-button:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--dsw-alias-interactive-bg-hover, rgba(127,127,127,0.08)); }
 }
 @container (max-width: 620px) {
   .dsh-cx023-header { flex-wrap: wrap; gap: 4px 12px; }
@@ -2086,7 +2091,6 @@ function createRefreshCatalog(face, ns, getPublicIds) {
   .dsh-cx023-cli-row > .dsh-cx023-side { justify-self: stretch; }
   .dsh-cx023-cli-row .dsh-cx023-input { width: 100%; }
   .dsh-cx023-row { gap: 6px 12px; }
-  .dsh-cx023-scope { align-items: flex-start; }
 }
 @media (max-width: 620px) {
   .dsh-cx023-header { flex-wrap: wrap; gap: 4px 12px; }
@@ -2095,7 +2099,6 @@ function createRefreshCatalog(face, ns, getPublicIds) {
   .dsh-cx023-cli-row > .dsh-cx023-side { justify-self: stretch; }
   .dsh-cx023-cli-row .dsh-cx023-input { width: 100%; }
   .dsh-cx023-row { gap: 6px 12px; }
-  .dsh-cx023-scope { align-items: flex-start; }
 }
 `
     /** v0.2.3 A · Flat Ledger. Uses the embedded tested runtime; no save/revert draft. */
@@ -2106,6 +2109,9 @@ function createRefreshCatalog(face, ns, getPublicIds) {
       if (instanceIdRef.current === undefined) instanceIdRef.current = generatedId !== undefined ? generatedId.replace(/[^a-zA-Z0-9_-]/g, '') : 'seq-' + (++v023SectionSeq)
       const instanceId = 'dsh-cx023-' + instanceIdRef.current
       const modelsHelpId = instanceId + '-models-help'
+      const modelsTitleId = instanceId + '-models-title'
+      const keepOneId = instanceId + '-model-keep-one'
+      const unavailableId = instanceId + '-model-unavailable'
       const profileHelpId = instanceId + '-profile-help'
       const cliHelpId = instanceId + '-cli-help'
       const t = props.t ?? (key => key)
@@ -2113,9 +2119,6 @@ function createRefreshCatalog(face, ns, getPublicIds) {
       const [engine, setEngine] = React.useState(null)
       const composingRef = React.useRef(false)
       const blurPendingRef = React.useRef(false)
-      const scopeRef = React.useRef(null)
-      const scopeFocusRef = React.useRef(false)
-      const scopeFocusDesiredRef = React.useRef(null)
       const listIdRef = React.useRef(null)
       if (listIdRef.current === null) {
         const doc = typeof document === 'undefined' ? undefined : document
@@ -2142,34 +2145,23 @@ function createRefreshCatalog(face, ns, getPublicIds) {
         }
       }, [])
       React.useEffect(() => {
-        if (typeof document === 'undefined') return undefined
-        const outside = event => {
-          const node = scopeRef.current
-          if (node !== null && event.target instanceof Node && node.contains(event.target)) return
-          scopeFocusRef.current = false
-          scopeFocusDesiredRef.current = null
-        }
-        document.addEventListener('focusin', outside, true)
-        document.addEventListener('pointerdown', outside, true)
-        return () => {
-          document.removeEventListener('focusin', outside, true)
-          document.removeEventListener('pointerdown', outside, true)
-        }
-      }, [])
-      React.useEffect(() => {
         if (props.settings === undefined) { setEngine(null); return undefined }
         let alive = true
         const runtime = SETTINGS_RUNTIME
         const eng = {
+          // Inventory for rendering (stable order): a complete read replaces it;
+          // ordinary switches never shrink or reorder it. Evidence lives apart.
           knownIds: [], confirmedIds: [], catalogError: false, catalogStatus: 'idle',
           connectionGen: 0, catalogGen: 0, refreshConnGen: undefined, refreshContextKey: undefined,
           heldModels: undefined, lastOutcome: undefined, recoveryNotice: false,
           pendingRecovery: false, refreshInFlight: false, recoveryCheckInFlight: false, modelsExpanded: false, foreignLift: false, lastStableModels: [],
           storageOk: true, lock: undefined, session: undefined, controller: undefined, coordinator: undefined,
-          catalogRoutesKey: undefined, catalogCliKey: undefined, catalogSelectionKey: undefined,
-          confirmedFull: false, confirmedContextKey: undefined, confirmedSelectionKey: undefined, catalogPending: false,
-          lastConfirmedIds: [], lastConfirmedFull: false, lastConfirmedContextKey: undefined, lastConfirmedSelectionKey: undefined,
+          catalogRoutesKey: undefined, catalogCliKey: undefined, catalogSelectionKey: undefined, catalogTokenKey: undefined,
+          confirmedFull: false, confirmedContextKey: undefined, confirmedToken: undefined, confirmedSelectionKey: undefined, evidenceValid: false, catalogPending: false,
+          fetchFailure: undefined, refreshAnnouncementCount: undefined, pendingRefreshAnnouncement: undefined, lastModelErrorSig: undefined,
         }
+        const uniqueIds = ids => [...new Set((Array.isArray(ids) ? ids : []).filter(id => typeof id === 'string' && id.length > 0))]
+        const sameIdSet = (left, right) => left.length === right.length && left.every(id => right.includes(id))
         const publicIdsOf = snapshot => {
           const routes = snapshot?.value?.routes
           if (routes === null || typeof routes !== 'object') return []
@@ -2213,59 +2205,188 @@ function createRefreshCatalog(face, ns, getPublicIds) {
           try { storage.setItem(cacheKeyFor(context), JSON.stringify(ids)) } catch { /* cache is optional */ }
         }
         const effectiveModelsOf = state => {
+          // A refresh or pending recovery shields the confirmed/held selection:
+          // a leftover optimistic value must never paint over it.
           if ((state.refreshing || eng.pendingRecovery) && eng.heldModels !== undefined) return eng.heldModels
           if (Array.isArray(state.optimistic.models)) return state.optimistic.models
           return Array.isArray(state.snapshot?.value?.models) ? state.snapshot.value.models : []
         }
         let syncCatalogContext
         let maybeRecheckRecovery = () => {}
-        const loadCatalog = () => {
+        const invalidateEvidence = (keepIds = true) => {
+          // The last observed ids stay as a display hint (unrestricted rows keep
+          // their ON/OFF appearance through a failed refresh), but they are no
+          // longer evidence: no normalization, disable-from-[] or last-model
+          // proof may use them until a fresh successful read sets evidenceValid.
+          eng.evidenceValid = false
+          if (!keepIds) eng.confirmedIds = []
+          eng.confirmedFull = false
+          eng.confirmedContextKey = undefined
+          eng.confirmedToken = undefined
+          eng.confirmedSelectionKey = undefined
+        }
+        const freshHostSnapshot = async () => {
+          try {
+            const reply = await eng.host.describe()
+            return reply?.ok === true ? reply.value : undefined
+          } catch { return undefined }
+        }
+        const commitFullInventory = (returned, context, token, stored, selectionKey) => {
+          // Trusted complete result: replace stale inventory rows, append only
+          // ids still named by the in-flight/current selection for removal.
+          eng.knownIds = uniqueIds([...returned, ...uniqueIds(stored)])
+          eng.confirmedIds = [...returned]
+          eng.confirmedFull = true
+          eng.confirmedContextKey = context
+          eng.confirmedToken = token
+          eng.confirmedSelectionKey = selectionKey
+          eng.evidenceValid = true
+          eng.catalogTokenKey = token
+          eng.catalogError = false
+          eng.catalogStatus = 'ready'
+          writeCachedKnown(context, eng.knownIds)
+        }
+        const commitPartialCandidate = (returned, context, token, stored, selectionKey) => {
+          // A suspicious/filtered result may be a subset. Never overwrite a
+          // still-trusted complete catalogue for the same context/token; keep
+          // every displayed row and record only partial evidence otherwise.
+          const hadTrustedFull = eng.evidenceValid === true && eng.confirmedFull === true
+            && eng.confirmedContextKey === context && eng.confirmedToken === token && eng.confirmedIds.length > 0
+          eng.knownIds = uniqueIds([...eng.knownIds, ...readCachedKnown(context), ...returned, ...uniqueIds(stored)])
+          if (!hadTrustedFull) {
+            eng.confirmedIds = [...returned]
+            eng.confirmedFull = false
+            eng.confirmedContextKey = context
+            eng.confirmedToken = token
+            eng.confirmedSelectionKey = selectionKey
+            eng.evidenceValid = true
+          }
+          eng.catalogError = false
+          eng.catalogStatus = 'ready'
+          writeCachedKnown(context, eng.knownIds)
+        }
+        const loadCatalog = (retryDepth = 0, revisionOverride) => {
           const session = eng.session
           if (!session || !session.active || session.controller !== eng.controller) return
           const snapshot = session.controller.getState().snapshot
+          if (snapshot === undefined) return
+          const baselineRevision = typeof revisionOverride === 'number' ? revisionOverride : snapshot.revision
+          const context = contextKeyOf(snapshot)
+          const token = snapshot.value.refreshToken
+          const selectionKey = selectionKeyOf(snapshot)
+          const mode = selectionKey === '[]' ? 'all' : 'custom'
           eng.catalogPending = true
           eng.catalogStatus = 'loading'
+          eng.catalogTokenKey = token
           force()
           const gen = ++eng.catalogGen
           const conn = eng.connectionGen
-          const context = contextKeyOf(snapshot)
-          const selectionKey = selectionKeyOf(snapshot)
-          const mode = selectionKey === '[]' ? 'all' : 'custom'
-          void makeCatalog().read().then(read => {
+          void makeCatalog().read().then(async read => {
             if (!alive || !session.active || session !== eng.session || gen !== eng.catalogGen || conn !== eng.connectionGen) return
             const current = session.controller.getState().snapshot
-            if (context !== contextKeyOf(current)) return
-            if (selectionKey !== selectionKeyOf(current)) return
-            eng.catalogPending = false
-            eng.catalogStatus = read.ok && Array.isArray(read.models) ? 'ready' : 'failed'
-            if (read.ok && Array.isArray(read.models)) {
-              if (mode === 'all') {
-                eng.knownIds = [...new Set([...readCachedKnown(context), ...read.models])]
-                eng.confirmedIds = [...read.models]
-                eng.confirmedFull = true
-                writeCachedKnown(context, read.models)
-              } else {
-                eng.knownIds = [...new Set([...readCachedKnown(context), ...eng.knownIds, ...read.models])]
-                eng.confirmedIds = [...read.models]
-                eng.confirmedFull = false
+            if (current === undefined || context !== contextKeyOf(current) || token !== current.value.refreshToken) return
+            if (mode === 'custom' && selectionKey !== selectionKeyOf(current)) {
+              // The filtered response describes a selection that is no longer
+              // current. Discard it and take the fresh decision (full for [],
+              // filtered for the new explicit list).
+              eng.catalogPending = false
+              if (publicIdsOf(current).length > 0) loadCatalog()
+              else force()
+              return
+            }
+            const ok = read.ok === true && Array.isArray(read.models)
+            if (ok && mode === 'all') {
+              // A complete read is only a candidate until a fresh describe
+              // proves the Host was still unrestricted with the same token and
+              // routes when the result arrived. A late external explicit
+              // selection filters the public catalogue; treating that subset as
+              // complete would later normalize [] and enable unseen models.
+              const fresh = await freshHostSnapshot()
+              if (!alive || !session.active || session !== eng.session || gen !== eng.catalogGen || conn !== eng.connectionGen) return
+              const currentNow = session.controller.getState().snapshot
+              if (currentNow === undefined) return
+              const freshContext = fresh === undefined ? undefined : contextKeyOf(fresh)
+              const freshToken = fresh?.value?.refreshToken
+              const freshModels = Array.isArray(fresh?.value?.models) ? fresh.value.models : undefined
+              const sameGeneration = fresh !== undefined && freshContext === context && freshToken === token && freshModels !== undefined
+              const returnedIds = uniqueIds(read.models)
+              const storedNow = uniqueIds([...uniqueIds(currentNow.value.models), ...(freshModels ?? [])])
+              if (sameGeneration && freshModels.length === 0) {
+                // Same selection/token at the end is not enough: an external
+                // [A,B] → [] ABA while the read was in flight can return a
+                // filtered subset even though the final snapshot is []. Require
+                // the revision to be unchanged from before the read; otherwise
+                // retry once from the fresh revision, then downgrade to partial.
+                if (fresh.revision === baselineRevision) {
+                  eng.catalogPending = false
+                  eng.refreshAnnouncementCount = undefined; eng.pendingRefreshAnnouncement = undefined
+                  commitFullInventory(returnedIds, context, token, storedNow, selectionKeyOf(currentNow))
+                  force()
+                  return
+                }
+                if (retryDepth < 1) {
+                  // Keep pending/loading; the retry supersedes this generation.
+                  loadCatalog(1, fresh.revision)
+                  return
+                }
+                eng.catalogPending = false
+                eng.refreshAnnouncementCount = undefined; eng.pendingRefreshAnnouncement = undefined
+                commitPartialCandidate(returnedIds, context, token, storedNow, selectionKeyOf(currentNow))
+                force()
+                return
               }
-              eng.confirmedContextKey = context
-              eng.confirmedSelectionKey = selectionKey
-              eng.lastConfirmedIds = [...eng.confirmedIds]
-              eng.lastConfirmedFull = eng.confirmedFull
-              eng.lastConfirmedContextKey = context
-              eng.lastConfirmedSelectionKey = selectionKey
-              eng.catalogError = false
-            } else if (!read.ok) eng.catalogError = true
+              eng.catalogPending = false
+              eng.refreshAnnouncementCount = undefined; eng.pendingRefreshAnnouncement = undefined
+              if (sameGeneration) {
+                commitPartialCandidate(returnedIds, context, token, storedNow, selectionKeyOf(currentNow))
+              } else {
+                invalidateEvidence()
+                eng.catalogError = true
+                eng.catalogStatus = 'failed'
+              }
+              force()
+              return
+            }
+            eng.catalogPending = false
+            if (ok) {
+              const returnedIds = uniqueIds(read.models)
+              if (mode === 'all') {
+                // Defensive fallback: the async branch above handles mode all.
+                commitFullInventory(returnedIds, context, token, uniqueIds([...uniqueIds(current.value.models), ...returnedIds]), selectionKeyOf(current))
+              } else {
+                // Filtered public catalogue: only a subset, never proof of a
+                // complete list. Keep every displayed/configured row in place.
+                eng.knownIds = uniqueIds([...eng.knownIds, ...readCachedKnown(context), ...returnedIds, ...uniqueIds(current.value.models)])
+                eng.confirmedIds = returnedIds
+                eng.confirmedFull = false
+                eng.confirmedContextKey = context
+                eng.confirmedToken = token
+                eng.confirmedSelectionKey = selectionKeyOf(current)
+                eng.evidenceValid = true
+                eng.catalogError = false
+                eng.catalogStatus = 'ready'
+                eng.refreshAnnouncementCount = undefined; eng.pendingRefreshAnnouncement = undefined
+                writeCachedKnown(context, eng.knownIds)
+              }
+            } else {
+              // Failed reads keep the displayed inventory and user selection,
+              // but no model can be treated as confirmed until a later success.
+              eng.refreshAnnouncementCount = undefined; eng.pendingRefreshAnnouncement = undefined
+              invalidateEvidence()
+              eng.catalogError = true
+              eng.catalogStatus = 'failed'
+            }
             force()
           }).catch(() => {
             if (!alive || !session.active || session !== eng.session || gen !== eng.catalogGen || conn !== eng.connectionGen) return
             const current = session.controller.getState().snapshot
-            if (context !== contextKeyOf(current)) return
-            if (selectionKey !== selectionKeyOf(current)) return
+            if (current === undefined || context !== contextKeyOf(current) || token !== current.value.refreshToken) return
             eng.catalogPending = false
+            eng.refreshAnnouncementCount = undefined; eng.pendingRefreshAnnouncement = undefined
+            invalidateEvidence()
             eng.catalogStatus = 'failed'
-            eng.catalogError = true; force()
+            eng.catalogError = true
+            force()
           })
         }
         syncCatalogContext = () => {
@@ -2279,33 +2400,70 @@ function createRefreshCatalog(face, ns, getPublicIds) {
           if (!snapshot) return
           const routesKey = publicIdsOf(snapshot).join('|')
           const cliKey = snapshot.value.codexBin ?? null
+          const token = snapshot.value.refreshToken
           const selectionKey = selectionKeyOf(snapshot)
           const first = eng.catalogRoutesKey === undefined
-          const contextChanged = !first && (eng.catalogRoutesKey !== routesKey || eng.catalogCliKey !== cliKey)
-          const selectionChanged = !first && eng.catalogSelectionKey !== selectionKey
-          eng.catalogRoutesKey = routesKey; eng.catalogCliKey = cliKey; eng.catalogSelectionKey = selectionKey
-          if (first) return
+          if (first) {
+            eng.catalogRoutesKey = routesKey; eng.catalogCliKey = cliKey
+            eng.catalogSelectionKey = selectionKey; eng.catalogTokenKey = token
+            return
+          }
+          const contextChanged = eng.catalogRoutesKey !== routesKey || eng.catalogCliKey !== cliKey
+          const tokenChanged = eng.catalogTokenKey !== token
+          const selectionChanged = eng.catalogSelectionKey !== selectionKey
+          eng.catalogRoutesKey = routesKey; eng.catalogCliKey = cliKey
+          eng.catalogSelectionKey = selectionKey; eng.catalogTokenKey = token
           if (contextChanged) {
             eng.catalogGen += 1
-            eng.knownIds = []; eng.confirmedIds = []; eng.catalogError = false
-            eng.confirmedFull = false; eng.confirmedContextKey = undefined; eng.confirmedSelectionKey = undefined
-            eng.lastConfirmedIds = []; eng.lastConfirmedFull = false; eng.lastConfirmedContextKey = undefined; eng.lastConfirmedSelectionKey = undefined
+            eng.refreshAnnouncementCount = undefined; eng.pendingRefreshAnnouncement = undefined
+            eng.fetchFailure = undefined
+            const staleModelError = session.controller.getState().errors?.models
+            if (staleModelError !== undefined && staleModelError.code !== 'models-context-changed') {
+              try { session.controller.clearFieldError('models') } catch {}
+            }
+            eng.knownIds = []
+            invalidateEvidence(false)
             eng.catalogPending = false
             eng.catalogStatus = 'idle'
+            eng.catalogError = false
             if (!eng.pendingRecovery) { eng.lastOutcome = undefined; eng.recoveryNotice = false }
             if (routesKey !== '') loadCatalog()
             return
           }
+          if (tokenChanged) {
+            // Another tab refreshed (or an external writer changed the token):
+            // complete evidence belongs to the previous generation and must
+            // not authorize normalization. Re-confirm the current selection
+            // quietly once the foreign transaction is no longer pending.
+            eng.catalogGen += 1
+            eng.refreshAnnouncementCount = undefined; eng.pendingRefreshAnnouncement = undefined
+            eng.fetchFailure = undefined
+            const staleModelError = session.controller.getState().errors?.models
+            if (staleModelError !== undefined && staleModelError.code !== 'models-context-changed') {
+              try { session.controller.clearFieldError('models') } catch {}
+            }
+            invalidateEvidence()
+            if (routesKey !== '') loadCatalog()
+            else { eng.catalogPending = false; eng.catalogStatus = 'idle'; eng.catalogError = false }
+            return
+          }
           if (selectionChanged && routesKey !== '') {
-            // The persisted selection changed, so the previous filtered/full
-            // confirmation is no longer evidence for the new scope.
-            eng.confirmedIds = []
-            eng.confirmedFull = false; eng.confirmedContextKey = undefined; eng.confirmedSelectionKey = undefined
-            // Ordinary selection changes invalidate an earlier refresh result;
-            // a recovery explanation is kept so its new catalogue read can
-            // report loading/failure alongside it.
+            eng.refreshAnnouncementCount = undefined
             if (!eng.pendingRecovery && !eng.recoveryNotice) eng.lastOutcome = undefined
-            loadCatalog()
+            // Ordinary model switches never change what the CLI offers. Keep
+            // complete evidence and the inventory stable; do not reload or
+            // flash a loading state. Only genuinely missing evidence forces a
+            // silent read: external [] without complete proof, or unknown ids.
+            const selected = uniqueIds(snapshot.value.models)
+            const known = new Set([...eng.knownIds, ...eng.confirmedIds])
+            const evidenceFresh = eng.evidenceValid === true && eng.confirmedContextKey === contextKeyOf(snapshot) && eng.confirmedToken === token && eng.confirmedIds.length > 0
+            const needFull = selected.length === 0 && !(eng.confirmedFull === true && evidenceFresh)
+            const unknownEnabled = selected.some(id => !known.has(id))
+            const needPartial = selected.length > 0 && (!evidenceFresh || unknownEnabled)
+            // Supersede a stale in-flight filtered read when the selection
+            // really needs different evidence; ordinary switches never reach
+            // this branch because their evidence/inventory is already valid.
+            if (needFull || needPartial) loadCatalog()
           }
         }
         const markerForLift = snapshot => {
@@ -2355,6 +2513,18 @@ function createRefreshCatalog(face, ns, getPublicIds) {
                 }
               }
             }
+            const latestState = session.controller.getState()
+            if (latestState.optimistic.models !== undefined || latestState.pending.models === true || latestState.errors?.models !== undefined) {
+              eng.refreshAnnouncementCount = undefined
+            }
+            const modelError = latestState.errors?.models
+            if (modelError !== undefined) {
+              const sig = String(modelError.code ?? '') + ':' + String(modelError.detail ?? '')
+              if (sig !== eng.lastModelErrorSig) eng.fetchFailure = undefined
+              eng.lastModelErrorSig = sig
+            } else {
+              eng.lastModelErrorSig = undefined
+            }
           }
           syncCatalogContext()
           forceView()
@@ -2400,6 +2570,12 @@ function createRefreshCatalog(face, ns, getPublicIds) {
         }
         const applyOutcome = (outcome, options) => {
           const resolved = outcome.selection === 'restored' || outcome.selection === 'confirmed-original' || outcome.selection === 'kept-foreign'
+          const ownRefresh = options?.ownRefresh === true
+          if (ownRefresh) {
+            eng.fetchFailure = outcome.selection === 'not-applied'
+              ? (outcome.failure === 'lock' ? 'lock' : outcome.failure === 'storage' ? 'storage' : 'not-applied')
+              : undefined
+          }
           let keepPreviousOutcome = false
           if (outcome.recoveryRequired === true) {
             eng.pendingRecovery = true
@@ -2422,20 +2598,48 @@ function createRefreshCatalog(face, ns, getPublicIds) {
           }
           if (options?.recoveryNotice === true) eng.recoveryNotice = true
           if (resolved && !keepPreviousOutcome) {
-            // A resolved restore only exempts its own selection transition, and
-            // only when a full catalogue for the same routes/CLI is already
-            // confirmed. Real routes/CLI changes and unconfirmed/old filtered
-            // requests still flow through syncCatalogContext's invalidation and
-            // reload path.
+            // A resolved restore exempts its own selection transition from the
+            // "external selection" path. Evidence is reusable only for the exact
+            // context and refresh-token generation that produced it.
             const snap = eng.controller?.getState().snapshot
-            if (snap !== undefined && eng.confirmedIds.length > 0 && eng.confirmedFull === true
-              && eng.confirmedContextKey === contextKeyOf(snap)) {
-              eng.catalogGen += 1
-              eng.catalogSelectionKey = selectionKeyOf(snap)
-              eng.catalogPending = false
-              eng.catalogStatus = outcome.catalogue === 'failed' ? 'failed' : 'ready'
-              eng.catalogError = false
+            if (snap !== undefined) {
+              const snapToken = snap.value.refreshToken
+              const evidenceMatchesSnap = eng.evidenceValid === true && eng.confirmedIds.length > 0
+                && eng.confirmedContextKey === contextKeyOf(snap) && eng.confirmedToken === snapToken
+              if (outcome.catalogue === 'failed') {
+                invalidateEvidence()
+                eng.catalogSelectionKey = selectionKeyOf(snap)
+                if (ownRefresh) eng.catalogTokenKey = snapToken
+                eng.catalogPending = false
+                eng.catalogStatus = 'failed'
+                eng.catalogError = true
+              } else if (evidenceMatchesSnap) {
+                eng.catalogSelectionKey = selectionKeyOf(snap)
+                eng.catalogPending = false
+                eng.catalogStatus = 'ready'
+                eng.catalogError = false
+                if (ownRefresh) eng.catalogTokenKey = snapToken
+              } else {
+                // The selection was restored without obtaining evidence for this
+                // snapshot/token (for example a lost ACK resolved by describe,
+                // catalogue 'not-read'). Drop stale evidence but keep inventory
+                // and selection; do NOT record the new token/selection baseline,
+                // so syncCatalogContext triggers one silent confirmation before
+                // model switches become editable again.
+                invalidateEvidence()
+              }
             }
+          }
+          if (ownRefresh) {
+            const snap = eng.controller?.getState().snapshot
+            const canAnnounce = resolved && outcome.catalogue === 'read' && eng.pendingRefreshAnnouncement !== undefined
+              && snap !== undefined && eng.evidenceValid === true && eng.confirmedFull === true
+              && eng.confirmedContextKey === contextKeyOf(snap) && eng.confirmedToken === snap.value.refreshToken
+            eng.refreshAnnouncementCount = canAnnounce ? eng.pendingRefreshAnnouncement : undefined
+            eng.pendingRefreshAnnouncement = undefined
+          } else {
+            eng.pendingRefreshAnnouncement = undefined
+            eng.refreshAnnouncementCount = undefined
           }
           syncCatalogContext()
           forceView()
@@ -2480,6 +2684,7 @@ function createRefreshCatalog(face, ns, getPublicIds) {
               eng.catalogRoutesKey = publicIdsOf(initialSnap).join('|')
               eng.catalogCliKey = initialSnap.value.codexBin ?? null
               eng.catalogSelectionKey = selectionKeyOf(initialSnap)
+              eng.catalogTokenKey = initialSnap.value.refreshToken
             }
             syncCatalogContext()
             if (publicIdsOf(session.controller.getState().snapshot).length > 0) loadCatalog()
@@ -2495,42 +2700,74 @@ function createRefreshCatalog(face, ns, getPublicIds) {
         const createSession = () => {
           const session = { active: true, controller: undefined, coordinator: undefined, pulling: false, pendingPull: false, pullAfterReady: false }
           const controller = new runtime.controller.SettingsController(eng.host, {
-            ns: ROW_ID, getCatalog: () => eng.confirmedIds, onChange: onStateChange,
-            validateModels: (snapshot, target, baseline) => {
+            ns: ROW_ID, onChange: onStateChange,
+            getCatalogInfo: () => {
+              const current = eng.controller?.getState().snapshot
+              const context = current === undefined ? undefined : contextKeyOf(current)
+              const ids = eng.evidenceValid === true ? uniqueIds(eng.confirmedIds) : []
+              const full = eng.evidenceValid === true && eng.confirmedFull === true && context !== undefined
+                && eng.confirmedContextKey === context && eng.confirmedToken === current?.value?.refreshToken && ids.length > 0
+              return { ids, full, generation: eng.catalogGen, ...(context === undefined ? {} : { contextKey: context }) }
+            },
+            validateModels: (snapshot, target, baseline, proof) => {
               if (eng.pendingRecovery || eng.foreignLift) return false
               const lift = markerForLift(snapshot)
               if (lift.kind !== 'none') return false
               const coordinator = eng.session?.coordinator
               if (publicIdsOf(snapshot).length === 0) return false
-              if (target.length === 0) {
+              const context = contextKeyOf(snapshot)
+              const token = snapshot.value.refreshToken
+              const evidenceIds = uniqueIds(eng.confirmedIds)
+              const evidenceFresh = eng.evidenceValid === true && evidenceIds.length > 0 && eng.confirmedContextKey === context && eng.confirmedToken === token
+              const targetIds = uniqueIds(target)
+              if (targetIds.length !== target.length || targetIds.length === 0 && target.length !== 0) return 'models-context-changed'
+              const baselineIds = Array.isArray(baseline) ? uniqueIds(baseline) : []
+              if (Array.isArray(baseline) && baselineIds.length !== baseline.length) return 'models-context-changed'
+              if (targetIds.length === 0) {
+                // Per-model normalization must carry an enable proof:
+                // baseline ∪ {id} equals the complete catalogue for this exact
+                // context, token generation and catalog generation. A bare []
+                // intent is never accepted on the production path.
+                if (proof === undefined) return 'models-context-changed'
+                if (proof.action !== 'enable' || typeof proof.id !== 'string' || proof.id.length === 0 || !Array.isArray(proof.baseline)) return 'models-context-changed'
+                if (eng.confirmedFull !== true || !evidenceFresh) return 'models-context-changed'
+                if (proof.contextKey !== context || proof.generation !== eng.catalogGen) return 'models-context-changed'
+                const rawBase = proof.baseline.filter(id => typeof id === 'string' && id.length > 0)
+                const base = uniqueIds(rawBase)
+                if (rawBase.length !== proof.baseline.length || base.length !== rawBase.length) return 'models-context-changed'
+                if (base.includes(proof.id) || !evidenceIds.includes(proof.id)) return 'models-context-changed'
+                if (base.length + 1 !== evidenceIds.length || !base.every(id => evidenceIds.includes(id))) return 'models-context-changed'
+                const snapshotModels = Array.isArray(snapshot.value.models) ? snapshot.value.models : []
+                const snapIds = uniqueIds(snapshotModels)
+                if (snapIds.length !== snapshotModels.length || !sameIdSet(snapIds, base)) return 'models-context-changed'
                 return coordinator?.ensureExplicitAllSafe?.(snapshot.value.refreshToken) === true ? true : 'marker-cleanup-pending'
               }
               if (coordinator?.hasPendingInvalidation?.() === true && coordinator.retryPendingInvalidation?.() !== true) return 'marker-cleanup-pending'
-              const context = contextKeyOf(snapshot)
-              if (eng.confirmedIds.length > 0 && eng.confirmedContextKey === context
-                && (eng.confirmedFull === true || eng.confirmedSelectionKey === selectionKeyOf(snapshot))
-                && target.some(id => eng.confirmedIds.includes(id))) return true
-              // Successor along a confirmed chain: the fresh snapshot is exactly
-              // this intent's baseline, routes/CLI are unchanged, and the target
-              // either shrinks a previously filtered selection or uses a full
-              // catalog confirmation. Never allow reconstructing an old filtered
-              // set from an All baseline.
-              if (eng.lastConfirmedIds.length > 0 && eng.lastConfirmedContextKey === context
-                && baseline !== undefined && selectionKeyOf(snapshot) === JSON.stringify(baseline)) {
-                if (eng.lastConfirmedFull === true) return target.some(id => eng.lastConfirmedIds.includes(id))
-                const baseIds = Array.isArray(baseline) ? baseline : []
-                // A non-empty All→Custom reconstruction from an old filtered set
-                // stays forbidden. A real custom baseline may carry unconfirmed
-                // historical ids: successors may keep or remove them, and may
-                // re-add an id confirmed earlier in this chain, but can never add
-                // an unknown id that is neither in the baseline nor previously
-                // confirmed.
-                if (baseIds.length === 0) return false
-                if (target.length === 0) return false
-                if (!target.every(id => baseIds.includes(id) || eng.lastConfirmedIds.includes(id))) return false
-                return target.some(id => eng.lastConfirmedIds.includes(id))
+              if (!evidenceFresh) return 'models-context-changed'
+              if (proof !== undefined) {
+                // [] → explicit (turning one model off) is only valid while the
+                // target is exactly the complete catalogue minus that id for the
+                // same context/token/catalog generation. A stale retry must not
+                // silently disable a model the user has never seen.
+                if (proof.action !== 'disable' || typeof proof.id !== 'string' || proof.id.length === 0 || !Array.isArray(proof.baseline) || proof.baseline.length !== 0) return 'models-context-changed'
+                if (eng.confirmedFull !== true || proof.contextKey !== context || proof.generation !== eng.catalogGen) return 'models-context-changed'
+                const snapshotModels = Array.isArray(snapshot.value.models) ? snapshot.value.models : []
+                if (snapshotModels.length !== 0) return 'models-context-changed'
+                if (!evidenceIds.includes(proof.id) || evidenceIds.length < 2) return 'models-context-changed'
+                const expected = evidenceIds.filter(id => id !== proof.id)
+                if (!sameIdSet(targetIds, expected)) return 'models-context-changed'
+                return true
               }
-              return false
+              const snapshotModels = Array.isArray(snapshot.value.models) ? snapshot.value.models : []
+              const snapIds = uniqueIds(snapshotModels)
+              if (snapIds.length !== snapshotModels.length) return 'models-context-changed'
+              if (baselineIds.length === 0) return 'models-context-changed'
+              if (!sameIdSet(snapIds, baselineIds)) return 'models-context-changed'
+              if (!targetIds.some(id => evidenceIds.includes(id))) return 'models-context-changed'
+              const inventory = uniqueIds(eng.knownIds)
+              const added = targetIds.filter(id => !baselineIds.includes(id))
+              if (!added.every(id => evidenceIds.includes(id) || inventory.includes(id))) return 'models-context-changed'
+              return true
             },
           })
           const coordinator = new runtime.coordinator.SettingsRefreshCoordinator(
@@ -2538,21 +2775,82 @@ function createRefreshCatalog(face, ns, getPublicIds) {
             {
               ns: ROW_ID, lock, requireLock: true,
               canRefresh: snapshot => publicIdsOf(snapshot ?? controller.getState().snapshot).length > 0,
-              onCatalog: ids => {
+              onCatalog: async (ids, meta) => {
                 if (!alive || !session.active || session !== eng.session) return
-                // A catalog read that started under another connection or route
-                // context is not authoritative for the current document.
-                if (eng.refreshContextKey !== undefined && eng.refreshContextKey !== contextKeyOf(controller.getState().snapshot)) return
-                eng.catalogGen += 1
-                const context = contextKeyOf(controller.getState().snapshot)
-                eng.knownIds = [...ids]; eng.confirmedIds = [...ids]; eng.catalogError = false
-                eng.confirmedFull = true; eng.confirmedContextKey = context; eng.confirmedSelectionKey = '[]'
-                eng.lastConfirmedIds = [...ids]; eng.lastConfirmedFull = true; eng.lastConfirmedContextKey = context; eng.lastConfirmedSelectionKey = '[]'
-                eng.catalogPending = false
-                eng.catalogStatus = 'ready'
-                eng.catalogError = false
-                writeCachedKnown(context, ids)
-                forceView()
+                const current = controller.getState().snapshot
+                if (current === undefined) return
+                const refreshContext = eng.refreshContextKey ?? contextKeyOf(current)
+                const expectedToken = meta?.token ?? current.value.refreshToken
+                let baselineRevision = typeof meta?.revision === 'number' ? meta.revision : undefined
+                let candidateIds = uniqueIds(ids)
+                const validIds = raw => Array.isArray(raw) && raw.every(id => typeof id === 'string' && id.length > 0 && id.trim() === id) && new Set(raw).size === raw.length
+                const failUnverified = () => {
+                  eng.catalogGen += 1
+                  eng.pendingRefreshAnnouncement = undefined
+                  invalidateEvidence()
+                  eng.catalogError = true
+                  eng.catalogStatus = 'failed'
+                  eng.catalogPending = false
+                  forceView()
+                  // Report a failed catalogue to the coordinator so a later
+                  // describe failure cannot be reported as a successful fetch;
+                  // the coordinator still restores the lifted selection.
+                  throw new Error('catalogue-unverified')
+                }
+                let fresh = await freshHostSnapshot()
+                if (!alive || !session.active || session !== eng.session) return
+                for (let attempt = 0; attempt < 2; attempt += 1) {
+                  if (fresh === undefined) failUnverified()
+                  const freshContext = contextKeyOf(fresh)
+                  const freshToken = fresh?.value?.refreshToken
+                  const freshModels = Array.isArray(fresh?.value?.models) ? fresh.value.models : undefined
+                  if (freshContext !== refreshContext || freshToken !== expectedToken || freshModels === undefined) failUnverified()
+                  const stored = uniqueIds([
+                    ...(Array.isArray(eng.heldModels) ? eng.heldModels : []),
+                    ...uniqueIds(current.value.models),
+                    ...uniqueIds(freshModels),
+                  ])
+                  if (freshModels.length !== 0) {
+                    // A concurrent external explicit write filtered the public
+                    // catalogue: partial evidence only, never a complete grant.
+                    eng.catalogGen += 1
+                    eng.pendingRefreshAnnouncement = undefined
+                    commitPartialCandidate(candidateIds, refreshContext, expectedToken, stored, selectionKeyOf(fresh))
+                    try { controller.clearFieldError('models') } catch {}
+                    eng.catalogPending = false
+                    forceView()
+                    return
+                  }
+                  const expectedRevision = typeof baselineRevision === 'number' ? baselineRevision : fresh.revision
+                  if (fresh.revision === expectedRevision) {
+                    eng.catalogGen += 1
+                    eng.pendingRefreshAnnouncement = candidateIds.length
+                    commitFullInventory(candidateIds, refreshContext, expectedToken, stored, selectionKeyOf(fresh))
+                    try { controller.clearFieldError('models') } catch {}
+                    eng.catalogPending = false
+                    forceView()
+                    return
+                  }
+                  if (attempt === 0) {
+                    // Revision changed while the final snapshot is still []:
+                    // an external [A,B] → [] ABA may have filtered this result
+                    // even though the token and final selection look identical.
+                    // Retry the actual probe once from the fresh revision before
+                    // deciding; a Profile write during the read then only costs
+                    // this bounded re-read.
+                    baselineRevision = fresh.revision
+                    let reread
+                    try { reread = await makeCatalog().read() } catch { reread = undefined }
+                    if (!alive || !session.active || session !== eng.session) return
+                    if (reread?.ok !== true || !validIds(reread.models)) failUnverified()
+                    candidateIds = uniqueIds(reread.models)
+                    fresh = await freshHostSnapshot()
+                    if (!alive || !session.active || session !== eng.session) return
+                    continue
+                  }
+                  // Still unstable after the bounded retry: refuse the grant.
+                  failUnverified()
+                }
               },
             },
           )
@@ -2565,12 +2863,12 @@ function createRefreshCatalog(face, ns, getPublicIds) {
           eng.connectionGen += 1
           eng.catalogGen += 1
           eng.knownIds = []; eng.confirmedIds = []; eng.catalogError = false
-          eng.catalogRoutesKey = undefined; eng.catalogCliKey = undefined; eng.catalogSelectionKey = undefined
+          eng.catalogRoutesKey = undefined; eng.catalogCliKey = undefined; eng.catalogSelectionKey = undefined; eng.catalogTokenKey = undefined
           eng.heldModels = undefined; eng.lastOutcome = undefined; eng.recoveryNotice = false
           eng.pendingRecovery = false; eng.refreshInFlight = false; eng.recoveryCheckInFlight = false; eng.foreignLift = false; eng.lastStableModels = []
-          eng.confirmedFull = false; eng.confirmedContextKey = undefined; eng.confirmedSelectionKey = undefined; eng.catalogPending = false; eng.catalogStatus = 'idle'
-          eng.lastConfirmedIds = []; eng.lastConfirmedFull = false; eng.lastConfirmedContextKey = undefined; eng.lastConfirmedSelectionKey = undefined
+          eng.confirmedFull = false; eng.confirmedContextKey = undefined; eng.confirmedToken = undefined; eng.confirmedSelectionKey = undefined; eng.catalogPending = false; eng.catalogStatus = 'idle'
           eng.refreshConnGen = undefined; eng.refreshContextKey = undefined
+          eng.fetchFailure = undefined; eng.refreshAnnouncementCount = undefined; eng.pendingRefreshAnnouncement = undefined; eng.lastModelErrorSig = undefined
           const old = eng.session
           if (old) {
             old.active = false
@@ -2606,7 +2904,7 @@ function createRefreshCatalog(face, ns, getPublicIds) {
           const session = eng.session
           if (!session || !session.active) return
           const current = session.controller.getState()
-          if (!eng.lock || !eng.storageOk || current.refreshing || !current.snapshot?.writable || publicIdsOf(current.snapshot).length === 0) return
+          if (!eng.lock || !eng.storageOk || current.refreshing || eng.refreshInFlight || eng.recoveryCheckInFlight || eng.catalogPending === true || !current.snapshot?.writable || publicIdsOf(current.snapshot).length === 0) return
           const visual = effectiveModelsOf(current)
           eng.heldModels = Array.isArray(visual) ? [...visual] : []
           eng.refreshConnGen = eng.connectionGen
@@ -2618,7 +2916,7 @@ function createRefreshCatalog(face, ns, getPublicIds) {
             if (!alive || session !== eng.session || !session.active) return
             eng.refreshInFlight = false
             eng.refreshConnGen = undefined; eng.refreshContextKey = undefined
-            applyOutcome(outcome)
+            applyOutcome(outcome, { ownRefresh: true })
           }).catch(() => {
             if (!alive || session !== eng.session) return
             eng.refreshInFlight = false
@@ -2669,144 +2967,140 @@ function createRefreshCatalog(face, ns, getPublicIds) {
       const hasPublicRoute = publicIds.length > 0
       const writable = snapshot.writable === true
       const snapshotModels = Array.isArray(snapshot.value.models) ? snapshot.value.models : []
-      const scopeIds = (state.refreshing || engine.pendingRecovery) && engine.heldModels !== undefined
+      // Refresh/pending recovery shows the protected (held) selection; a stale
+      // optimistic value must never paint over it. Otherwise optimistic > snapshot.
+      const modelIds = (state.refreshing || engine.pendingRecovery) && engine.heldModels !== undefined
         ? engine.heldModels
         : (Array.isArray(state.optimistic.models) ? state.optimistic.models : snapshotModels)
-      const custom = scopeIds.length > 0
-      const visibleIds = [...new Set([...(custom ? engine.knownIds : engine.confirmedIds), ...scopeIds])]
-      const enabled = id => !custom || scopeIds.includes(id)
+      const unrestricted = modelIds.length === 0
+      // Stable inventory rows (never re-ordered or removed by ordinary toggles).
+      const rowIds = [...new Set([...engine.knownIds, ...modelIds])]
+      const isOn = id => unrestricted ? engine.confirmedIds.includes(id) : modelIds.includes(id)
       const catalogFailed = engine.catalogStatus === 'failed'
-      const modelsLocked = !writable || state.refreshing || !hasPublicRoute || engine.pendingRecovery || engine.catalogPending || catalogFailed
-      const refreshDisabled = !engine.lock || !engine.storageOk || state.refreshing || !writable || !hasPublicRoute || engine.recoveryCheckInFlight
+      const refreshUnavailable = !engine.lock || !engine.storageOk || !writable || !hasPublicRoute
+      const modelsBusy = state.refreshing || engine.refreshInFlight || engine.recoveryCheckInFlight || engine.catalogPending === true
+      const fullEvidence = engine.evidenceValid === true && engine.confirmedFull === true
+      const modelsLocked = !writable || modelsBusy || engine.pendingRecovery || !hasPublicRoute || catalogFailed
+        || engine.evidenceValid !== true || (unrestricted && !fullEvidence)
       const profileOn = state.optimistic.profile !== undefined ? Boolean(state.optimistic.profile) : Boolean(snapshot.value.injectThirdPartyProfile)
       const cli = state.cliDraft !== undefined ? state.cliDraft : (snapshot.value.codexBin ?? '')
       const row = { alignItems: 'center', padding: '13px 0', borderBottom: `${T.hairline} solid ${T.border}` }
       const desc = { color: T.secondary, fontSize: 12, lineHeight: '18px', marginTop: 3 }
-      const sw = (checked, label, action, key, disabled, describedBy) => h('button', {
-        key, type: 'button', role: 'switch', 'aria-checked': checked, 'aria-label': label, ...(describedBy === undefined ? {} : { 'aria-describedby': describedBy }),
-        className: 'dsh-cx023-control dsh-cx023-switch',
-        disabled: Boolean(disabled), onClick: () => { if (!disabled) action() },
-        style: { width: 36, height: 21, boxSizing: 'border-box', borderRadius: 999, border: `${T.hairline} solid ${checked ? 'transparent' : 'var(--dsw-alias-border-l4, ' + T.border + ')'}`, padding: 0, cursor: disabled ? 'not-allowed' : 'pointer', opacity: disabled ? 0.45 : 1, background: checked ? 'var(--dsw-alias-state-business-primary)' : 'var(--dsw-alias-border-l3, rgba(127,127,127,0.35))', position: 'relative' },
-      }, h('span', { style: { position: 'absolute', width: 17, height: 17, borderRadius: '50%', top: 1, left: checked ? 16 : 1, background: checked ? 'var(--dsw-alias-label-on-color, currentColor)' : 'var(--dsw-alias-switch-thumb, currentColor)' } }))
-      const radio = (selected, label, action, disabled, tabbable) => h('button', {
-        type: 'button', role: 'radio', 'aria-checked': selected, disabled: Boolean(disabled),
-        tabIndex: tabbable && !disabled ? 0 : -1,
-        className: 'dsh-cx023-control dsh-cx023-radio',
-        onClick: () => { if (!disabled) action() },
-      }, label)
-      const setScopeNode = node => {
-        scopeRef.current = node
-        if (node === null || typeof document === 'undefined') return
-        const active = document.activeElement
-        if (!scopeFocusRef.current) return
-        const items = [...node.querySelectorAll('[role=radio]')]
-        const desiredLabel = scopeFocusDesiredRef.current === 'all' ? t('modelsAll') : scopeFocusDesiredRef.current === 'custom' ? t('modelsCustom') : undefined
-        const desired = desiredLabel === undefined ? undefined : items.find(item => (item.textContent ?? item.innerText ?? '').trim() === desiredLabel)
-        if (desired !== undefined && !desired.disabled && desired.tabIndex === 0) {
-          if (active !== desired && (active === null || active === document.body || node.contains(active))) desired.focus()
-          return
-        }
-        if (active === null || active === document.body || (node.contains(active) && active.disabled)) {
-          const fallback = items.find(item => !item.disabled && item.tabIndex === 0)
-          if (fallback !== undefined && active !== fallback) fallback.focus()
-        }
+      const sw = (checked, label, action, key, locked, describedBy, softDisabled = false, title) => {
+        const inactive = Boolean(locked) || Boolean(softDisabled)
+        return h('button', {
+          key, type: 'button', role: 'switch', 'aria-checked': checked, 'aria-label': label,
+          ...(describedBy === undefined ? {} : { 'aria-describedby': describedBy }),
+          ...(softDisabled ? { 'aria-disabled': 'true' } : {}),
+          ...(title === undefined ? {} : { title }),
+          className: 'dsh-cx023-control dsh-cx023-switch',
+          disabled: Boolean(locked), onClick: () => { if (locked || softDisabled) return; action() },
+          style: { width: 36, height: 21, boxSizing: 'border-box', borderRadius: 999, border: `${T.hairline} solid ${checked ? 'transparent' : 'var(--dsw-alias-border-l4, ' + T.border + ')'}`, padding: 0, cursor: inactive ? 'not-allowed' : 'pointer', opacity: inactive ? 0.45 : 1, background: checked ? 'var(--dsw-alias-state-business-primary)' : 'var(--dsw-alias-border-l3, rgba(127,127,127,0.35))', position: 'relative' },
+        }, h('span', { style: { position: 'absolute', width: 17, height: 17, borderRadius: '50%', top: 1, left: checked ? 16 : 1, background: checked ? 'var(--dsw-alias-label-on-color, currentColor)' : 'var(--dsw-alias-switch-thumb, currentColor)' } }))
       }
-      const onScopeFocus = () => { scopeFocusRef.current = true }
-      const onScopeBlur = event => {
-        const next = event.relatedTarget
-        if (next !== null && next !== undefined && !event.currentTarget.contains(next)) {
-          scopeFocusRef.current = false
-          scopeFocusDesiredRef.current = null
-        }
-      }
-      const onScopeKeyDown = event => {
-        if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return
-        const items = [...event.currentTarget.querySelectorAll('[role=radio]')]
-        if (items.length === 0 || items.every(item => item.disabled)) return
-        event.preventDefault()
-        const currentIndex = Math.max(0, items.indexOf(document.activeElement))
-        let nextIndex
-        if (event.key === 'Home') nextIndex = 0
-        else if (event.key === 'End') nextIndex = items.length - 1
-        else {
-          const delta = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 : -1
-          nextIndex = (currentIndex + delta + items.length) % items.length
-          for (let tries = 0; tries < items.length && items[nextIndex].disabled; tries += 1) nextIndex = (nextIndex + delta + items.length) % items.length
-        }
-        const target = items[nextIndex]
-        if (target.disabled) return
-        target.focus()
-        if (target.getAttribute('aria-checked') !== 'true') target.click()
-      }
-      const section = (title, children, meta) => h('section', { style: { marginTop: 22 } },
-        h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 10, marginBottom: 6 } }, h('h2', { style: { margin: 0, fontSize: 13, fontWeight: 600 } }, title), meta ? h('span', { style: { fontSize: 12, color: T.tertiary } }, meta) : null),
+      const section = (title, children, meta, action, titleId) => h('section', { style: { marginTop: 22 } },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, marginBottom: 6 } },
+          h('h2', { id: titleId, style: { margin: 0, fontSize: 13, fontWeight: 600 } }, title),
+          meta ? h('span', { style: { fontSize: 12, color: T.tertiary } }, meta) : null,
+          action ? h('span', { style: { marginLeft: 'auto' } }, action) : null),
         children)
       const errorBox = field => {
         const error = state.errors[field]
         if (error === undefined) return null
-        const canRetry = state.retry[field] !== undefined && writable && !(field === 'models' && (state.refreshing || !hasPublicRoute || engine.pendingRecovery || engine.catalogPending))
+        const canRetry = state.retry[field] !== undefined && writable && field !== 'models'
         return h('div', { 'data-field-error': field, style: { marginTop: 6, color: T.error, fontSize: 12, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
           h('span', null, v023ErrorText(t, error)),
           canRetry ? h('button', { type: 'button', className: 'dsh-cx023-control dsh-cx023-button', onClick: () => controller.retry(field) }, t('retry')) : null)
       }
       const pending = field => state.pending[field] ? h('span', { style: { marginLeft: 8, fontSize: 11, color: T.tertiary } }, t('pendingWrite')) : null
-      const outcome = engine.lastOutcome
-      const outcomeText = outcome === undefined ? undefined : [
-        t(V023_OUTCOME_KEYS.catalogue[outcome.catalogue] ?? 'catalogueNotRead'),
-        t(V023_OUTCOME_KEYS.selection[outcome.selection] ?? 'selectionPendingVerification'),
-      ].join(' · ')
-      const outcomeDisplay = outcomeText === undefined
-        ? ''
-        : t('outcomeLabel') + ': ' + (engine.recoveryNotice && outcome.selection === 'restored' ? t('recoveredNotice') : outcomeText)
-      const catalogNote = engine.catalogStatus === 'loading'
-        ? t('modelsLoading')
-        : engine.catalogStatus === 'failed'
-          ? (outcome?.catalogue === 'failed' && !engine.recoveryNotice ? '' : t('modelsFailed'))
-          : engine.catalogStatus === 'ready' && hasPublicRoute && visibleIds.length === 0
-            ? t('modelsEmpty')
-            : ''
-      const statusAnnouncement = state.refreshing
-        ? t('fetching')
-        : [outcomeDisplay, catalogNote].filter(Boolean).join(' · ')
       const fieldLabel = field => t(field === 'profile' ? 'fieldProfile' : field === 'models' ? 'fieldModels' : 'fieldCli')
-      const errorSummary = Object.entries(state.errors).map(([field, error]) => `${fieldLabel(field)}: ${v023ErrorText(t, error)}`).join(' · ')
+      const errorSummary = Object.entries(state.errors).map(([field, error]) => `${fieldLabel(field)}: ${field === 'models' ? modelErrorText(t, error) : v023ErrorText(t, error)}`).join(' · ')
       const srOnly = { position: 'absolute', width: 1, height: 1, padding: 0, margin: -1, overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap', border: 0 }
       const refreshTitle = !engine.lock ? t('refreshUnsupported') : !engine.storageOk ? t('refreshStorageUnavailable') : undefined
       const commitCli = () => { if (writable) controller.commitCli() }
-      const collapsible = visibleIds.length > 12
-      const shownIds = collapsible && !engine.modelsExpanded ? visibleIds.slice(0, 8) : visibleIds
-      const scopeAllDisabled = !writable || state.refreshing || !hasPublicRoute || engine.pendingRecovery || state.pending.models === true
-      const scopeCustomDisabled = scopeAllDisabled || engine.catalogPending || engine.confirmedIds.length === 0
-      const scopeDisabled = [scopeAllDisabled, scopeCustomDisabled]
-      const selectedScopeIndex = custom ? 1 : 0
-      const scopeTabbable = !scopeDisabled[selectedScopeIndex] ? selectedScopeIndex : scopeDisabled.findIndex(disabled => !disabled)
+      const collapsible = rowIds.length > 12
+      const shownIds = collapsible && !engine.modelsExpanded ? rowIds.slice(0, 8) : rowIds
       const listId = listIdRef.current
+      const refreshButton = h('button', {
+        type: 'button', className: 'dsh-cx023-control dsh-cx023-button', 'data-dsh-cx-refresh': true,
+        disabled: refreshUnavailable ? true : undefined,
+        'aria-busy': modelsBusy ? 'true' : undefined,
+        'aria-disabled': modelsBusy && !refreshUnavailable ? 'true' : undefined,
+        ...(refreshTitle === undefined ? {} : { title: refreshTitle }),
+        onClick: () => { if (refreshUnavailable || modelsBusy) return; engine.runRefresh() },
+      }, modelsBusy ? t('fetching') : t('fetchModels'))
+      const modelFieldError = state.errors.models
+      const modelsErrorView = (() => {
+        if (engine.pendingRecovery && !modelsBusy) return { text: t('modelsRecoverPending'), error: true, kind: 'recovery' }
+        if (!hasPublicRoute) return null
+        if (engine.fetchFailure !== undefined && !modelsBusy) {
+          const key = engine.fetchFailure === 'lock' ? 'modelsFetchLockFailed' : engine.fetchFailure === 'storage' ? 'modelsFetchStorageFailed' : 'modelsFetchNotApplied'
+          return { text: t(key), error: true, kind: 'fetch' }
+        }
+        if (catalogFailed && !modelsBusy) return { text: t('modelsFetchFailed'), error: true, kind: 'fetch' }
+        if (modelFieldError !== undefined) return { text: modelErrorText(t, modelFieldError), error: true, kind: 'write' }
+        return null
+      })()
+      const routeNote = entries.length === 0 ? t('modelsNoRoutes') : !hasPublicRoute ? t('modelsDelegatedOnly') : undefined
+      const refreshBlockedNote = !writable ? undefined : !engine.lock ? t('refreshUnsupported') : !engine.storageOk ? t('refreshStorageUnavailable') : undefined
+      const needFetch = hasPublicRoute && !refreshUnavailable && unrestricted && !fullEvidence && !modelsBusy && catalogFailed !== true
+      const readonlyHelp = unrestricted ? t('modelsHelpAuto') : t('modelsHelpDisabled')
+      const normalNote = routeNote ?? refreshBlockedNote ?? (needFetch ? t('modelsNeedFetch') : writable ? (unrestricted ? t('modelsHelpAuto') : fullEvidence ? t('modelsHelpDisabled') : t('modelsHelpPartial')) : readonlyHelp)
+      const noteText = modelsErrorView === null ? normalNote : modelsErrorView.text
+      const retryTarget = state.retry.models
+      const retryNeedsFull = Array.isArray(retryTarget) && retryTarget.length === 0
+      const modelsRetryExecutable = writable && hasPublicRoute && !modelsBusy && !engine.pendingRecovery && engine.catalogStatus !== 'failed'
+        && engine.evidenceValid === true && (!retryNeedsFull || fullEvidence)
+      const canRetryModels = modelsErrorView?.kind === 'write' && modelFieldError !== undefined && retryTarget !== undefined && modelsRetryExecutable
+      const politeStatus = !modelsBusy && !engine.pendingRecovery && engine.refreshAnnouncementCount !== undefined
+        ? t('modelsUpdated').replace('{n}', String(engine.refreshAnnouncementCount))
+        : ''
+      // Merge the current visible model error with other field errors, de-duplicated.
+      const alertParts = Object.entries(state.errors).flatMap(([field, error]) => {
+        if (field === 'models') {
+          if (modelsErrorView !== null) return []
+          if (!hasPublicRoute && error.code !== 'models-context-changed') return []
+          return [`${fieldLabel(field)}: ${modelErrorText(t, error)}`]
+        }
+        return [`${fieldLabel(field)}: ${v023ErrorText(t, error)}`]
+      })
+      if (modelsErrorView !== null) alertParts.push(`${fieldLabel('models')}: ${modelsErrorView.text}`)
+      const alertText = [...new Set(alertParts.filter(Boolean))].join(' · ')
+      const lastProtected = id => {
+        if (!isOn(id) || modelsLocked) return false
+        if (unrestricted) return fullEvidence && engine.confirmedIds.length <= 1 && engine.confirmedIds.includes(id)
+        const next = modelIds.filter(item => item !== id)
+        return next.length === 0 || !next.some(item => engine.confirmedIds.includes(item))
+      }
       return frame([
         h('p', { style: { ...desc, marginTop: 6 } }, t('intro')),
         !writable ? h('div', { role: 'status', style: { marginTop: 12, padding: '9px 11px', border: `${T.hairline} solid ${T.border}`, borderRadius: T.radiusSm } }, t('readOnly')) : null,
-        h('div', { role: 'alert', 'aria-live': 'assertive', 'aria-atomic': 'true', 'data-dsh-cx-alert': true, style: srOnly }, errorSummary),
+        h('div', { role: 'alert', 'aria-live': 'assertive', 'aria-atomic': 'true', 'data-dsh-cx-alert': true, style: srOnly }, alertText),
+        h('div', { role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true', 'data-dsh-cx-status': true, style: srOnly }, politeStatus),
         section(t('routeConfig'), h('div', null,
           entries.length === 0 ? h('p', { style: desc }, t('routesEmpty')) : entries.map(([id, route]) => h('div', { key: id, className: 'dsh-cx023-row', style: row },
             h('div', { style: { minWidth: 0 } }, h('div', { style: { fontSize: 14, fontWeight: 550 } }, h('span', { style: { marginRight: 8 } }, route?.displayName ?? id), h('code', { style: { fontSize: 11.5, color: T.tertiary, fontFamily: T.code } }, id)),
               h('div', { style: desc }, t(id === 'codex-cli-work' ? 'routeWorkHelp' : id === 'codex-cli-agent' ? 'routeAgentHelp' : 'routeCustomHelp'))),
             h('span', { style: { fontSize: 11, color: T.tertiary } }, t('configured')))))),
-        section(`${t('models')} · ${custom ? t('modelsCustomCount').replace('{n}', String(scopeIds.length)) : t('modelsAllCount').replace('{n}', String(engine.confirmedIds.length))}`, h('div', null,
-          h('div', { className: 'dsh-cx023-scope', style: { padding: '10px 0', borderBottom: `${T.hairline} solid ${T.border}` } },
-            h('span', { id: modelsHelpId, style: { flex: '1 1 180px', ...desc, marginTop: 0 } }, custom ? t('modelsCustomHelp') : t('modelsAllHelp'), pending('models')),
-            h('div', { ref: setScopeNode, role: 'radiogroup', 'aria-label': t('modelScopeLabel'), 'aria-describedby': modelsHelpId, className: 'dsh-cx023-segmented', onKeyDown: onScopeKeyDown, onFocus: onScopeFocus, onBlur: onScopeBlur, style: { background: `var(--dsw-alias-interactive-bg-hover, ${T.cardFill})` } },
-              radio(!custom, t('modelsAll'), () => { scopeFocusDesiredRef.current = 'all'; if (custom) controller.setAllModels() }, scopeAllDisabled, scopeTabbable === 0),
-              radio(custom, t('modelsCustom'), () => { scopeFocusDesiredRef.current = 'custom'; if (!custom) controller.setCustomFromCatalog() }, scopeCustomDisabled, scopeTabbable === 1)),
-            h('button', { type: 'button', className: 'dsh-cx023-control dsh-cx023-button', disabled: refreshDisabled, title: refreshTitle, onClick: () => engine.runRefresh() }, state.refreshing ? t('fetching') : t('fetchModels'))),
-          h('div', { role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true', 'data-dsh-cx-status': true, style: { ...desc, marginTop: statusAnnouncement === '' ? 0 : 8 } }, statusAnnouncement),
-          (entries.length === 0 ? t('modelsNoRoutes') : !hasPublicRoute ? t('modelsDelegatedOnly') : '')
-            ? h('p', { style: desc }, entries.length === 0 ? t('modelsNoRoutes') : t('modelsDelegatedOnly')) : null,
-          visibleIds.length > 0
-            ? h('div', { id: listId }, shownIds.map(id => h('div', { key: id, className: 'dsh-cx023-row', style: row },
-              h('div', { style: { minWidth: 0 } }, h('code', { style: { fontFamily: T.code, fontSize: 13.5 } }, id), !engine.confirmedIds.includes(id) ? h('span', { style: { ...desc, display: 'block' } }, t('modelSeenEarlier')) : null),
-              h('div', { className: 'dsh-cx023-side' }, sw(enabled(id), `${t('enableModelPrefix')} ${id}`, () => controller.toggleModel(id), id, modelsLocked))))) : null,
+        section(t('models'), h('div', { role: 'group', 'aria-labelledby': modelsTitleId, 'aria-describedby': modelsHelpId, 'data-dsh-cx-models': true },
+          h('div', { id: modelsHelpId, className: 'dsh-cx023-models-note', 'data-dsh-cx-note': modelsErrorView === null ? 'help' : 'error', style: { color: modelsErrorView === null ? T.secondary : T.error } },
+            h('span', null, noteText),
+            canRetryModels ? h('button', { type: 'button', className: 'dsh-cx023-link', onClick: () => controller.retry('models') }, t('retry')) : null),
+          rowIds.length > 0 ? h('div', { id: listId }, shownIds.map(id => {
+            const checked = isOn(id)
+            const unavailableHistorical = unrestricted && !checked && fullEvidence && !engine.confirmedIds.includes(id)
+            const soft = unavailableHistorical ? true : lastProtected(id)
+            const softReason = unavailableHistorical ? unavailableId : soft ? keepOneId : undefined
+            const softTitle = unavailableHistorical ? t('modelUnavailable') : soft ? t('modelKeepOne') : undefined
+            return h('div', { key: id, className: 'dsh-cx023-row', style: row },
+              h('div', { style: { minWidth: 0 } }, h('code', { style: { fontFamily: T.code, fontSize: 13.5 } }, id)),
+              h('div', { className: 'dsh-cx023-side' }, sw(checked, `${t('enableModelPrefix')} ${id}`, () => controller.toggleModel(id), id, modelsLocked, softReason, soft, softTitle)))
+          })) : null,
           collapsible ? h('div', { style: { padding: '10px 0', borderBottom: `${T.hairline} solid ${T.border}` } },
-            h('button', { type: 'button', className: 'dsh-cx023-link', 'aria-expanded': engine.modelsExpanded, 'aria-controls': listId, onClick: () => { engine.modelsExpanded = !engine.modelsExpanded; forceView() } }, engine.modelsExpanded ? t('modelsShowLess') : t('modelsShowAll').replace('{n}', String(visibleIds.length)))) : null,
-          errorBox('models'))),
+            h('button', { type: 'button', className: 'dsh-cx023-link', 'aria-expanded': engine.modelsExpanded, 'aria-controls': listId, onClick: () => { engine.modelsExpanded = !engine.modelsExpanded; forceView() } }, engine.modelsExpanded ? t('modelsShowLess') : t('modelsShowAll').replace('{n}', String(rowIds.length)))) : null,
+          h('span', { id: keepOneId, style: srOnly }, t('modelKeepOne')),
+          h('span', { id: unavailableId, style: srOnly }, t('modelUnavailable'))
+        ), undefined, refreshButton, modelsTitleId),
         section(t('profile'), h('div', null,
           h('div', { className: 'dsh-cx023-row', style: row },
             h('div', { style: { minWidth: 0 } }, h('div', { style: { fontSize: 14, fontWeight: 550 } }, t('thirdPartyProfile'), pending('profile')), h('div', { id: profileHelpId, style: desc }, t('thirdPartyProfileHelp'))),

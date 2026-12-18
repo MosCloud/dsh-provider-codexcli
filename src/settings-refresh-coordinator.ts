@@ -70,7 +70,12 @@ export interface RefreshCoordinatorOptions {
   readonly now?: () => number
   readonly createToken?: () => number
   readonly lock?: RefreshLock
-  readonly onCatalog?: (models: readonly string[]) => void
+  /**
+   * Called after a valid catalogue read and before restore. May await a fresh
+   * describe to prove the result is a complete (not externally filtered)
+   * catalogue for this lift token. `token` is the token this refresh wrote.
+   */
+  readonly onCatalog?: (models: readonly string[], meta?: { readonly token: number; readonly revision?: number }) => void | Promise<void>
   readonly requireLock?: boolean
   /** False for agent-only/zero-route profiles: refresh must neither read nor lift. */
   readonly canRefresh?: (snapshot?: SettingsSnapshot) => boolean
@@ -220,16 +225,16 @@ export class SettingsRefreshCoordinator {
 
   private async runLocked(): Promise<RefreshOutcome> {
     const lock = this.options.lock
-    if (lock === undefined && this.options.requireLock === true) return { catalogue: 'not-read', selection: 'not-applied' }
+    if (lock === undefined && this.options.requireLock === true) return { catalogue: 'not-read', selection: 'not-applied', failure: 'lock' }
     this.controller.beginRefreshWindow()
     if (lock === undefined) { try { return await this.run() } finally { this.controller.endRefreshWindow() } }
     let release: (() => void) | undefined
     try { release = await lock.acquire(`dsh-codexcli-refresh:${this.options.ns}`, this.abort.signal) }
-    catch { this.controller.endRefreshWindow(); return { catalogue: 'not-read', selection: 'not-applied' } }
-    if (release === undefined || this.disposed) { this.controller.endRefreshWindow(); release?.(); return { catalogue: 'not-read', selection: 'not-applied' } }
+    catch { this.controller.endRefreshWindow(); return { catalogue: 'not-read', selection: 'not-applied', failure: 'lock' } }
+    if (release === undefined || this.disposed) { this.controller.endRefreshWindow(); release?.(); return { catalogue: 'not-read', selection: 'not-applied', failure: this.disposed ? undefined : 'lock' } }
     if (this.options.canRefresh !== undefined && !this.options.canRefresh()) {
       this.controller.endRefreshWindow(); release?.()
-      return { catalogue: 'not-read', selection: 'not-applied' }
+      return { catalogue: 'not-read', selection: 'not-applied', failure: 'rejected' }
     }
     try { return await this.run() }
     finally {
@@ -242,6 +247,7 @@ export class SettingsRefreshCoordinator {
     let marker: RefreshMarker | undefined
     let key = ''
     let lifted = false
+    let liftRevision: number | undefined
     let recovered: RefreshOutcome | undefined
     let recoveryMarker: RefreshMarker | undefined
     try {
@@ -283,7 +289,7 @@ export class SettingsRefreshCoordinator {
         // Marker is written only after the exclusive drain, from the exact
         // snapshot/revision that the lift will use. Only a persisted marker can
         // create a recovery obligation; a failed write has not issued a lift.
-        this.storage.setItem(key, JSON.stringify(candidate))
+        try { this.storage.setItem(key, JSON.stringify(candidate)) } catch { throw new Error('storage-write-failed') }
         marker = candidate
         const ops = previousModels.length === 0
           ? [{ op: 'set' as const, path: ['refreshToken'], value: token }]
@@ -293,17 +299,17 @@ export class SettingsRefreshCoordinator {
           && (previousModels.length === 0 || snapshot.modelsOrigin === 'explicit')
         let reply: Awaited<ReturnType<ExclusiveIO['mutate']>>
         try { reply = await io.mutate(ops, current.revision) } catch { reply = { ok: false } }
-        if (reply.ok && owns(reply.value)) { lifted = true; return }
+        if (reply.ok && owns(reply.value)) { lifted = true; liftRevision = reply.value.revision; return }
         // A lost/thrown ACK or a carrier error does not disprove that the Host
         // committed the lift. Re-read inside the same exclusive lease; if the
         // token + explicit [] prove ownership, continue this transaction to
         // catalog read and restore instead of abandoning a lifted document.
         let checked: SettingsSnapshot
         try { checked = await io.describe() } catch { throw new Error('lift-not-verified') }
-        if (owns(checked)) { lifted = true; return }
+        if (owns(checked)) { lifted = true; liftRevision = checked.revision; return }
         throw new Error(reply.ok ? 'lift-not-observed' : (reply.error?.code ?? 'lift-failed'))
       })
-    } catch {
+    } catch (error) {
       if (recovered !== undefined) return recovered
       if (recoveryMarker !== undefined) {
         return { catalogue: 'not-read', selection: 'restore-failed', recoveryRequired: true, previousModels: [...recoveryMarker.previousModels] }
@@ -319,19 +325,21 @@ export class SettingsRefreshCoordinator {
             const check = await io.describe()
             if (check.value.refreshToken !== pendingMarker.token) {
               this.invalidateMarker(key, pendingMarker)
-              return { catalogue: 'not-read' as const, selection: 'not-applied' as const }
+              return { catalogue: 'not-read' as const, selection: 'not-applied' as const, failure: 'rejected' as const }
             }
             const selection = await this.restoreWithIO(io, key, pendingMarker)
             return outcomeWithRecovery({ catalogue: 'not-read' as const, selection }, pendingMarker)
           })
         } catch { /* keep marker for recheck */ }
       }
+      const message = error instanceof Error ? error.message : String(error)
+      const failure = message === 'storage-unreadable' || message === 'storage-write-failed' ? 'storage' as const : 'rejected' as const
       return marker === undefined
-        ? { catalogue: 'not-read', selection: 'not-applied' }
+        ? { catalogue: 'not-read', selection: 'not-applied', failure }
         : { catalogue: 'not-read', selection: 'pending-verification', recoveryRequired: true, previousModels: [...marker.previousModels] }
     }
     if (recovered !== undefined) return recovered
-    if (!lifted || marker === undefined) return { catalogue: 'not-read', selection: 'not-applied' }
+    if (!lifted || marker === undefined) return { catalogue: 'not-read', selection: 'not-applied', failure: 'rejected' }
     const liftedMarker = marker
 
     let catalogue: RefreshOutcome['catalogue'] = 'read'
@@ -340,7 +348,7 @@ export class SettingsRefreshCoordinator {
       if (read.ok && Array.isArray(read.models)
         && read.models.every(id => typeof id === 'string' && id.length > 0 && id.trim() === id)
         && new Set(read.models).size === read.models.length) {
-        this.options.onCatalog?.([...read.models])
+        await this.options.onCatalog?.([...read.models], { token: liftedMarker.token, ...(liftRevision === undefined ? {} : { revision: liftRevision }) })
       } else if (read.ok && read.models === undefined) {
         // A read-only probe may only confirm reachability; no candidate set to submit.
       } else catalogue = 'failed'

@@ -95,6 +95,8 @@ export interface RefreshOutcome {
   readonly recoveryRequired?: boolean
   /** Original selection from the matching marker, when known. */
   readonly previousModels?: readonly string[]
+  /** Why an active fetch was not applied (no recovery obligation implied). */
+  readonly failure?: 'lock' | 'storage' | 'rejected'
 }
 export function describeOutcome(outcome: RefreshOutcome): readonly string[] {
   return [`catalogue:${outcome.catalogue}`, `selection:${outcome.selection}`]

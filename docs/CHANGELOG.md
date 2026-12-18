@@ -3,61 +3,102 @@
 ## 0.2.3
 
 - Replaced the settings page with the **Flat Ledger** production UI and an embedded tested
-  runtime. There is no Save/Revert draft: Profile, model scope/model switches commit on
-  click, while the CLI path commits on Enter or blur (a typing pause writes nothing). Fields
-  show per-field pending/localized errors and retry, reconcile unknown outcomes by
-  re-reading, and roll back rejected writes. The public header and exact version span show
-  in loading, ready, failure and read-only states; the Profile switch, CLI input and scope
-  radiogroup carry per-instance `aria-describedby` help links. The legacy Section, ModelPicker,
-  draft state machine and old refresh helpers were removed; the production slot registers
-  the new section directly behind the existing render boundary.
-- Added pure TypeScript settings modules embedded into `client.js` at build time:
-  `settings-controller` (single serial writer, intent generations/baselines, optimistic
-  fields, CLI draft/base, exclusive lease/draining, refresh window, model-context
-  validation), `settings-refresh` (strict/legacy markers, restore decisions, two-axis
-  outcomes), `settings-refresh-coordinator` (Web Locks, atomic lift, restore retry,
-  startup recovery, token-bound refresh outcomes, tombstones/pending invalidation) and
-  `settings-client-bridge` (exact namespace/revision/writable/origin mapping, gateway
-  carrier error normalization, dynamic catalog reading). `npm run build` regenerates the
-  single embedded runtime region and a read-only gate checks it is current.
-- Refresh now uses a cross-tab Web Lock and a recovery marker before lifting: a Custom
-  selection atomically writes `models: []` plus a new `refreshToken`, while an already-All
-  selection writes only `refreshToken` (never an extra `models` write). While waiting/running, model editing is blocked, Profile stays
-  writable and CLI commits are deferred until restore. Passive tabs protect a foreign lift
-  from the marker, wait on the same lock and recover interrupted work; explicit All writes
-  check shared storage so leftover markers cannot overwrite a deliberate selection.
-  Completed markers become tombstones when removal fails, and unresolved invalidation blocks
-  dangerous explicit All writes until storage recovers. Recovery never overwrites unknown
-  tokens or unknown-origin/dynamic `__jsExpr` model config; this protects recovery only,
-  not ordinary user edits. v0.2.2 legacy markers (fractional
-  tokens and All-mode empty arrays) are decoded conservatively; stale valid legacy markers
-  do not lock the page.
-- Catalogue refresh is now generation-aware: `ModelCatalog.refresh()` reports whether a
-  fresh non-empty snapshot committed and `invalidate()` drops stale cache/generation on
+  runtime. There is no Save/Revert draft: Profile and model switches commit on click, while
+  the CLI path commits on Enter or blur (a typing pause writes nothing). Fields keep
+  localized errors/retries separate; Profile has a pending state while model switches use
+  optimistic updates and roll back rejected writes without a separate pending label. Unknown
+  outcomes are reconciled by re-reading. The public header and exact version span render in loading, ready,
+  failure and read-only states. The legacy Section, ModelPicker, draft state machine, old
+  refresh helpers and the All/Custom scope controls were removed.
+- **Model control simplified to one switch per model.** The persisted meaning is unchanged
+  (`models: []` is unrestricted, including future models; a non-empty array is an explicit
+  allowlist), but the UI no longer exposes All/Custom radios or counts. Turning a model off
+  from `[]` writes the complete catalogue minus that id; enabling the last missing model
+  normalizes to `[]` only with a trustworthy complete catalogue for the same context and
+  refresh-token generation, carried as an `enable` proof through first write, conflict retry
+  and manual retry (a stale proof cancels with zero writes and never falls back to another
+  target). Disabling from `[]` carries the symmetric `disable` proof so a stale retry can
+  never silently disable a newly discovered model. At least one confirmed available model
+  remains; the last switch is focusable `aria-disabled` with a described reason. Under `[]`
+  a historical row outside the complete catalogue stays in place OFF and non-operable
+  (“当前不可用”); explicit cached models can be re-enabled without becoming confirmed.
+- **Stable inventory and quieter feedback.** Displayed rows come from a stable inventory
+  separate from catalogue evidence; ordinary switches never reload the catalogue, reorder
+  rows, insert a loading/hint row or drop focus. A failed read keeps rows and selection,
+  invalidates confirmation and locks switches; a full success clears stale model write
+  errors and retries. The fixed note shows one state-driven sentence: “新模型也会自动启用。”
+  for `[]`, “关闭的模型不会出现在对话的模型列表中。” for complete explicit evidence,
+  “获取可用模型，查看其他选项。” for partial evidence, with recovery/catalogue/route
+  explanations replacing the same slot by priority. Normal successful outcomes are silent
+  visually; only the polite sr-only status announces the count from the active complete
+  fetch, never recomputed from a later filtered read. The old per-row seen/unconfirmed
+  hint, visible catalogue-loading line, refresh-result jargon and All/Custom copy are gone.
+- **Refresh correctness hardened.** Refresh uses Web Locks and a recovery marker before
+  lifting with `models: [] + new refreshToken` (only the token when already `[]`). A full
+  catalogue candidate is committed only after a fresh describe proves the Host was still
+  unrestricted with the same routes/token and an unchanged revision; revision changes
+  with a final `[]` (external `[A,B] → []` ABA) retry the actual probe once, then downgrade
+  to partial evidence or fail. A candidate whose fresh describe fails is reported as a
+  failed catalogue even though restore still runs. Suspicious filtered results never
+  overwrite trusted complete evidence. Failed/invalidated/empty probes never grant
+  normalization, and failed refresh from `[]` preserves the three-row display.
+  `RefreshOutcome` now carries optional `failure: lock | storage | rejected` for active
+  fetches that never applied; engine and UI distinguish “未能获取模型，请重试。”, lock and
+  storage causes, clear on next successful fetch, and never show a model-write retry for a
+  fetch failure. A newer write error clears the older fetch failure; stale write
+  errors/retries are revoked on CLI/route/token context changes while a context conflict
+  genuinely raised by the current write stays announced. The assertive alert merges and
+  de-duplicates current model errors with other field errors (including when Agent-only
+  routes make the model section inapplicable). Inline Retry is rendered only when the
+  visible error is a write error and the retry is currently executable.
+- **Recovery and refresh:** cross-tab Web Lock critical section; passive tabs protect a
+  foreign lift, wait on the same lock, then silently re-confirm under the new token
+  generation before unlocking; Profile stays writable and CLI commits are deferred. Lost
+  ACK/lift reconcile via fresh describe; resolved restore without a catalogue read drops
+  stale evidence and silently confirms once before edits unlock. v0.2.2 legacy markers
+  (fractional tokens and All-mode empty arrays) decode conservatively; completed markers
+  become tombstones when removal fails; unresolved invalidation blocks normalization to
+  `[]` until durable cleanup succeeds. Recovery never overwrites foreign non-empty
+  selections, unknown tokens, or unknown-origin/dynamic `__jsExpr` model config; this
+  protection is for recovery only, not ordinary user edits. A real catalogue read or full
+  candidate-verification failure invalidates evidence and locks switches until retry;
+  `not-read` restores re-confirm silently. A fetch that never applied (Host-rejected lift,
+  lock acquisition failure, marker persistence failure) only reports its reason, creates no
+  recovery obligation and leaves an existing valid list/selection editable.
+- **Catalogue generation and bounded cold start:** `ModelCatalog.refresh()` reports whether
+  a fresh non-empty snapshot committed and `invalidate()` drops stale cache/generation on
   `codexBin` changes; the settings catalogue read awaits the token-bound refresh outcome
-  (even when delayed) and never reports old cache as fresh after a failure. Cold/corrected
+  even when delayed and never reports old cache as fresh after a failure. Cold/corrected
   CLI starts share one bounded 6 s startup + catalogue wait, fail honestly with `SERVER`,
   and recover without waiting for a chat turn. Agent `listModels()` still returns `[]`
   without starting a child.
-- Added keyboard and accessibility behavior: labelled radio group with arrow/Home/End and
-  roving focus (with focus rescue across catalogue rereads), persistent polite status and
-  assertive alert regions, localized error field names, focus-visible rings, distinct
-  ON/OFF switch tokens in both themes, long model-list collapse (>12 → first 8), responsive
-  container/viewport rules for 720/430 px, and context-scoped known-model cache. Added
-  real Chromium + isolated DSH + fake Codex acceptance (52 checks, plus 6 real-Chromium control-style checks) covering immediate
-  writes, rejection rollback, theme/viewport layouts, model-picker Work filtering/Agent
-  hiding, live two-tab Web Lock refresh, recovery, reconnect, CLI A→B→invalid→A and cold
-  catalogue failure/recovery. The model-scope control is now a
-  native-looking segmented pill (translucent track, raised layer-1 selected pill with `elevation-soft`,
-  interactive hover label) and Fetch available models / inline Retry use the native outline-button
-  recipe (28 px, radius 8, transparent fill, inset hairline `--dsh-button-outline-color`, native
-  hover/active fill, 0.4 disabled opacity), matching the settings header's Open config file button.
-
-- Added offline v0.2.3 probes for controller/events, refresh decisions, coordinator,
-  bridge, two-tab integration, catalogue refresh/bounded startup and real ReactDOM/jsdom
-  UI (533 assertions total; 403 wired into verify), rewrote d0 source smoke/injection negative controls and migrated
-  v020 Agent UI/activity/integration and model-policy regressions. `npm run verify` now
-  has 38 steps; live probes still require explicit model/CLI authorization.
+- **Accessibility and visual details:** native button `role=switch` rows, last-model and
+  unavailable reasons via per-instance `aria-describedby`, busy refresh uses the same
+  focusable outline button with `aria-busy`/`aria-disabled` (never placed on the model group),
+  persistent polite/assertive live regions, focus-visible rings, distinct ON/OFF switch
+  tokens in both themes, long model-list collapse (>12 → first 8; toggling keeps it
+  expanded), responsive container/viewport rules for 720/430 px. The outline button
+  (28 px, 12 px/18 px type, radius 8, transparent fill, inset hairline
+  `--dsh-button-outline-color`, native hover/active fill, 0.4 disabled opacity) matches the
+  settings header's native button.
+- Added/updated offline v0.2.3 probes: controller 31, controller events 19, refresh 13,
+  refresh coordinator 68, client bridge 19, two-tab integration 21, catalogue refresh 13
+  and real ReactDOM/jsdom production UI 480 — **664 assertions** total; 514 are wired into
+  `npm run verify` (UI 480 + integration 21 + catalogue 13), the other 150 controller/
+  refresh/coordinator/bridge assertions are standalone. Probes cover enable/disable proof
+  truth tables, last-confirmed protection, inventory/cache behaviour, read policy, delayed
+  and failed probes, fresh-describe token/revision verification, ABA retries, lost-ACK
+  re-confirmation, failure preservation, multi-tab protection, no stale retries/copy,
+  layout-stable note states and error-source binding. `npm run verify` remains 38 steps;
+  live probes still require explicit model/CLI authorization. Real isolated DSH rc4 +
+  fake Codex Chromium acceptance was rerun and archived separately from the shipped gate:
+  basic 18, advanced 15, refresh/two-tab 12, control geometry 7 and new model-section S5 43
+  = **95 PASS**, including 1440/430 []↔explicit row-Y/section-height stability, fresh-browser
+  explicit [A,B] first read (only A/B, zero writes; C appears OFF only after full fetch), English
+  error-note wrapping, light/dark OFF pixels, keyboard Tab/Space/Enter, focused busy buttons,
+  passive-tab wait DOM, native Host rejection + inline retry, real catalogue failure, startup
+  recovery and the rebuilt [] local demo. Demo catalogue cache uses its own
+  `dsh-codexcli-demo.catalogue.v2:` prefix; same-origin jsdom isolation regression 10 PASS (default and cleared CLI paths).
 
 ## 0.2.2
 

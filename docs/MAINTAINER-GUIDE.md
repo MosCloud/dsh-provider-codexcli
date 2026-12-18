@@ -91,33 +91,71 @@
   模块 `src/settings-{controller,refresh,refresh-coordinator,client-bridge}.ts` 由
   `scripts/embed-client-runtime.mjs` 嵌入 `client.js` 唯一生成区；`check-client-runtime.mjs`
   只读核对嵌入区与当前源码一致。生产 `settings.section` slot 直接注册 Flat Ledger，旧
-  Section/ModelPicker/旧刷新实现已删除；不要按旧 `change`/保存/全量刷新锁的描述改代码。
+  Section/ModelPicker/旧刷新实现以及 All/Custom radio、`setAllModels`、`setCustomFromCatalog`、
+  旧 scope 焦点救援和对应 CSS/文案已删除；不要恢复“全部｜自选”表达或按旧
+  `change`/保存/全量刷新锁的描述改代码。
 - `injectThirdPartyProfile` 缺省值在 UI 与 runtime 都视为 `false`；关闭时点击写入显式
-  `set false`，开启写入显式 `set true`，不要改成 `unset` 或依赖 `change` baseline。Profile、
-  模型范围 radio 与模型 switch 点击即走 controller 串行写；CLI 文本由本地 draft 保存，只有 Enter
-  或失焦（含 IME composition 结束后）才 `commitCli()`，输入停顿不写。
-- Model scope：`models: []` 为 All；非空为显式 Custom。从 All 关闭任一模型写入剩余显式列表，
-  重开保持显式、不归一为 `[]`；选 All 写 `[]`；最后一个已确认模型禁止关闭。历史未确认 id 仍可
-  移除，known cache 按 routes+CLI 上下文写入浏览器 `localStorage`，不是配置真源。
+  `set false`，开启写入显式 `set true`，不要改成 `unset` 或依赖 `change` baseline。Profile
+  与模型 switch 点击即走 controller 串行写；CLI 文本由本地 draft 保存，只有 Enter 或失焦
+  （含 IME composition 结束后）才 `commitCli()`，输入停顿不写。
+- 模型语义：`models: []` 为不限制（含未来新增模型）；非空为显式列表。UI 每个模型一个
+  `role=switch`，行来自稳定 inventory（按 routes+CLI 上下文缓存到浏览器
+  `localStorage: dsh-codexcli.catalogue.v2:<context>`，仅显示缓存非配置真源），与最近确认证据
+  分开。普通切换不重读目录、不重排、不插加载/提示行；`[]` 下不在确认集合的历史行保持原位
+  OFF 且非操作（aria-disabled+原因“当前不可用”），显式模式下缓存模型可重新开启但不算确认。
+- 证明与归一：从 `[]` 关闭写入完整目录减去 id，必带 `{action:'disable',id,contextKey,generation}`
+  proof；主动开启最后缺失项仅在可信完整证据、无 pending invalidation/recovery、baseline∪id
+  恰等于完整目录时生成 `target: []` + `{action:'enable',...}` proof。proof 必须随 intent 保存并
+  原样用于首写、conflict 重试和手动 retry；失效时零写报错，不能降级成其他显式集合。挂载、刷新
+  完成、外部同步、缓存都不得自动归一。至少保留一个已确认可用模型；最后一个用 focusable
+  `aria-disabled` + title + `aria-describedby` 原因 + handler 守卫，不能用原生 disabled 让它
+  从 Tab 顺序消失。`src/settings-controller.ts` 的 `clearFieldError` 用于成功获取或上下文切换
+  后清旧模型错误/重试，但当前真实上下文冲突（`models-context-changed`）要保留。
 - Refresh 是**跨标签局部锁**：持 `dsh-codexcli-refresh:llm-codex-cli` Web Lock 才执行；等待/运行
-  期间只锁模型编辑，Profile 仍可写，CLI 提交延后到 restore；不要恢复旧版整页全锁或旧
-  `syncRestoredAfterChange` 文案。Custom 的 lift 原子写 `models: [] + refreshToken`；原本 All
-  只写 `refreshToken`。Coordinator 在 lift 前写恢复 marker，token 绑定；completed marker 尽量
-  删除，删除失败写 tombstone；无法清除 invalidation 时显式 All 写入被拒绝。恢复只在不覆盖
-  外部非空选择、未知 token 或来源不明/动态 `__jsExpr` 模型配置时进行；这不限制用户主动编辑。
+  期间只锁模型编辑，Profile 仍可写，CLI 提交延后到 restore。lift 原子写 `models: [] +
+  refreshToken`（本来 `[]` 只写 token）；Coordinator 在 lift 前写恢复 marker，token 绑定；
+  completed marker 尽量删除，删除失败写 tombstone；无法清除 invalidation 时归一 `[]` 写入被拒绝。
+  恢复只在不覆盖外部非空选择、未知 token 或来源不明/动态 `__jsExpr` 模型配置时进行；这不限制
+  用户主动编辑。刷新恢复（resolved）若未读目录，必须丢弃旧证据并静默确认一次后才解锁编辑。
+- 完整目录核验：`onCatalog` 必须再读一次 fresh describe，只有同一 context/token、final
+  `models: []` 且 revision 等于本轮 lift baseline 时才提交 full evidence；final 非空只 partial；
+  revision 变了（含外部 `[A,B] → []` ABA）最多从 fresh.revision 实际重读一次，再不稳则 failed，
+  不提交第三次过滤读。原 full 候选只在 fresh 证明失败时判失败，coordinator 仍需继续 restore。
+  主动 refresh 未应用（Host 拒绝/锁请求失败/marker 存储失败）在 `RefreshOutcome.failure` 区分
+  lock/storage/rejected，UI 必须给出简短失败反馈而不是正常说明；它不制造恢复义务、不锁有效
+  清单，且只能通过获取按钮重试，绝不能绑定到 `controller.retry('models')` 的写入重试。
+- 模型错误呈现：`modelsErrorView.kind` 必须区分 recovery/fetch/write；只有可见错误是 write 且 retry
+  目标当前可执行时才渲染 inline Retry。新模型写入失败清旧 fetchFailure；旧 CLI/route/token
+  上下文的写入错误与 retry 要撤销，但当前写入真正触发的 context conflict 要继续在 assertive
+  alert 公告。assertive 摘要合并当前模型错误与其他字段错误并去重；无公开路由时过滤旧模型错误。
+  成功公告绑定本次主动获取 full evidence 的固定 count，不从后续 `confirmedIds.length` 重算；
+  token/context/selection 变化、过滤/被动读取和失败都要清空。固定说明位只显示优先级最高的一句
+  （恢复 > fetchFailure > catalogFailed > write error > 正常说明）；只读时用非操作型帮助，
+  无 Web Locks/存储不可用显示真实原因，Agent-only/零路由显示路由说明。
 - Host 目录刷新必须可等待、可判失败：`ModelCatalog.refresh()` 返回 boolean，`invalidate()`
   递增代际并丢弃在途旧结果；`settingsRefresh` 绑定 token 代际（不是固定时间窗），adapter
   `listModels()` 等待 fresh probe，失败后可在共享 6 s 预算内 `ensureServer` 重试，仍失败抛
   `SERVER` 而不是返回旧缓存；bounded 必须惰性检查预算，耗尽后不得再调用 `ensureServer`。
   Agent `listModels()` 仍先返回 `[]`，零启动、零等待。
-- 设置控件必须受 `!writable` 与对应 pending/lock 状态控制；Profile 帮助文本、CLI 输入与模型
-  范围 radiogroup 都用每实例唯一（`React.useId` 或等价）的 `aria-describedby` 指向真实说明节点；
-  改文案不要丢掉该关联。ON/OFF switch 用主题 token（OFF track 用 border-l3/border-l4，
-  knob 用 switch-thumb/label-on-color），不要退回与背景同色的 `cardFill`。
-- 单选 radiogroup 支持方向键/Home/End 与 roving tabindex；目录重读使选中 radio 临时 disabled 时，
-  通过 `scopeFocusRef`/`scopeFocusDesiredRef` 与 document focusin/pointerdown 跟踪把焦点救援到可用
-  radio，并在恢复后回到目标。不要只依赖 jsdom 的 blur 顺序，真实 Chrome 的 pending 禁用时序已在
-  本地 Chromium 验收中暴露过问题。
+- 设置控件必须受 `!writable` 与对应 pending/lock 状态控制；Profile 帮助、CLI 输入与模型组
+  （标题 h2 + 固定说明位）都用每实例唯一（`React.useId` 或等价）的 `aria-id` 关联；模型 switch
+  的最后一项/不可用原因也用实例唯一 sr-only id；不要丢掉 aria-describedby。Refresh 忙碌
+  时同一个 outline button 节点切到「获取中…」+ `aria-busy="true"` + `aria-disabled="true"` 且
+  不原生 disabled，保持焦点并 handler 防重入；`aria-busy` 不在模型组/说明位。ON/OFF switch
+  用主题 token（OFF track 用 border-l3/border-l4，knob 用 switch-thumb/label-on-color），不要
+  退回与背景同色的 `cardFill`。
+- 键盘/读屏：模型行是原生 button `role=switch`，Enter/Space 原生激活；最后已确认和 `[]` 下
+  历史不可用行用 aria-disabled 可聚焦+原因关联+handler 守卫（鼠标/Enter/Space 零写），全局锁才
+  用原生 disabled。常驻 sr-only polite status 只在主动成功获取后播报固定数量；assertive alert
+  承载合并错误。长列表 >12 先显示 8 项，展开后切换开关不收起；固定说明位 min-height 不裁切，
+  英文/中文状态句切换不得移动模型行（真实坐标由 S5 Chromium 验收）。
+- `scripts/check-locale.mjs` 检查双语键集合、重复键及英文混入中文（当前 zh/en 各 69 键）。
+  `d0-client-render-smoke.mjs` 与 `d0-inject-check.mjs` 是源级/反向注入守卫，**不运行 React**；
+  真正挂载生产 slot 的语义与交互由 `v023-ui-react-check.mjs`（真实 ReactDOM + jsdom，假
+  Host/models/storage/Web Locks，当前 480 项）覆盖；真实浏览器与隔离 DSH 的验收脚本属于本地
+  开发区证据，不是默认 verify 步骤。模型控件按 `role=switch` + `aria-label`（`启用模型 <id>`、
+  `第三方 Profile 提示词注入`）或控件身份定位，不要依赖固定位置或 `checkboxes[0]`；新增文案
+  不要硬编码布局顺序；`tests/v023-ui-react-check` 禁止 stderr 噪声。
 - `scripts/check-locale.mjs` 检查双语键集合、重复键及英文混入中文。`d0-client-render-smoke.mjs`
   与 `d0-inject-check.mjs` 现在是源级/反向注入守卫，**不运行 React**；真正挂载生产 slot 的语义与
   交互由 `v023-ui-react-check.mjs`（真实 ReactDOM + jsdom，假 Host/models/storage/Web Locks）
