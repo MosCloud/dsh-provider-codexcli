@@ -10,9 +10,12 @@
 //      node probe/scripts/9b-upgrade-compat-check.mjs --live
 import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { CodexAppServer } from '../../lib/appserver.js'
 import { CodexChatAdapter } from '../../lib/adapter.js'
+import { BindingStore } from '../../lib/binding-store.js'
+import { PlacementManager } from '../../lib/placement-manager.js'
+import { SessionCoordinator } from '../../lib/session-coordinator.js'
 import { codexBin, codexCliVersion } from '../../scripts/lib/codex-bin.mjs'
 import { createIsolatedCodexHome } from '../../scripts/lib/codex-probe-home.mjs'
 
@@ -22,7 +25,13 @@ const USAGE = `Usage:
   node probe/scripts/9b-upgrade-compat-check.mjs --self-test   no model call, no CLI start
   node probe/scripts/9b-upgrade-compat-check.mjs --live        one real turn in a temporary CODEX_HOME`
 
-function makeRuntime(server, { cwd = CWD, idleRecycleMs = 600_000, threadSection = SECTION } = {}) {
+function makeRuntime(server, {
+  cwd = CWD, idleRecycleMs = 600_000, threadSection = SECTION,
+  sessionCoordinator, placementManager,
+} = {}) {
+  if (threadSection !== '' && (sessionCoordinator === undefined || placementManager === undefined)) {
+    throw new Error('section filing needs both sessionCoordinator and placementManager in the runtime')
+  }
   return {
     cwd: () => cwd,
     idleRecycleMs: () => idleRecycleMs,
@@ -30,14 +39,31 @@ function makeRuntime(server, { cwd = CWD, idleRecycleMs = 600_000, threadSection
     enabledModels: () => [],
     threadSection: () => threadSection,
     sessionSurface: () => ({ mode: 'read-only', cwd }),
+    sessionCoordinator,
+    placementManager,
+    bindingsReady: async () => {},
     ensureServer: async () => server,
     serverStopNotice: () => undefined,
   }
 }
 
+// The live probe and its self-test share this wiring so a runtime that quietly
+// drops the placement manager cannot turn the group assertions into a false CLI
+// regression again.
+function makePlacementRuntime(server, bindingStore) {
+  const sessionCoordinator = new SessionCoordinator(bindingStore)
+  const placementManager = new PlacementManager({
+    store: bindingStore,
+    coordinator: sessionCoordinator,
+    scopeName: () => SECTION,
+    logger: { warn: message => console.log('[warn]', message), debug: () => {} },
+  })
+  return makeRuntime(server, { sessionCoordinator, placementManager })
+}
+
 function makeAdapter(server, runtime) {
   return new CodexChatAdapter(
-    { provider: 'codex-cli-chat', displayName: 'probe', serviceTier: 'default' },
+    { provider: 'codex-cli-chat', displayName: 'probe', mode: 'chat', serviceTier: 'default' },
     () => server,
     {},
     runtime,
@@ -137,7 +163,21 @@ async function selfTest() {
     onNotification: () => () => {},
     async request() { return {} },
   }
-  const adapter = makeAdapter(stub, makeRuntime(stub))
+  let missingPlacementRejected = false
+  try {
+    makeRuntime(stub)
+  } catch {
+    missingPlacementRejected = true
+  }
+  check(missingPlacementRejected,
+    'self-test: a named-section runtime without placement wiring is rejected')
+  const runtime = makePlacementRuntime(stub, {})
+  check(runtime.sessionCoordinator instanceof SessionCoordinator
+    && runtime.placementManager instanceof PlacementManager
+    && runtime.threadSection?.() === SECTION
+    && typeof runtime.bindingsReady === 'function',
+  'self-test: live runtime builder injects the real coordinator and placement manager')
+  const adapter = makeAdapter(stub, runtime)
   const surface = adapter.resolveSurface({ sessionId: 'self-test' })
   check(surface?.mode === 'read-only' && surface?.cwd === CWD,
     'self-test: live runtime shape resolves the session surface', JSON.stringify(surface))
@@ -172,6 +212,7 @@ async function live() {
   let runError
   let threadId
   let turnId
+  let bindingStore
   try {
     server = new CodexAppServer({ bin, cwd: CWD, clientVersion: version })
     console.log('starting app-server…')
@@ -191,7 +232,14 @@ async function live() {
     }
     console.log(`model: ${model}`)
 
-    const adapter = makeAdapter(server, makeRuntime(server))
+    // Filing into the configured section is owned by PlacementManager now, not by
+    // the adapter itself. A runtime without it silently skips the DSH group and
+    // turns the group assertions below into a false CLI regression.
+    bindingStore = new BindingStore({ filePath: join(probeHome.home, 'codex-cli-bindings.json') })
+    const loaded = await bindingStore.load()
+    if (!loaded.storeReadable) throw new Error('isolated binding store is unreadable')
+    const adapter = makeAdapter(server, makePlacementRuntime(server, bindingStore))
+    adapter.importBindings(bindingStore.getBindings())
     const sessionId = `upgrade-compat-${Date.now()}`
     let text = ''
     let deltas = 0
@@ -214,6 +262,11 @@ async function live() {
     console.log(`turn: thread=${String(threadId ?? '-').slice(0, 8)} turn=${String(turnId ?? '-').slice(0, 8)}`)
     failures += report(turnVerdicts({ finished, text, deltas }))
 
+    const flushed = await bindingStore.flush()
+    if (!flushed.ok) failures += 1
+    console.log(`${flushed.ok ? 'PASS' : 'FAIL'}  the isolated binding store accepted its writes${flushed.ok ? '' : `  ${flushed.code}`}`)
+    bindingStore.close()
+    bindingStore = undefined
     await server.stop().catch(() => {})
     server = undefined
 
@@ -249,6 +302,8 @@ async function live() {
     failures += 1
   } finally {
     await server?.stop().catch(() => {})
+    await bindingStore?.flush().catch(() => {})
+    bindingStore?.close()
     if (originalHome === undefined) delete process.env.CODEX_HOME
     else process.env.CODEX_HOME = originalHome
     probeHome.cleanup()

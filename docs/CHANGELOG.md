@@ -2,6 +2,12 @@
 
 ## 0.2.3
 
+- Verified against `codex-cli 0.179.0`: protocol evidence, schema checks and probes are
+  re-anchored to the new release. Real handshake, isolated turn, model catalogue and
+  sandbox-policy checks pass without route code changes. The maintained 9b live probe now
+  wires the real binding store, session coordinator and placement manager after the adapter
+  moved DSH-group filing out of its own runtime, so its store assertions exercise actual
+  filing again.
 - Replaced the settings page with the **Flat Ledger** production UI and an embedded tested
   runtime. There is no Save/Revert draft: Profile and model switches commit on click, while
   the CLI path commits on Enter or blur (a typing pause writes nothing). Fields keep
