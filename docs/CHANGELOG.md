@@ -8,6 +8,15 @@
   wires the real binding store, session coordinator and placement manager after the adapter
   moved DSH-group filing out of its own runtime, so its store assertions exercise actual
   filing again.
+- Verified against **DSH 0.3.0-rc.4**: direct DSH development dependencies, `engines.dsh`,
+  vendored reviewed tarballs and `verified-compat.json` are re-anchored to rc.4. Upstream
+  declarations and runtime files for the covered packages are byte-identical to rc.3; no
+  plugin runtime source changes were needed. `installedRuntimeFiles` now records upstream
+  rc.4 hashes, so the four locally patched `[dsh-purge]` runtime files are reported as
+  informational drift by default and fail only under `--strict-runtime`. The installed-host
+  integration probe now selects the actual Desktop rc.4 CLI/module root and rejects
+  CLI/module version mismatches. Raising `engines.dsh` to rc.4 updates the reviewed install
+  baseline; it is not a finding that rc.3 hosts are functionally incompatible.
 - Replaced the settings page with the **Flat Ledger** production UI and an embedded tested
   runtime. There is no Save/Revert draft: Profile and model switches commit on click, while
   the CLI path commits on Enter or blur (a typing pause writes nothing). Fields keep

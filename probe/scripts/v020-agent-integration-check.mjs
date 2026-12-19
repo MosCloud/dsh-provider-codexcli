@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// S3 offline integration: real DSH 0.3.0-rc.3 runtime + built plugin + fake
+// S3 offline integration: real installed DSH runtime + built plugin + fake
 // Codex app-server + scripted parent LLM. No real Codex auth/model/network.
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -13,8 +13,73 @@ const profileDir = join(root, 'probe/scripts')
 const fakeCodexBin = join(profileDir, 'v020-fake-codex.mjs')
 const parentPlugin = pathToFileURL(join(profileDir, 'v020-fake-parent-llm.mjs')).href
 const repoPatch = join(root, 'cordis.patch.yml')
-const dshBin = realpathSync(execFileSync('which', ['dsh'], { encoding: 'utf8' }).trim())
-const installedDshModules = resolve(dirname(dshBin), '../node_modules/@deepseek-ai')
+const desktopInstall = '/Applications/DeepSeek Harness.app/Contents/Resources/app/dsh'
+const desktopModules = join(desktopInstall, 'node_modules/@deepseek-ai')
+const desktopLauncher = '/usr/local/bin/dsh'
+const requiredHostModules = ['dsh-llm', 'dsh-agent-preset', 'dsh-base', 'dsh-headless', 'dsh-sdk-protocol']
+
+function isModulesRoot(dir) {
+  return requiredHostModules.every(name => existsSync(join(dir, name, 'package.json')))
+}
+
+function findModulesRoot(seed) {
+  let candidate = resolve(seed)
+  for (let depth = 0; depth < 8; depth += 1) {
+    if (isModulesRoot(candidate)) return candidate
+    const nested = join(candidate, 'node_modules/@deepseek-ai')
+    if (isModulesRoot(nested)) return nested
+    const parent = dirname(candidate)
+    if (parent === candidate) break
+    candidate = parent
+  }
+  throw new Error(`cannot locate DSH host modules from ${seed}`)
+}
+
+function whichDshReal() {
+  return realpathSync(execFileSync('which', ['dsh'], { encoding: 'utf8' }).trim())
+}
+
+function modulesFromCliPath(bin) {
+  try {
+    return findModulesRoot(dirname(realpathSync(bin)))
+  } catch {
+    return undefined
+  }
+}
+
+function resolveDshRuntime() {
+  const explicitInstall = process.env.DSH_INSTALL_DIR?.trim()
+  const explicitBin = process.env.DSH_BIN?.trim()
+  let modulesRoot
+  if (explicitInstall !== undefined && explicitInstall.length > 0) {
+    modulesRoot = findModulesRoot(explicitInstall)
+  } else if (explicitBin !== undefined && explicitBin.length > 0) {
+    modulesRoot = modulesFromCliPath(explicitBin)
+      ?? (isModulesRoot(desktopModules) ? desktopModules : undefined)
+      ?? findModulesRoot(dirname(whichDshReal()))
+  } else if (isModulesRoot(desktopModules)) {
+    modulesRoot = desktopModules
+  } else {
+    modulesRoot = findModulesRoot(dirname(whichDshReal()))
+  }
+  const bin = explicitBin !== undefined && explicitBin.length > 0
+    ? explicitBin
+    : modulesRoot === desktopModules && existsSync(desktopLauncher)
+      ? desktopLauncher
+      : whichDshReal()
+  return { bin, modulesRoot }
+}
+
+const { bin: dshBin, modulesRoot: installedDshModules } = resolveDshRuntime()
+const baselineDshVersion = JSON.parse(readFileSync(join(root, 'verified-compat.json'), 'utf8')).installedDshVersion
+const modulesDshVersion = JSON.parse(readFileSync(join(installedDshModules, 'dsh-llm/package.json'), 'utf8')).version
+const cliVersionResult = spawnSync(dshBin, ['--version'], { encoding: 'utf8', timeout: 15_000 })
+const cliDshVersion = cliVersionResult.status === 0 ? cliVersionResult.stdout.trim() : undefined
+if (cliDshVersion !== modulesDshVersion || modulesDshVersion !== baselineDshVersion) {
+  console.error(`FAIL  DSH runtime mismatch: cli=${JSON.stringify(cliDshVersion)} modules=${modulesDshVersion} baseline=${JSON.stringify(baselineDshVersion)} (bin=${dshBin}, modules=${installedDshModules})`)
+  process.exit(1)
+}
+console.log(`DSH runtime: ${baselineDshVersion} (bin=${dshBin}, modules=${installedDshModules})`)
 const repoPatchDoc = parse(readFileSync(repoPatch, 'utf8'))
 const repoRows = Array.isArray(repoPatchDoc) ? repoPatchDoc.flatMap(entry => Array.isArray(entry?.insert) ? entry.insert : []) : []
 const bundleRow = id => repoRows.find(row => row?.id === id)
@@ -70,7 +135,7 @@ function runHeadless({ parentTrace, codexTrace, overlay, task, extraEnv = {}, in
     V020_CODEX_TRACE: codexTrace,
     ...extraEnv,
   }
-  return spawnSync('dsh', [
+  return spawnSync(dshBin, [
     '--profile', 'headless',
     ...includeRepoPatch ? ['--patch', repoPatch] : [],
     '--patch', overlay.file, '--json', task,
