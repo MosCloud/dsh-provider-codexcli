@@ -2110,3 +2110,58 @@ Step 2A 还更新了 `README.md` 的 `verify` 步数（17→21）、`probe/READM
   （gpt-6.3-astra、finish stop、3 chunks、文本 `COMPAT_OK`、binding store writes accepted、
   DSH group 一致且 1 行、thread `01a28964-01b4-7312-a9ba-21f079880e02` 与回合命名一致、
   rollout 存在）。
+
+## DSH 0.3.0-rc.3 → 0.3.0-rc.4 兼容基线更新（2026-12-19）
+
+- **触发与结论**：桌面 DSH 升级到 `0.3.0-rc.4`，版本守卫按预期报旧基线。审计了 14 个
+  DSH 相关包：对 compat 固定集中的 8 个 DSH 包逐文件比较 rc.3 与 rc.4 npm tarball；
+  对 `package.json` 直接声明的另外 6 个 DSH 包比较本地 rc.3 node_modules 与 rc.4 tarball。
+  两组均仅 `package.json` 的版本与内部依赖 pin 变化；`lib/types/` 下全部 `.d.ts` 声明、
+  `lib/index.js` 与 `src/*.ts` 源码逐字节相同。未发现需要修改 `src/` 或 `lib/` 的
+  协议/类型/运行时变化，Codex anchor 不变。
+- **基线更新**：
+  - `package.json` 的 `engines.dsh` 改为 `^0.3.0-rc.4`，12 个直接声明的 DSH devDependencies
+    精确 pin 到 `0.3.0-rc.4`；`npm install --package-lock-only --include=peer --force`
+    重新解析后 lock 中 43 个 DSH 包全部为 rc.4，其他依赖版本无变化；`npm ci --include=peer`
+    干净安装通过，本地 node_modules 无残留 rc.3 DSH 包。
+  - `compat/tarballs/` 替换 8 个 DSH reviewed tarball 为 rc.4（`dsh-brand`、`dsh-llm`、
+    `dsh-sdk-protocol`、`dsh-session`、`dsh-settings`、`dsh-sandbox`、`dsh-sandbox-policy`、
+    `dsh-working-directory`）；cordis 4.2.1、cordis-plugin-loader 1.2.1、cosmokit 1.10.1、
+    schemastery 3.20.1 保持不变。`dsh-sandbox` 与 `dsh-working-directory` 仍作为允许的传递
+    依赖，不新增直接声明。
+  - `verified-compat.json` 更新为 `installedDshVersion: 0.3.0-rc.4`、`verifiedAt:
+    2026-12-19`，12 个包的本地声明、reviewed tarball integrity/声明与运行时哈希重新生成。
+  - **运行时哈希口径修正（Astra 评审选择 A）**：`installedRuntimeFiles` 从 reviewed rc.4
+    tarball 提取上游字节哈希；rc.3 manifest 曾混入 4 个本地 `[dsh-purge]` 安装态哈希，本轮
+    恢复上游基准。未修改守卫逻辑或增加补丁白名单。
+- **真实宿主集成探针修复**：`probe/scripts/v020-agent-integration-check.mjs` 原先通过
+  `which dsh` 解析到 NVM 全局 rc.3，而 Desktop 实际运行 rc.4，且 Desktop launcher 的相对
+  路径无法推导模块根，导致“全部 PASS”并不能证明 rc.4 集成。现支持 `DSH_INSTALL_DIR`
+  （向上定位包含 `dsh-llm`/`dsh-agent-preset`/`dsh-base`/`dsh-headless`/`dsh-sdk-protocol`
+  的依赖模块根）与 `DSH_BIN`，显式 `DSH_BIN` 先于 npm 布局推导，默认优先 Desktop 安装与
+  `/usr/local/bin/dsh`，回退时从 `which dsh` 的包目录解析 `dsh/node_modules/@deepseek-ai`
+  （不把 CLI 包目录与其依赖目录混为一谈）。启动前读取依赖模块根的
+  `dsh-llm/package.json` 版本与 `dsh --version`，并要求 CLI、模块、`verified-compat.json`
+  基线三者一致，不一致立即 exit 1 并打印来源。负控实测：
+  - `DSH_BIN` 指向 NVM rc.3、模块为 Desktop rc.4：拒绝（cli rc.3 vs modules rc.4）。
+  - `DSH_BIN` 与 `DSH_INSTALL_DIR` 均指向 NVM rc.3（npm 嵌套布局，CLI 与模块同旧版本）：
+    正确解析到 `.../dsh/node_modules/@deepseek-ai`，并因 modules rc.3 vs baseline rc.4 拒绝，
+    无 ENOENT 假绿。
+  修复后 Desktop 正控打印
+  `DSH runtime: 0.3.0-rc.4 (bin=/usr/local/bin/dsh, modules=/Applications/DeepSeek Harness.app/Contents/Resources/app/dsh/node_modules/@deepseek-ai)`
+  且全部集成断言 PASS（父委派、续聊与同一线程复用、活动持久化、旧 profile 迁移、模型拒绝、
+  中断、无 preset registry 的 Work 路径等；该探针 `threadSection: ''`，不验证 DSH 分组落库）。
+- **验证**：`node scripts/check-versions.mjs` 输出 `codex 0.179.0 at codex (anchor 0.179.0)`、
+  `type-surface verified: DSH 0.3.0-rc.4 with 12 packages at 2026-12-19`，并报告
+  `runtime baseline differs: 4 file(s) (informational...)`（仅 `dsh-session`、`dsh-settings`、
+  `dsh-sandbox`、`dsh-sandbox-policy` 的 `lib/index.js` 本地补丁）与 `version guard ok`；
+  `node scripts/check-versions.mjs --strict-runtime` 恰好失败于上述 4 个文件。
+  `typecheck`、`build`、`check-lib-current`、`check-client-runtime`、`check-codex-schema`、
+  `check-upgrade-tools`、`git diff --check` 通过；27 个无模型推理检查全部 PASS（含实际运行
+  rc.4 Desktop 宿主的 v020 集成探针、v023 React UI/设置集成、v011/v012/v020 系列，以及
+  会启动真实 Codex app-server 读取模型目录但不调用模型的 e0，另有 f0、9c/9d/9e、d0、h0
+  等）。完整 `npm run verify -- --quiet` 含真实模型回合，未获得本轮真实模型调用授权，
+  标记 `NOT RUN`，不宣称全量验证通过。
+- **Astra 评审**：方案评审 `PASS WITH NOTES`，确认仅 `package.json` 变化、固定集为 12 包
+  （8 个 DSH tarball 更新）、4 个本地补丁 drift、选择上游哈希方案 A、并指出原集成探针实际
+  使用 rc.3 的验证缺口。上述意见已全部采纳；提交前最终复核结果另记于 PR。
