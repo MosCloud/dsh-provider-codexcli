@@ -1,5 +1,7 @@
 #!/usr/bin/env node
-import { readFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { REVERSE_METHODS, REVERSE_RESPONSE_SCHEMAS } from '../../scripts/lib/codex-schema.mjs'
 import { classifyConsumedSurface, classifyTextualDescriptionOnly, stripSchemaDescriptions, resolveJsonPointer, collectLocalRefs } from '../../scripts/lib/consumed-surface-diff.mjs'
@@ -31,5 +33,43 @@ try {
   { const c = clone(); const beforeMethod = branchOf(c.full.definitions.ClientRequest, 'turn/start'); beforeMethod.properties.method.enum = ['turn/startRenamed']; const r = classify(c); check(r.status === 'FAIL' && r.failures.some(x => x.includes('ClientRequest') && x.includes('turn/start')), 'full aggregate ClientRequest turn/start method rename is FAIL', JSON.stringify(r)) }
   { const c = clone(); const resp = c.reverseResponses['item/tool/call']; const branch = resp.anyOf.find(x => x?.properties?.structuredContent !== undefined); branch.properties.optionalProbe = { type: 'string' }; const r = classify(c); check(r.status === 'PASS_WITH_REVIEW' && r.reviewItems.some(x => x.includes('optionalProbe')), 'DynamicToolCallResponse anyOf existing branch optional property addition is REVIEW not FAIL', JSON.stringify(r)) }
   { const c = clone(); const resp = c.reverseResponses['item/tool/call']; const branch = resp.anyOf.find(x => x?.properties?.structuredContent !== undefined); branch.properties.success.type = 'string'; const r = classify(c); check(r.status === 'FAIL' || r.status === 'PASS_WITH_REVIEW', 'sanity: anyOf branch structural edit is not silently ignored', JSON.stringify(r)) }
+  { const c = clone(); const removeMethod = (root, method) => { if (Array.isArray(root?.oneOf)) root.oneOf = root.oneOf.filter(branch => !branch?.properties?.method?.enum?.includes(method)) }; removeMethod(c.clientRequest, 'fuzzyFileSearch/sessionStop'); removeMethod(c.full.definitions.ClientRequest, 'fuzzyFileSearch/sessionStop'); removeMethod(c.v2.definitions.ClientRequest, 'fuzzyFileSearch/sessionStop'); const r = classify(c); check(r.status === 'PASS' && r.failures.length === 0 && r.reviewItems.length === 0 && r.unusedChanges.some(x => x.includes('unused-removed:fuzzyFileSearch/sessionStop')), 'removing an unused forward method branch is recorded in unusedChanges only and remains PASS', JSON.stringify(r)) }
+  { const c = clone(); const editMethod = (root, method) => { const branch = root?.oneOf?.find(branch => branch?.properties?.method?.enum?.includes(method)); if (branch !== undefined) branch.required = [...(branch.required ?? []), 'unusedFixtureField'] }; editMethod(c.clientRequest, 'fuzzyFileSearch/sessionStop'); editMethod(c.full.definitions.ClientRequest, 'fuzzyFileSearch/sessionStop'); editMethod(c.v2.definitions.ClientRequest, 'fuzzyFileSearch/sessionStop'); const r = classify(c); check(r.status === 'PASS' && r.failures.length === 0 && r.reviewItems.length === 0 && r.unusedChanges.some(x => x.includes('unused-changed:fuzzyFileSearch/sessionStop')), 'editing an unused forward method branch is recorded only and does not FAIL/REVIEW', JSON.stringify(r)) }
+  { const c = clone(); const addUnused = (root, method) => { const branch = branchOf(root, method); if (branch === undefined) return; const next = structuredClone(branch); next.properties.method.enum = ['future/unusedForward']; root.oneOf.push(next) }; addUnused(c.clientRequest, 'model/list'); addUnused(c.full.definitions.ClientRequest, 'model/list'); addUnused(c.v2.definitions.ClientRequest, 'model/list'); const r = classify(c); check(r.status === 'PASS' && r.failures.length === 0 && r.reviewItems.length === 0 && r.unusedChanges.some(x => x.includes('unused-added:future/unusedForward')), 'adding an unused forward method branch is recorded only, not treated as reverse-unknown REVIEW', JSON.stringify(r)) }
+  { const c = clone(); const removeMethod = (root, method) => { if (Array.isArray(root?.oneOf)) root.oneOf = root.oneOf.filter(branch => !branch?.properties?.method?.enum?.includes(method)) }; removeMethod(c.clientRequest, 'thread/start'); removeMethod(c.full.definitions.ClientRequest, 'thread/start'); removeMethod(c.v2.definitions.ClientRequest, 'thread/start'); const r = classify(c); check(r.status === 'FAIL' && r.failures.some(x => x.includes('thread/start')), 'removing a consumed forward method branch still FAILs', JSON.stringify(r)) }
+  { const c = clone(); const removeNotification = (root, method) => { if (Array.isArray(root?.oneOf)) root.oneOf = root.oneOf.filter(branch => !branch?.properties?.method?.enum?.includes(method)) }; removeNotification(c.serverNotification, 'item/completed'); removeNotification(c.full.definitions.ServerNotification, 'item/completed'); removeNotification(c.v2.definitions.ServerNotification, 'item/completed'); const r = classify(c); check(r.status === 'FAIL' && r.failures.some(x => x.includes('item/completed')), 'removing a consumed ServerNotification method branch still FAILs', JSON.stringify(r)) }
 } finally {}
+const auditTemp = mkdtempSync(join(tmpdir(), 'v024-consumed-audit-'))
+try {
+  const fake = join(auditTemp, 'fake-codex.mjs')
+  writeFileSync(fake, [
+    '#!/usr/bin/env node',
+    "import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'",
+    'const args = process.argv.slice(2)',
+    "if (args[0] === '--version') { console.log('codex-cli 0.179.0'); process.exit(0) }",
+    "const dest = args[args.indexOf('--out') + 1]",
+    'const mode = process.env.ARM',
+    "if (args[1] === 'generate-ts') { if (mode === 'empty') mkdirSync(dest, { recursive: true }); else { cpSync('probe/app-server-ts', dest, { recursive: true }); if (mode === 'missing-key') rmSync(dest + '/ServerRequest.ts') } }",
+    "else if (args[1] === 'generate-json-schema') {",
+    "  cpSync('probe/codex-schema', dest, { recursive: true })",
+    "  if (mode === 'unused' || mode === 'used') {",
+    "    const method = mode === 'unused' ? 'fuzzyFileSearch/sessionStop' : 'thread/start'",
+    "    for (const name of ['ClientRequest.json', 'codex_app_server_protocol.schemas.json', 'codex_app_server_protocol.v2.schemas.json']) {",
+    "      const path = dest + '/' + name; const data = JSON.parse(readFileSync(path, 'utf8'))",
+    "      const visit = node => { if (typeof node !== 'object' || node === null) return; if (Array.isArray(node.oneOf)) node.oneOf = node.oneOf.filter(branch => !branch?.properties?.method?.enum?.includes(method)); for (const value of Object.values(node)) visit(value) }",
+    '      visit(data); writeFileSync(path, JSON.stringify(data, null, 2) + "\\n")',
+    '    }',
+    '  }',
+    "} else process.exit(1)",
+    '',
+  ].join('\n'))
+  chmodSync(fake, 0o755)
+  const stageFile = arm => join(auditTemp, `stage-${arm}.json`)
+  const runAudit = arm => spawnSync(process.execPath, [join(process.cwd(), 'scripts/codex-upgrade-audit.mjs')], { cwd: process.cwd(), encoding: 'utf8', env: { ...process.env, DSH_UPGRADE_FIXTURE: '1', ARM: arm, CODEX_BIN: fake, DSH_UPGRADE_STAGE_RESULT: stageFile(arm) }, timeout: 120_000 })
+  const control = runAudit('control'); const controlStage = JSON.parse(readFileSync(stageFile('control'), 'utf8')); check(control.status === 0 && /artifact trees\s*: complete/.test(control.stdout) && /STATIC RESULT: PASS/.test(control.stdout) && controlStage.status === 'PASS' && Array.isArray(controlStage.evidence) && controlStage.evidence.length === 2 && controlStage.evidence.every(x => typeof x === 'string' && /files=\d+:sha256=[0-9a-f]{64}/.test(x)) && controlStage.candidateVersion === '0.179.0', 'audit complete generated trees control passes with artifact completeness and valid candidate-bound stage evidence', (control.stdout + control.stderr).slice(-300))
+  const empty = runAudit('empty'); const emptyStage = JSON.parse(readFileSync(stageFile('empty'), 'utf8')); check(empty.status !== 0 && /artifact trees\s*: \d+ problem/.test(empty.stdout) && /empty artifact tree/.test(empty.stdout) && !/STATIC RESULT: PASS/.test(empty.stdout) && emptyStage.status === 'FAIL', 'audit empty TS tree fails completeness and is never STATIC PASS', (empty.stdout + empty.stderr).slice(-300))
+  const missingKey = runAudit('missing-key'); const missingKeyStage = JSON.parse(readFileSync(stageFile('missing-key'), 'utf8')); check(missingKey.status !== 0 && /missing key entry ServerRequest\.ts/.test(missingKey.stdout) && !/STATIC RESULT: PASS/.test(missingKey.stdout) && missingKeyStage.status === 'FAIL', 'audit missing key TS entry fails completeness and is never STATIC PASS', (missingKey.stdout + missingKey.stderr).slice(-300))
+  const unused = runAudit('unused'); const unusedStage = JSON.parse(readFileSync(stageFile('unused'), 'utf8')); check(unused.status === 0 && /unconsumed method changes \(recorded only\): .*fuzzyFileSearch\/sessionStop/.test(unused.stdout) && /STATIC RESULT: PASS/.test(unused.stdout) && unusedStage.status === 'PASS' && unusedStage.evidence.length === 2, 'audit unused method branch removal is recorded only and remains PASS rc0 with valid stage evidence', (unused.stdout + unused.stderr).slice(-300))
+  const used = runAudit('used'); check(used.status !== 0 && /STATIC RESULT: FAIL/.test(used.stdout) && /thread\/start/.test(used.stdout), 'audit used method branch removal remains STATIC FAIL nonzero', (used.stdout + used.stderr).slice(-300))
+} finally { rmSync(auditTemp, { recursive: true, force: true }) }
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`); process.exitCode = failed === 0 ? 0 : 1

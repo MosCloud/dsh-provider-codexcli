@@ -3,6 +3,10 @@ import { isDeepStrictEqual } from 'node:util'
 import { REVERSE_METHODS, REVERSE_RESPONSE_SCHEMAS, REQUEST_SCHEMAS, RESPONSE_SCHEMAS, NOTIFICATION_SCHEMAS } from './codex-schema.mjs'
 
 const isObject = v => v !== null && typeof v === 'object' && !Array.isArray(v)
+const CONSUMED_METHOD_ROOTS = Object.freeze({
+  ClientRequest: new Set(Object.keys(REQUEST_SCHEMAS)),
+  ServerNotification: new Set(Object.keys(NOTIFICATION_SCHEMAS)),
+})
 /** Canonicalize object key order while preserving array order. */
 export function canonicalize(value) {
   if (Array.isArray(value)) return value.map(canonicalize)
@@ -67,19 +71,57 @@ function methodBranchList(schemaRoot) {
   }
   return out
 }
-function classifyMethodBranches(entries, label, beforeRoot, afterRoot, consumedMethods, knownRoot = false) {
+function classifyMethodBranches(entries, unused, label, beforeRoot, afterRoot, consumedMethods, knownRoot = false) {
   const bb = methodBranchList(beforeRoot), ab = methodBranchList(afterRoot)
   const count = list => { const m = new Map(); for (const e of list) m.set(e.method, (m.get(e.method) ?? 0) + 1); return m }
   const bc = count(bb), ac = count(ab)
-  for (const [method, n] of ac) if (n > 1) entries.push({ level: 'FAIL', id: `${label}.branch.duplicate:${method}` })
+  const consumed = new Set(consumedMethods)
+  for (const [method, n] of ac) if (n > 1) {
+    if (!knownRoot || consumed.has(method)) entries.push({ level: 'FAIL', id: `${label}.branch.duplicate:${method}` })
+    else unused.push(`${label}.branch.unused-duplicate:${method}`)
+  }
   const beforeBy = new Map(bb.map(e => [e.method, e.branch])), afterBy = new Map(ab.map(e => [e.method, e.branch]))
   if (knownRoot) {
-    for (const m of consumedMethods) if (!afterBy.has(m)) entries.push({ level: 'FAIL', id: `${label}.branch.removed-or-renamed:${m}` })
+    for (const m of consumed) if (!afterBy.has(m)) entries.push({ level: 'FAIL', id: `${label}.branch.removed-or-renamed:${m}` })
+    for (const m of beforeBy.keys()) if (afterBy.has(m) && consumed.has(m) && bc.get(m) === 1 && ac.get(m) === 1) for (const change of classifyStructuralChange(beforeBy.get(m), afterBy.get(m), `${label}.branch.${m}`)) entries.push(change)
+    for (const m of afterBy.keys()) if (!beforeBy.has(m)) {
+      if (consumed.has(m)) entries.push({ level: 'REVIEW', id: `${label}.branch.added:${m}` })
+      else unused.push(`${label}.branch.unused-added:${m}`)
+    }
+    for (const m of beforeBy.keys()) if (!afterBy.has(m) && !consumed.has(m)) unused.push(`${label}.branch.unused-removed:${m}`)
+    for (const m of beforeBy.keys()) if (afterBy.has(m) && !consumed.has(m) && bc.get(m) === 1 && ac.get(m) === 1 && !isDeepStrictEqual(canonicalize(stripSchemaDescriptions(beforeBy.get(m))), canonicalize(stripSchemaDescriptions(afterBy.get(m))))) unused.push(`${label}.branch.unused-changed:${m}`)
   } else {
-    for (const m of beforeBy.keys()) if (!afterBy.has(m) && consumedMethods.includes(m)) entries.push({ level: 'FAIL', id: `${label}.branch.removed-or-renamed:${m}` })
+    for (const m of beforeBy.keys()) if (!afterBy.has(m) && consumed.has(m)) entries.push({ level: 'FAIL', id: `${label}.branch.removed-or-renamed:${m}` })
+    for (const m of afterBy.keys()) if (!beforeBy.has(m)) entries.push({ level: 'REVIEW', id: `${label}.branch.added:${m}` })
+    for (const m of beforeBy.keys()) if (afterBy.has(m) && bc.get(m) === 1 && ac.get(m) === 1) for (const change of classifyStructuralChange(beforeBy.get(m), afterBy.get(m), `${label}.branch.${m}`)) entries.push(change)
   }
-  for (const m of afterBy.keys()) if (!beforeBy.has(m)) entries.push({ level: 'REVIEW', id: `${label}.branch.added:${m}` })
-  for (const m of beforeBy.keys()) if (afterBy.has(m) && bc.get(m) === 1 && ac.get(m) === 1) for (const change of classifyStructuralChange(beforeBy.get(m), afterBy.get(m), `${label}.branch.${m}`)) entries.push(change)
+}
+
+function filterMethodUnion(root, consumed) {
+  if (!isObject(root)) return root
+  for (const key of ['oneOf', 'anyOf']) if (Array.isArray(root[key])) {
+    const branches = root[key].filter(branch => (branch?.properties?.method?.enum ?? []).some(method => consumed.has(method)))
+    return { ...root, [key]: branches }
+  }
+  return root
+}
+function filterDefinitionsForConsumedRoots(definitions, requests, notifications) {
+  if (!isObject(definitions)) return definitions
+  const out = { ...definitions }
+  if (isObject(definitions.ClientRequest)) out.ClientRequest = filterMethodUnion(definitions.ClientRequest, requests)
+  if (isObject(definitions.ServerNotification)) out.ServerNotification = filterMethodUnion(definitions.ServerNotification, notifications)
+  if (isObject(definitions.v2)) out.v2 = filterDefinitionsForConsumedRoots(definitions.v2, requests, notifications)
+  return out
+}
+function filterKnownRootSurface(surface) {
+  const requests = CONSUMED_METHOD_ROOTS.ClientRequest
+  const notifications = CONSUMED_METHOD_ROOTS.ServerNotification
+  const out = { ...surface }
+  if (isObject(surface.full)) out.full = { ...surface.full, definitions: filterDefinitionsForConsumedRoots(surface.full.definitions, requests, notifications) }
+  if (isObject(surface.v2)) out.v2 = { ...surface.v2, definitions: filterDefinitionsForConsumedRoots(surface.v2.definitions, requests, notifications) }
+  if (isObject(surface.clientRequest)) out.clientRequest = filterMethodUnion(surface.clientRequest, requests)
+  if (isObject(surface.serverNotification)) out.serverNotification = filterMethodUnion(surface.serverNotification, notifications)
+  return out
 }
 /** Recursive structural classification; any uncertainty (REVIEW) is safer than silent pass. */
 export function classifyStructuralChange(before, after, path = '#') {
@@ -167,7 +209,9 @@ export function reachableSchemaValues(doc, roots) {
   return out
 }
 export function classifyConsumedSurface({ baseline, candidate }) {
-  const entries = []; const desc = []
+  const rawBaseline = baseline; const rawCandidate = candidate
+  baseline = filterKnownRootSurface(rawBaseline); candidate = filterKnownRootSurface(rawCandidate)
+  const entries = []; const desc = []; const unused = []
   const checkDefinition = (label, before, after) => {
     if (before === undefined || after === undefined) { combineItem(entries, { level: 'FAIL', id: `${label}:missing` }); return }
     for (const change of classifyStructuralChange(before, after, label)) combineItem(entries, change)
@@ -190,14 +234,14 @@ export function classifyConsumedSurface({ baseline, candidate }) {
   checkDefinition('standalone.JSONRPCError', baseline.jsonRpcError, candidate.jsonRpcError)
   checkDefinition('standalone.ClientRequest', baseline.clientRequest, candidate.clientRequest)
   checkDefinition('standalone.ServerNotification', baseline.serverNotification, candidate.serverNotification)
-  classifyMethodBranches(entries, 'full.ServerRequest', baseline.full?.definitions?.ServerRequest, candidate.full?.definitions?.ServerRequest, REVERSE_METHODS)
-  classifyMethodBranches(entries, 'standalone.ServerRequest', baseline.serverRequest, candidate.serverRequest, REVERSE_METHODS)
-  classifyMethodBranches(entries, 'full.ClientRequest', baseline.full?.definitions?.ClientRequest, candidate.full?.definitions?.ClientRequest, Object.keys(REQUEST_SCHEMAS), true)
-  classifyMethodBranches(entries, 'full.ServerNotification', baseline.full?.definitions?.ServerNotification, candidate.full?.definitions?.ServerNotification, Object.keys(NOTIFICATION_SCHEMAS), true)
-  classifyMethodBranches(entries, 'v2.ClientRequest', baseline.v2?.definitions?.ClientRequest, candidate.v2?.definitions?.ClientRequest, Object.keys(REQUEST_SCHEMAS), true)
-  classifyMethodBranches(entries, 'v2.ServerNotification', baseline.v2?.definitions?.ServerNotification, candidate.v2?.definitions?.ServerNotification, Object.keys(NOTIFICATION_SCHEMAS), true)
-  classifyMethodBranches(entries, 'standalone.ClientRequest', baseline.clientRequest, candidate.clientRequest, Object.keys(REQUEST_SCHEMAS), true)
-  classifyMethodBranches(entries, 'standalone.ServerNotification', baseline.serverNotification, candidate.serverNotification, Object.keys(NOTIFICATION_SCHEMAS), true)
+  classifyMethodBranches(entries, unused, 'full.ServerRequest', rawBaseline.full?.definitions?.ServerRequest, rawCandidate.full?.definitions?.ServerRequest, REVERSE_METHODS)
+  classifyMethodBranches(entries, unused, 'standalone.ServerRequest', rawBaseline.serverRequest, rawCandidate.serverRequest, REVERSE_METHODS)
+  classifyMethodBranches(entries, unused, 'full.ClientRequest', rawBaseline.full?.definitions?.ClientRequest, rawCandidate.full?.definitions?.ClientRequest, Object.keys(REQUEST_SCHEMAS), true)
+  classifyMethodBranches(entries, unused, 'full.ServerNotification', rawBaseline.full?.definitions?.ServerNotification, rawCandidate.full?.definitions?.ServerNotification, Object.keys(NOTIFICATION_SCHEMAS), true)
+  classifyMethodBranches(entries, unused, 'v2.ClientRequest', rawBaseline.v2?.definitions?.ClientRequest, rawCandidate.v2?.definitions?.ClientRequest, Object.keys(REQUEST_SCHEMAS), true)
+  classifyMethodBranches(entries, unused, 'v2.ServerNotification', rawBaseline.v2?.definitions?.ServerNotification, rawCandidate.v2?.definitions?.ServerNotification, Object.keys(NOTIFICATION_SCHEMAS), true)
+  classifyMethodBranches(entries, unused, 'standalone.ClientRequest', rawBaseline.clientRequest, rawCandidate.clientRequest, Object.keys(REQUEST_SCHEMAS), true)
+  classifyMethodBranches(entries, unused, 'standalone.ServerNotification', rawBaseline.serverNotification, rawCandidate.serverNotification, Object.keys(NOTIFICATION_SCHEMAS), true)
   for (const [file, beforeDoc, afterDoc] of [['full', baseline.full, candidate.full]]) {
     checkDefinition(`${file}.InitializeResponse`, beforeDoc?.definitions?.InitializeResponse, afterDoc?.definitions?.InitializeResponse)
     for (const method of REVERSE_METHODS) {
@@ -211,7 +255,7 @@ export function classifyConsumedSurface({ baseline, candidate }) {
   }
   checkDefinition('v1.InitializeResponse', baseline.v1Initialize, candidate.v1Initialize)
   const refIssues = []
-  for (const [label, doc] of [['candidate.full', candidate.full], ['candidate.ServerRequest', candidate.serverRequest], ['candidate.v1Initialize', candidate.v1Initialize]]) {
+  for (const [label, doc] of [['candidate.full', rawCandidate.full], ['candidate.ServerRequest', rawCandidate.serverRequest], ['candidate.v1Initialize', rawCandidate.v1Initialize]]) {
     for (const ref of collectLocalRefs(doc)) if (resolveJsonPointer(doc, ref) === undefined) refIssues.push(`${label}:${ref}`)
   }
   for (const ref of refIssues) combineItem(entries, { level: 'FAIL', id: `reference.missing:${ref}` })
@@ -243,7 +287,8 @@ export function classifyConsumedSurface({ baseline, candidate }) {
       if (!beforeRefs.has(ref)) combineItem(entries, { level: 'REVIEW', id: `${label}.reference.added:${ref}` })
     }
   }
-  return summarize(entries, desc)
+  const summary = summarize(entries, desc)
+  return { ...summary, unusedChanges: [...new Set(unused)].sort() }
 }
 
 export function classifyTextualDescriptionOnly(before, after) {

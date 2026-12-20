@@ -39,25 +39,65 @@ export function assessCutoverEvidence(ev) {
   const reasons = []; const risk = []; let unknown = []
   if (ev === null || typeof ev !== 'object') return blocked('missing-evidence')
   const hex = /^[0-9a-f]{64}$/i
+  const validTime = t => isStr(t) && !Number.isNaN(Date.parse(t))
   const pkg = ev.packageIdentity ?? {}
   if (![pkg.oldTgzSha256, pkg.newTgzSha256, pkg.loadedClientSha256, pkg.serverSha256].every(x => typeof x === 'string' && hex.test(x))) unknown.push('missing-or-invalid-package-digest')
   if (!Array.isArray(ev.timeline)) unknown.push('missing-timeline')
   if (!Array.isArray(ev.contextsOrMounts) || ev.contextsOrMounts.length === 0) unknown.push('missing-context-mount-timeline')
+  const declaredContexts = new Map()
+  if (Array.isArray(ev.contextsOrMounts)) {
+    for (const c of ev.contextsOrMounts) {
+      if (c === null || typeof c !== 'object' || Array.isArray(c)) { unknown.push('invalid-context-or-mount-entry'); continue }
+      const id = isStr(c.contextId) ? c.contextId : (isStr(c.tab) ? c.tab : undefined)
+      if (id === undefined) { unknown.push('missing-context-identity'); continue }
+      if (c.generation !== 'old' && c.generation !== 'new') { unknown.push('missing-context-generation'); continue }
+      const mountOk = c.mount === 'ok' || c.mount === true
+      if (!mountOk) unknown.push('context-mount-not-ok')
+      if (declaredContexts.has(id)) { unknown.push('duplicate-context-identity'); continue }
+      declaredContexts.set(id, { generation: c.generation, mount: mountOk })
+    }
+    if (![...declaredContexts.values()].some(c => c.generation === 'new')) unknown.push('missing-new-context')
+  }
   if (!ev.initialConfig || !ev.finalConfig || !Array.isArray(ev.initialConfig.models) || !Array.isArray(ev.finalConfig.models)) unknown.push('missing-config-state')
   if (!Array.isArray(ev.markers?.before) || !Array.isArray(ev.markers?.after)) unknown.push('missing-marker-state')
   if (Array.isArray(ev.unknownWrites) && ev.unknownWrites.length > 0) unknown.push('unattributable-unknown-writes')
   const timeline = Array.isArray(ev.timeline) ? ev.timeline : []
   const cut = ev.cutoverTimeline ?? {}
   if (cut.missingTimeOrder === true || cut.identityAmbiguous === true) unknown.push('ambiguous-cutover-identity-or-order')
+  const lifecycle = { mount: false, read: false, reconnect: false, restart: false }
+  const newLifecycleEvents = []
+  const unexpectedWriteAttempts = []
   for (const t of timeline) {
+    if (['mount', 'read', 'reconnect', 'restart'].includes(t?.kind)) {
+      const declared = isStr(t.contextId) ? declaredContexts.get(t.contextId) : undefined
+      const successful = (t.kind === 'read' || t.kind === 'reconnect') ? t.responseReceived === true : (t.ok === true || t.responseReceived === true)
+      const valid = t.generation === 'new' && declared !== undefined && declared.generation === 'new' && validTime(t.timestamp) && successful
+      if (t.generation !== 'new') unknown.push('lifecycle-generation-not-new')
+      if (declared === undefined || declared.generation !== 'new') unknown.push('lifecycle-context-not-new-or-undeclared')
+      if (!validTime(t.timestamp)) unknown.push('lifecycle-invalid-timestamp')
+      if (!successful) unknown.push(`lifecycle-without-success:${t.kind}`)
+      if (valid) { lifecycle[t.kind] = true; newLifecycleEvents.push(t) }
+      continue
+    }
     if (t?.kind === 'mutate') {
       if (!isStr(t.contextId) || !isStr(t.requestId) || !isStr(t.timestamp) || t.responseReceived !== true) unknown.push('unattributable-or-unreceipted-write')
+      if (!validTime(t.timestamp)) unknown.push('write-invalid-timestamp')
       if (!['ok','rejected'].includes(t.outcome)) unknown.push('write-outcome-unknown-or-missing')
       if (t.generation !== undefined && t.generation !== 'old' && t.generation !== 'new') unknown.push('unknown-write-generation')
       if (t.generation === undefined) unknown.push('write-missing-generation')
       if (t.outcome === 'rejected' && t.configChanged !== false) unknown.push('rejected-write-missing-or-true-config-unchanged')
+      if (isStr(t.contextId)) {
+        const declared = declaredContexts.get(t.contextId)
+        if (declared === undefined) unknown.push('write-context-undeclared')
+        else if ((t.generation === 'old' || t.generation === 'new') && declared.generation !== t.generation) unknown.push('write-context-generation-mismatch')
+      }
+      if (t.generation === 'new' && t.explicitUserAction !== true && t.responseReceived === true && (t.outcome === 'ok' || t.outcome === 'rejected') && isStr(t.contextId) && isStr(t.requestId) && validTime(t.timestamp)) {
+        unexpectedWriteAttempts.push({ contextId: t.contextId, requestId: t.requestId, outcome: t.outcome, timestamp: t.timestamp, reason: 'unexpected-new-write-attempt' })
+      }
     }
   }
+  for (const kind of ['mount', 'read', 'reconnect', 'restart']) if (!lifecycle[kind]) unknown.push(`missing-lifecycle-evidence:${kind}`)
+  if (unexpectedWriteAttempts.length > 0) risk.push('unexpected-write-attempt')
   if (JSON.stringify(ev.markers?.before ?? null) !== JSON.stringify(ev.markers?.after ?? null) && Array.isArray(ev.markers?.before) && Array.isArray(ev.markers?.after)) risk.push('marker-state-changed')
   const oldWrites = timeline.filter(t => t.kind === 'mutate' && t.generation === 'old')
   const oldRejected = oldWrites.filter(t => t.outcome === 'rejected' && t.configChanged !== true)
@@ -105,10 +145,13 @@ export function assessCutoverEvidence(ev) {
   if ((tokenBefore !== tokenAfter || tokenEvidenceSeen) && (!tokenChainOk || curToken !== tokenAfter)) unknown.push('token-change-without-consistent-edit-evidence')
   if (JSON.stringify(ev.finalConfig?.models) !== JSON.stringify(lastResponse ?? extFinal ?? ev.initialConfig?.models)) unknown.push('final-config-does-not-follow-evidence')
   const newZeroOk = ev.zeroWriteMount === true && ev.zeroWriteRead === true && ev.zeroWriteReconnect === true && ev.zeroWriteRestart === true
-  const containment = risk.includes('marker-state-changed') || risk.includes('internal-temporary-widen-then-restored') ? 'FAIL' : (newZeroOk && ev.newVersionIndependent === true ? 'PASS' : 'UNKNOWN')
-  const validTime = t => isStr(t) && !Number.isNaN(Date.parse(t))
+    && lifecycle.mount === true && lifecycle.read === true && lifecycle.reconnect === true && lifecycle.restart === true
+  const containment = risk.includes('marker-state-changed') || risk.includes('internal-temporary-widen-then-restored') || risk.includes('unexpected-write-attempt') ? 'FAIL' : (newZeroOk && ev.newVersionIndependent === true ? 'PASS' : 'UNKNOWN')
   for (const t of oldWrites) if (!validTime(t.timestamp)) unknown.push('old-write-invalid-timestamp')
   if (isStr(cut.oldWritersRetiredAt) && !validTime(cut.oldWritersRetiredAt)) unknown.push('retirement-invalid-timestamp')
+  if (validTime(cut.oldWritersRetiredAt)) {
+    for (const t of newLifecycleEvents) if (Date.parse(t.timestamp) < Date.parse(cut.oldWritersRetiredAt)) unknown.push('new-lifecycle-before-old-writer-retirement')
+  }
   const firstNewEditTime = newOk.find(m => m.explicitUserAction === true)?.timestamp
   if (firstNewEditTime !== undefined && isStr(cut.oldWritersRetiredAt) && validTime(firstNewEditTime) && Date.parse(cut.oldWritersRetiredAt) > Date.parse(firstNewEditTime)) unknown.push('new-edit-before-old-writer-retirement')
   const rejectedAfterRetire = oldRejected.filter(t => validTime(t.timestamp) && validTime(cut.oldWritersRetiredAt) && Date.parse(t.timestamp) >= Date.parse(cut.oldWritersRetiredAt) && t.configChanged === false)
@@ -121,7 +164,7 @@ export function assessCutoverEvidence(ev) {
   if (rollbackUnsafe) risk.push('rollback-without-reconfirmed-write-policy')
   const mixedVersionRisk = risk.length > 0 ? 'OPEN' : (unknown.length > 0 ? 'UNKNOWN' : 'CLEAR')
   const verdict = risk.length > 0 ? 'MIXED_VERSION_RISK' : unknown.length > 0 ? 'UNKNOWN' : (containment === 'PASS' && retirement && explicitEdit ? 'PASS' : 'BLOCKED')
-  return { verdict, independentContainment: containment, mixedVersionRisk, controlledCutoverGate: verdict === 'PASS' ? 'PASS' : 'BLOCKED', reasons: [...new Set([...unknown, ...risk])], counts: { oldWrites: oldWrites.length, oldRejected: oldRejected.length, newMutates: newOk.length, externalEdits: extList.length } }
+  return { verdict, independentContainment: containment, mixedVersionRisk, controlledCutoverGate: verdict === 'PASS' ? 'PASS' : 'BLOCKED', reasons: [...new Set([...unknown, ...risk])], unexpectedWriteAttempts, lifecycleObserved: { ...lifecycle }, counts: { oldWrites: oldWrites.length, oldRejected: oldRejected.length, newMutates: newOk.length, externalEdits: extList.length } }
 }
-function blocked(reason, more = []) { return { verdict: 'UNKNOWN', independentContainment: 'UNKNOWN', mixedVersionRisk: 'UNKNOWN', controlledCutoverGate: 'BLOCKED', reasons: [reason, ...more], counts: { oldWrites: 0, newMutates: 0, externalEdits: 0 } } }
+function blocked(reason, more = []) { return { verdict: 'UNKNOWN', independentContainment: 'UNKNOWN', mixedVersionRisk: 'UNKNOWN', controlledCutoverGate: 'BLOCKED', reasons: [reason, ...more], unexpectedWriteAttempts: [], lifecycleObserved: { mount: false, read: false, reconnect: false, restart: false }, counts: { oldWrites: 0, newMutates: 0, externalEdits: 0 } } }
 export function parseTimelineForOffline(events, evidence = {}) { if (!Array.isArray(events)) return assessCutoverEvidence({ ...(evidence ?? {}), timeline: [], unknownWrites: ['missing-events'] }); const assoc = associateCdpWrites(events); return assessCutoverEvidence({ ...evidence, timeline: [...(evidence.timeline ?? []), ...assoc.writes.map(w => ({ kind: 'mutate', generation: w.responseAt ? 'new' : undefined, contextId: w.contextId ?? w.sessionId, requestId: w.requestId, timestamp: w.responseAt ?? '', responseReceived: w.completed === true, outcome: 'unknown', configChanged: false }))], unknownWrites: [...(evidence.unknownWrites ?? []), ...assoc.unknownWrites] }) }

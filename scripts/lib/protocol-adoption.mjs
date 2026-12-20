@@ -7,6 +7,26 @@ import { ANCHOR_ALGORITHM, REQUIRED_ANCHOR_DIRECTORIES, checkCodexAnchor, digest
 import { assembleUpgradeResult } from './upgrade-result.mjs'
 
 const TREE_FILES = Object.freeze({ 'probe/codex-schema': 'codex-schema', 'probe/app-server-ts': 'app-server-ts' })
+const SCHEMA_KEY_FILES = Object.freeze([
+  'codex_app_server_protocol.schemas.json',
+  'codex_app_server_protocol.v2.schemas.json',
+  'ClientRequest.json',
+  'ServerRequest.json',
+  'ServerNotification.json',
+  'JSONRPCError.json',
+  'v1/InitializeResponse.json',
+  'CommandExecutionRequestApprovalResponse.json',
+  'FileChangeRequestApprovalResponse.json',
+  'ToolRequestUserInputResponse.json',
+  'McpServerElicitationRequestResponse.json',
+  'PermissionsRequestApprovalResponse.json',
+  'DynamicToolCallResponse.json',
+  'ChatgptAuthTokensRefreshResponse.json',
+  'AttestationGenerateResponse.json',
+  'ApplyPatchApprovalResponse.json',
+  'ExecCommandApprovalResponse.json',
+])
+const TS_KEY_FILES = Object.freeze(['ClientRequest.ts', 'ServerRequest.ts', 'ServerNotification.ts', 'InitializeResponse.ts'])
 export class AdoptionError extends Error {}
 export class AdoptionInterrupted extends Error {}
 const digestOfText = text => createHash('sha256').update(text).digest('hex')
@@ -22,6 +42,43 @@ export function assertRegularTree(root, dir) {
   if (!existsSync(base)) throw new AdoptionError(`artifact tree missing: ${dir}`)
   const rootStat = lstatSync(base); if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) throw new AdoptionError(`artifact tree root must be a real directory: ${dir}`)
   walk(base)
+}
+export function artifactTreeProblems(root, layout = 'artifacts') {
+  const problems = []
+  for (const [treePath, dirName] of Object.entries(TREE_FILES)) {
+    const relativeDir = layout === 'staged' ? treePath : dirName
+    try { assertRegularTree(root, relativeDir) } catch (error) { problems.push(`${treePath}: ${error.message}`); continue }
+    const base = join(root, relativeDir)
+    const files = []
+    const walk = absolute => {
+      for (const name of readdirSync(absolute)) {
+        const path = join(absolute, name)
+        if (lstatSync(path).isDirectory()) walk(path)
+        else if (lstatSync(path).isFile()) files.push({ absolute: path, relative: relative(root, path).replaceAll('\\', '/') })
+      }
+    }
+    walk(base)
+    if (files.length === 0) { problems.push(`${treePath}: empty artifact tree`); continue }
+    const expectedExtension = treePath === 'probe/codex-schema' ? '.json' : '.ts'
+    const wrongType = files.filter(file => !file.relative.endsWith(expectedExtension)).map(file => file.relative)
+    if (wrongType.length > 0) problems.push(`${treePath}: unexpected artifact type(s): ${wrongType.slice(0, 8).join(', ')}`)
+    const keys = treePath === 'probe/codex-schema' ? SCHEMA_KEY_FILES : TS_KEY_FILES
+    for (const key of keys) {
+      const file = join(base, key)
+      if (!existsSync(file)) { problems.push(`${treePath}: missing key entry ${key}`); continue }
+      let size
+      try { size = statSync(file).size } catch (error) { problems.push(`${treePath}: unreadable key entry ${key}`); continue }
+      if (size <= 0) { problems.push(`${treePath}: empty key entry ${key}`); continue }
+      try {
+        if (expectedExtension === '.json') {
+          const parsed = JSON.parse(readFileSync(file, 'utf8'))
+          if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed) || Object.keys(parsed).length === 0) problems.push(`${treePath}: key entry ${key} is not a non-empty JSON object`)
+          else if (key.startsWith('codex_app_server_protocol.') && (parsed.definitions === null || typeof parsed.definitions !== 'object' || Array.isArray(parsed.definitions))) problems.push(`${treePath}: key entry ${key} lacks a definitions object`)
+        } else if (readFileSync(file, 'utf8').trim().length === 0) problems.push(`${treePath}: key entry ${key} is empty`)
+      } catch (error) { problems.push(`${treePath}: key entry ${key} is not readable (${error instanceof Error ? error.message : String(error)})`) }
+    }
+  }
+  return problems
 }
 export function digestArtifacts(root) {
   const trees = {}
@@ -60,14 +117,21 @@ export function computeAdoptionEligibility(manifest) {
   const reasons = []
   const combined = assembleUpgradeResult({ stages: manifest.stages, requiredStages: manifest.requiredStages, reviewResolutions: manifest.reviewResolutions, identity: manifestIdentity(manifest.candidateSha, manifest.trees ?? {}) })
   if (!combined.promotionReady) reasons.push('stages-not-promotion-ready')
+  for (const stageName of combined.invalidStages ?? []) {
+    for (const problem of combined.stageProblems?.[stageName] ?? []) reasons.push(`stage-${problem}:${stageName}`)
+  }
   if (manifest.candidateBinary?.source !== 'real') reasons.push('candidate-source-not-real')
   if (typeof manifest.candidateBinary?.realpath !== 'string' || manifest.candidateBinary.realpath === 'unknown' || !manifest.candidateBinary.realpath.startsWith('/')) reasons.push('candidate-binary-path-unknown')
   if (!/^[0-9a-f]{40}$/i.test(manifest.baselineSha ?? '') || !/^[0-9a-f]{40}$/i.test(manifest.candidateSha ?? '')) reasons.push('identity-sha-missing')
   if (!validateGenerationArgs(manifest.generationArgs, manifest.candidateBinary?.realpath)) reasons.push('generation-args-missing-or-invalid')
-  for (const stageName of ['L0', 'L1', 'L2', ...(manifest.requiredStages ?? [])]) {
+  const versionBoundStageNames = new Set(['L0', 'L1', 'L2', ...(manifest.requiredStages ?? [])])
+  for (const stageName of versionBoundStageNames) {
     const st = manifest.stages?.[stageName]
-    if (st === undefined || st.status === 'NOT_RUN') { if (!reasons.includes('required-stage-not-run') && ['L0', 'L1', 'L2', ...(manifest.requiredStages ?? [])].includes(stageName)) reasons.push('required-stage-not-run'); continue }
+    if (st === undefined || st.status === 'NOT_RUN') { if (!reasons.includes('required-stage-not-run')) reasons.push('required-stage-not-run'); continue }
     if (st.candidateVersion !== manifest.candidateBinary?.version) reasons.push(`stage-version-mismatch:${stageName}`)
+  }
+  for (const [stageName, st] of Object.entries(combined.stages ?? {})) {
+    if (!versionBoundStageNames.has(stageName) && ['PASS', 'PASS_WITH_REVIEW'].includes(st.status) && st.candidateVersion !== manifest.candidateBinary?.version) reasons.push(`stage-version-mismatch:${stageName}`)
   }
   const fingerprint = candidateFingerprint(manifest)
   if (manifest.approvalBinding !== fingerprint) reasons.push('approval-binding-mismatch')
@@ -76,6 +140,7 @@ export function computeAdoptionEligibility(manifest) {
   // Candidate anchor must be exactly the digest of the manifest trees; mismatch is refused rather than recomputed.
   for (const [treePath, tree] of Object.entries(TREE_FILES)) {
     const expected = manifest.trees?.[treePath]; const anchor = manifest.candidateAnchor?.directories?.[treePath]
+    if (expected === undefined || !Number.isInteger(expected.files) || expected.files <= 0) reasons.push(`artifact-tree-empty:${treePath}`)
     if (expected === undefined || anchor === undefined || expected.files !== anchor.files || expected.sha256 !== anchor.sha256 || expected.algorithm !== ANCHOR_ALGORITHM) reasons.push(`anchor-tree-mismatch:${treePath}`)
   }
   if (manifest.candidateAnchor?.algorithm !== ANCHOR_ALGORITHM || manifest.candidateAnchor?.codexVersion !== manifest.candidateBinary?.version) reasons.push('candidate-anchor-metadata-mismatch')
@@ -94,6 +159,8 @@ function verifyArtifactsAgainstManifest(manifest, artifactsRoot) {
 export function prepareStagedAdoption({ manifest, artifactsRoot, interruptAfter } = {}) {
   const eligibility = computeAdoptionEligibility(manifest)
   if (!eligibility.eligible) throw new AdoptionError(`adoption not eligible: ${eligibility.reasons.join(', ')}`)
+  const sourceProblems = artifactTreeProblems(artifactsRoot, 'artifacts')
+  if (sourceProblems.length > 0) throw new AdoptionError(`artifact tree incomplete: ${sourceProblems.join('; ')}`)
   verifyArtifactsAgainstManifest(manifest, artifactsRoot)
   const stagingDir = mkdtempSync(join(tmpdir(), 'protocol-adoption-stage-'))
   try {
@@ -104,6 +171,8 @@ export function prepareStagedAdoption({ manifest, artifactsRoot, interruptAfter 
     // Second tree
     cpSync(join(artifactsRoot, 'app-server-ts'), join(stagingDir, 'probe/app-server-ts'), { recursive: true }); assertRegularTree(stagingDir, 'probe/app-server-ts'); check = digestDirectory(stagingDir, 'probe/app-server-ts'); if (check.files !== manifest.trees['probe/app-server-ts'].files || check.sha256 !== manifest.trees['probe/app-server-ts'].sha256) throw new AdoptionError('staged app-server-ts digest mismatch')
     if (interruptAfter === 'before-anchor') throw new AdoptionInterrupted('injected interruption before anchor; staging discarded, target untouched')
+    const stagedProblems = artifactTreeProblems(stagingDir, 'staged')
+    if (stagedProblems.length > 0) throw new AdoptionError(`staged artifact tree incomplete: ${stagedProblems.join('; ')}`)
     const anchor = manifest.candidateAnchor
     writeFileSync(join(stagingDir, 'probe/codex-schema.anchor.json'), JSON.stringify(anchor, null, 2) + '\n')
     const anchorProblems = checkCodexAnchor(stagingDir, anchor); if (anchorProblems.length > 0) throw new AdoptionError(`staged anchor verification failed: ${anchorProblems.join('; ')}`)

@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url'
 import { checkCodexAnchor, readCodexAnchor } from './lib/codex-anchor.mjs'
 import { codexBin } from './lib/codex-bin.mjs'
 import { makeStage, writeStageResult } from './lib/upgrade-result.mjs'
-import { createAdoptionManifest } from './lib/protocol-adoption.mjs'
+import { artifactTreeProblems, createAdoptionManifest, digestArtifacts } from './lib/protocol-adoption.mjs'
 import { classifyConsumedSurface, canonicalize, stripSchemaDescriptions } from './lib/consumed-surface-diff.mjs'
 import { REVERSE_METHODS, REVERSE_RESPONSE_SCHEMAS } from './lib/codex-schema.mjs'
 import { runProtocolChecks } from './lib/codex-protocol-checks.mjs'
@@ -233,6 +233,7 @@ let stageChanged = []
 let stageError = 'audit did not complete'
 let stageNeeded = false
 let stageVersion
+let stageEvidence = []
 try {
   const bin = codexBin(); auditedBin = bin
   const anchor = readCodexAnchor(root)
@@ -277,6 +278,13 @@ try {
       encoding: 'utf8', timeout: 120_000, stdio: ['ignore', 'pipe', 'pipe'],
     })
 
+    const artifactProblems = artifactTreeProblems(workdir, 'artifacts')
+    if (artifactProblems.length === 0) {
+      try {
+        const artifacts = digestArtifacts(workdir)
+        stageEvidence = Object.entries(artifacts).map(([treePath, tree]) => `${treePath}:files=${tree.files}:sha256=${tree.sha256}`)
+      } catch (error) { artifactProblems.push(`artifact tree digest failed: ${error instanceof Error ? error.message : String(error)}`) }
+    }
     const baselineSchema = readJson(join(root, 'probe/codex-schema', SCHEMA_FILE))
     const candidateSchema = readJson(join(jsonDir, SCHEMA_FILE))
     const jsonFiles = fileChanges(join(root, 'probe/codex-schema'), jsonDir)
@@ -287,6 +295,8 @@ try {
     console.log(`  JSON schema (experimental): ${jsonFiles.oldCount} -> ${jsonFiles.newCount} files (${countText(jsonFiles)})`)
     console.log(`  TS bindings (default)     : ${tsFiles.oldCount} -> ${tsFiles.newCount} files (${countText(tsFiles)})`)
     console.log(`  definitions               : ${definitions.oldCount} -> ${definitions.newCount} (${countText(definitions)})`)
+    console.log(`  artifact trees            : ${artifactProblems.length === 0 ? 'complete' : `${artifactProblems.length} problem(s)`}`)
+    for (const problem of artifactProblems) console.log(`    - ${problem}`)
 
     const validator = createProtocolValidator(candidateSchema)
     const results = runProtocolChecks(validator, { codexVersion: candidateVersion })
@@ -341,6 +351,7 @@ try {
     console.log('\nConsumed surface (forward/init/reverse/transitive)')
     console.log(`  status: ${consumedSurface.status}`)
     if (consumedSurface.failures.length > 0) console.log(`  failures: ${consumedSurface.failures.join(', ')}`)
+    if (consumedSurface.unusedChanges.length > 0) console.log(`  unconsumed method changes (recorded only): ${consumedSurface.unusedChanges.join(', ')}`)
     if (consumedSurface.reviewItems.length > 0) console.log(`  review items: ${consumedSurface.reviewItems.join(', ')}`)
     console.log(`  description-only annotations: ${consumedSurface.descriptionOnly.length}${consumedSurface.descriptionOnly.length > 0 ? ` (${consumedSurface.descriptionOnly.slice(0, 8).join(', ')}${consumedSurface.descriptionOnly.length > 8 ? ', …' : ''})` : ''}`)
     // Validate pre-collected real SDK/fake serialized reverse frames against candidate standalone + aggregate schemas.
@@ -369,7 +380,7 @@ try {
     const initializeSample = { userAgent: 'codex-cli/0.179.0', codexHome: '/tmp/isolated-codex-home', platformFamily: 'unix', platformOs: 'macos' }
     for (const error of consumedValidator.validateInitializeResponse(initializeSample)) consumedValidationErrors.push(`initialize response sample: ${error}`)
     for (const error of consumedValidator.validateFullNamed('InitializeResponse', initializeSample)) consumedValidationErrors.push(`full aggregate initialize sample: ${error}`)
-    const staticFailures = failedChecks.length + missingRequests.length + missingNotifications.length + consumedSurface.failures.length + consumedValidationErrors.length
+    const staticFailures = failedChecks.length + missingRequests.length + missingNotifications.length + consumedSurface.failures.length + consumedValidationErrors.length + artifactProblems.length
     const reviewNeeded = changedRequests.length > 0 || changedNotifications.length > 0
       || consumedSurface.reviewItems.length > 0
       || [requestImpact, responseImpact, notificationImpact]
@@ -429,14 +440,14 @@ try {
       const candidateSha = /^[0-9a-f]{40}$/i.test(process.env.DSH_UPGRADE_CANDIDATE_SHA ?? '') ? process.env.DSH_UPGRADE_CANDIDATE_SHA : baselineSha
       let realBin = 'unknown'
       try { let resolved = auditedBin; if (typeof resolved === 'string' && !resolved.includes('/') && !resolved.includes('\\')) resolved = execFileSync('which', [resolved], { encoding: 'utf8' }).trim(); realBin = realpathSync(resolve(resolved)) } catch {}
-      const manifest = createAdoptionManifest({ artifactsRoot: evidenceDir, baselineRoot: root, baselineSha, candidateSha, binary: { realpath: realBin, version: stageVersion ?? '0.0.0', source: process.env.DSH_UPGRADE_FIXTURE === '1' ? 'fixture' : 'unknown' }, generationArgs: [{ command: realBin, args: ['app-server', 'generate-json-schema', '--experimental', '--out', '<evidence>/codex-schema'] }, { command: realBin, args: ['app-server', 'generate-ts', '--out', '<evidence>/app-server-ts'] }], stages: { L0: makeStage({ status: stageStatus, source: process.env.DSH_UPGRADE_FIXTURE === '1' ? 'fixture' : 'unknown', ...(typeof stageVersion === 'string' ? { candidateVersion: stageVersion } : {}), changedDefinitions: stageChanged, reviewItems: stageStatus === 'PASS_WITH_REVIEW' ? stageReview : [], ...(stageStatus === 'ERROR' ? { error: stageError } : {}) }) }, approval: null })
+      const manifest = createAdoptionManifest({ artifactsRoot: evidenceDir, baselineRoot: root, baselineSha, candidateSha, binary: { realpath: realBin, version: stageVersion ?? '0.0.0', source: process.env.DSH_UPGRADE_FIXTURE === '1' ? 'fixture' : 'unknown' }, generationArgs: [{ command: realBin, args: ['app-server', 'generate-json-schema', '--experimental', '--out', '<evidence>/codex-schema'] }, { command: realBin, args: ['app-server', 'generate-ts', '--out', '<evidence>/app-server-ts'] }], stages: { L0: makeStage({ status: stageStatus, source: process.env.DSH_UPGRADE_FIXTURE === '1' ? 'fixture' : 'unknown', ...(typeof stageVersion === 'string' ? { candidateVersion: stageVersion } : {}), changedDefinitions: stageChanged, reviewItems: stageStatus === 'PASS_WITH_REVIEW' ? stageReview : [], evidence: stageEvidence, ...(stageStatus === 'ERROR' ? { error: stageError } : {}) }) }, approval: null })
       writeFileSync(join(evidenceDir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n')
     } catch (error) { console.error(`evidence retention failed: ${error instanceof Error ? error.message : String(error)}`); stageStatus = 'ERROR'; stageError = 'evidence retention failed'; exitCode = 2 }
   }
   if (typeof process.env.DSH_UPGRADE_STAGE_RESULT === 'string' && process.env.DSH_UPGRADE_STAGE_RESULT.length > 0) {
     const source = process.env.DSH_UPGRADE_FIXTURE === '1' ? 'fixture' : 'unknown'
     try {
-      writeStageResult(process.env.DSH_UPGRADE_STAGE_RESULT, { status: stageStatus, source, ...(typeof stageVersion === 'string' ? { candidateVersion: stageVersion } : {}), changedDefinitions: stageChanged, reviewItems: stageStatus === 'PASS_WITH_REVIEW' ? stageReview : [], evidence: [], ...(stageStatus === 'PASS_WITH_REVIEW' ? { exitCode: 0 } : {}), ...(stageStatus === 'ERROR' ? { error: stageError, exitCode: 2 } : {}) })
+      writeStageResult(process.env.DSH_UPGRADE_STAGE_RESULT, { status: stageStatus, source, ...(typeof stageVersion === 'string' ? { candidateVersion: stageVersion } : {}), changedDefinitions: stageChanged, reviewItems: stageStatus === 'PASS_WITH_REVIEW' ? stageReview : [], evidence: stageEvidence, ...(stageStatus === 'PASS_WITH_REVIEW' ? { exitCode: 0 } : {}), ...(stageStatus === 'ERROR' ? { error: stageError, exitCode: 2 } : {}) })
     } catch { /* protocol write failure leaves parent with missing/corrupt ERROR */ }
   }
   if (ownWorkdir !== undefined) rmSync(ownWorkdir, { recursive: true, force: true })

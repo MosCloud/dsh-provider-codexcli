@@ -10,6 +10,18 @@ const run = (scriptRoot, args, extraEnv = {}) => spawnSync(process.execPath, [jo
 function copyGuardRoot(name) { const root = join(T, name); mkdirSync(root); cpSync(join(repo, 'scripts'), join(root, 'scripts'), { recursive: true }); cpSync(join(repo, 'compat'), join(root, 'compat'), { recursive: true }); for (const f of ['package.json', 'verified-compat.json', 'probe/codex-schema.anchor.json', 'probe/codex-schema', 'probe/app-server-ts']) { const dest = join(root, f); mkdirSync(dirname(dest), { recursive: true }); cpSync(join(repo, f), dest, { recursive: true }) } symlinkSync(deps, join(root, 'node_modules')); return root }
 try {
   const base = copyGuardRoot('base'); const off = run(base, ['--offline']); check(off.status === 0 && /version guard ok/.test(off.stdout), 'archive declarations + required runtime raw digests recomputed from same tar pass offline guard', off.stderr.slice(-200))
+  for (const conflictArgs of [
+    ['--offline', '--host', '--strict-runtime'],
+    ['--host', '--offline'],
+    ['--offline', '--cli'],
+    ['--offline', '--host', '--cli'],
+    ['--offline', '--strict-runtime'],
+    ['--cli', '--strict-runtime'],
+    ['--offline', '--offline'],
+  ]) {
+    const c = run(base, conflictArgs, { DSH_BIN: join(T, 'absent-bin'), DSH_INSTALL_DIR: join(T, 'absent-install') })
+    check(c.status === 2 && /conflict|selected layers|duplicate/i.test(c.stderr + c.stdout) && !/version guard ok|type-surface verified/.test(c.stderr + c.stdout), `conflicting version guard arguments ${conflictArgs.join(' ')} exit 2 with selected-layer conflict and no offline PASS output`, (c.stderr + c.stdout).slice(-250))
+  }
   const tampered = copyGuardRoot('tampered-manifest'); const mp = join(tampered, 'verified-compat.json'); const m = JSON.parse(readFileSync(mp, 'utf8')); const pkgName = 'cordis'; const entry = m.packages[pkgName]; entry.installedRuntimeFiles['lib/index.js'] = 'f'.repeat(64); writeFileSync(mp, JSON.stringify(m, null, 2)); const tm = run(tampered, ['--offline']); check(tm.status !== 0 && /reviewed tarball runtime digest lib\/index\.js differs/.test(tm.stderr + tm.stdout), 'manifest+runtime expected hash tampered without changing tarball bytes still fails archive audit', (tm.stderr + tm.stdout).slice(-300))
   { const missingRuntime = copyGuardRoot('missing-runtime-record'); const vp = join(missingRuntime, 'verified-compat.json'); const mm = JSON.parse(readFileSync(vp, 'utf8')); delete mm.packages.cordis.installedRuntimeFiles; writeFileSync(vp, JSON.stringify(mm, null, 2)); const r = run(missingRuntime, ['--offline']); check(r.status !== 0 && /installedRuntimeFiles record is missing/.test(r.stderr + r.stdout), 'offline guard rejects missing installedRuntimeFiles record entirely', (r.stderr + r.stdout).slice(-220)) }
   const host = join(T, 'host'); mkdirSync(join(host, 'bin'), { recursive: true }); mkdirSync(join(host, 'node_modules/@deepseek-ai'), { recursive: true }); for (const n of readdirSync(deps + '/@deepseek-ai')) cpSync(join(deps, '@deepseek-ai', n), join(host, 'node_modules/@deepseek-ai', n), { recursive: true }); cpSync(join(deps, 'zod'), join(host, 'node_modules/zod'), { recursive: true }); for (const n of ['dsh', 'dsh-agent-preset', 'dsh-base', 'dsh-headless']) { const d = join(host, 'node_modules/@deepseek-ai', n); if (!existsSync(d)) { mkdirSync(d, { recursive: true }); writeFileSync(join(d, 'package.json'), JSON.stringify({ name: `@deepseek-ai/${n}`, version: '0.3.0-rc.4' })) } }

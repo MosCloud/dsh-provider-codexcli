@@ -35,9 +35,30 @@ function readVersion(realBin) {
   if (!/^\d+\.\d+\.\d+(?:-rc\.\d+)?$/.test(out)) throw new DshSourceError(`launcher returned invalid exact version: ${JSON.stringify(out.slice(0, 80))}`, 'bad-version')
   return out
 }
+const ALLOWED_ENTRY_RELATIVE = [
+  'app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js',
+  'app.asar.unpacked/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js',
+  'app/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js',
+]
+function escapeRegExp(text) { return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') }
+function isRegularFile(path) { try { return statSync(path).isFile() } catch { return false } }
+function expandProvableEntry(raw, resources, realBin) {
+  const expanded = raw
+    .replaceAll('${resources}', resources)
+    .replaceAll('$resources', resources)
+    .replaceAll('${0%/*}', dirname(realBin))
+    .replaceAll('$(dirname "$0")', dirname(realBin))
+  if (!expanded.startsWith('/') || expanded.includes('$')) return undefined
+  const candidate = resolve(expanded)
+  let canonical = candidate
+  try { canonical = realpathSync(candidate) } catch { /* virtual ASAR or missing candidate stays lexical */ }
+  if (!ALLOWED_ENTRY_RELATIVE.some(rel => candidate === resolve(resources, rel) || canonical === resolve(resources, rel))) return undefined
+  return canonical
+}
 function wrapperEntry(realBin, explicitRoot) {
   const text = readFileSync(realBin, 'utf8')
-  const execLines = text.split('\n').map(line => line.trim()).filter(line => /^(?:ELECTRON_RUN_AS_NODE=1\s+)?exec\s/.test(line))
+  const activeText = text.split('\n').filter(line => !line.trim().startsWith('#')).join('\n')
+  const execLines = activeText.split('\n').map(line => line.trim()).filter(line => /^(?:ELECTRON_RUN_AS_NODE=1\s+)?exec\s/.test(line))
   if (text.includes('# dsh-purge cli entry begin')) {
     // Recognized template must use the launcher variables, never an arbitrary exec target.
     const hasTemplate = /entry="[^"]*app\.asar[^"/]*\/dsh\/node_modules\/@deepseek-ai\/dsh-desktop-host\/lib\/cli\.js"/.test(text)
@@ -46,17 +67,40 @@ function wrapperEntry(realBin, explicitRoot) {
     const execOk = execLines.length === 1 && /^(?:ELECTRON_RUN_AS_NODE=1\s+)?exec\s+"\$(?:executable|entry)"(?:\s+--expose-internals)?(?:\s+"\$entry")?(?:\s+"\$@")?$/.test(execLines[0])
     if (!hasTemplate || !execOk) throw new DshSourceError('desktop launcher does not match the provable template/actual exec target', 'unprovable-entry')
     const resources = resolve(dirname(realBin), '../../..')
-    const usesFileTests = /\[\s*!?\s*-f\s+"?\$entry"?\s*\]/.test(text)
-    const allowedRel = ['app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js', 'app.asar.unpacked/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js', 'app/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js']
+    const resourceAssignments = [...activeText.matchAll(/^\s*resources="([^"]*)"/gm)].map(match => match[1])
+    for (const raw of resourceAssignments) {
+      const expanded = raw
+        .replaceAll('${0%/*}', dirname(realBin))
+        .replaceAll('$(dirname "$0")', dirname(realBin))
+      if (!expanded.startsWith('/') || expanded.includes('$') || resolve(expanded) !== resources) {
+        throw new DshSourceError('desktop launcher resources assignment is not the provable template root', 'unprovable-entry')
+      }
+    }
+    const assignmentMatches = [...activeText.matchAll(/\bentry="([^"]*)"/g)]
+    if (/\bentry\s*=/.test(activeText.replace(/\bentry="[^"]*"/g, ''))) {
+      throw new DshSourceError('desktop launcher has an unrecognized entry assignment', 'unprovable-entry')
+    }
+    const rawEntries = assignmentMatches.map(match => match[1])
+    const entries = rawEntries.map(raw => expandProvableEntry(raw, resources, realBin))
+    if (rawEntries.length === 0 || entries.some(entry => entry === undefined)) {
+      throw new DshSourceError('desktop launcher entry assignment is not a provable entry under the launcher resources root', 'unprovable-entry')
+    }
+    const usesFileTests = /\[\s*!?\s*-f\s+"?\$entry"?\s*\]/.test(activeText)
     if (usesFileTests) {
-      for (const rel of allowedRel) { const candidate = `${resources}/${rel}`; if (existsSync(candidate)) return candidate }
+      if (entries.length === 1) {
+        if (!isRegularFile(entries[0])) throw new DshSourceError('desktop launcher no filesystem-visible entry for shell -f selection', 'unprovable-entry')
+        return entries[0]
+      }
+      for (let i = 1; i < rawEntries.length; i += 1) {
+        const fallback = new RegExp(`if\\s*\\[\\s*!\\s*-f\\s+"\\$entry"\\s*\\]\\s*;?\\s*then\\s+entry="${escapeRegExp(rawEntries[i])}"\\s*;?\\s*fi`)
+        if (!fallback.test(activeText)) throw new DshSourceError('desktop launcher fallback order/conditions are not provable', 'unprovable-entry')
+      }
+      for (const candidate of entries) { if (isRegularFile(candidate)) return candidate }
       throw new DshSourceError('desktop launcher no filesystem-visible entry for shell -f selection', 'unprovable-entry')
     }
     // Direct template must name exactly one statically provable entry assignment; never guess another layout.
-    const assignments = [...text.matchAll(/^\s*entry="([^"]+)"/gm)].map(match => match[1])
-    if (assignments.length !== 1) throw new DshSourceError('direct virtual launcher must have exactly one static entry assignment', 'unprovable-entry')
-    const candidate = assignments[0].replaceAll('${resources}', resources).replaceAll('$resources', resources)
-    if (!candidate.startsWith('/') || candidate.includes('$') || !allowedRel.some(rel => candidate === `${resources}/${rel}`)) throw new DshSourceError('direct launcher entry assignment is not a provable known Desktop entry', 'unprovable-entry')
+    if (entries.length !== 1) throw new DshSourceError('direct virtual launcher must have exactly one static entry assignment', 'unprovable-entry')
+    const candidate = entries[0]
     if (!virtualExists(candidate)) throw new DshSourceError('direct launcher assigned entry is absent', 'unprovable-entry')
     return candidate
   }

@@ -115,9 +115,19 @@ function findInstallRoot() {
 }
 
 const cliArgv = process.argv.slice(2); let candidateHost = false; let candidateExpected; let candidateInstall
+const selectedLayerArgs = []
+let strictRuntimeFlag = false
+const layerModes = { '--offline': 'offline', '--host': 'host', '--cli': 'cli' }
 for (let i = 0; i < cliArgv.length; i += 1) {
   const arg = cliArgv[i]
-  if (['--offline', '--host', '--cli', '--strict-runtime'].includes(arg)) continue
+  if (Object.hasOwn(layerModes, arg)) {
+    if (selectedLayerArgs.includes(arg)) { console.error(`duplicate ${arg}`); process.exit(2) }
+    selectedLayerArgs.push(arg); continue
+  }
+  if (arg === '--strict-runtime') {
+    if (strictRuntimeFlag) { console.error('duplicate --strict-runtime'); process.exit(2) }
+    strictRuntimeFlag = true; continue
+  }
   if (arg === '--candidate-host') { if (candidateHost) { console.error('duplicate --candidate-host'); process.exit(2) } candidateHost = true; continue }
   if (arg === '--expected-version' || arg === '--install-dir') {
     const value = cliArgv[i + 1]; if (typeof value !== 'string' || value.length === 0 || value.startsWith('--')) { console.error(`${arg} requires a value`); process.exit(2) }
@@ -126,16 +136,25 @@ for (let i = 0; i < cliArgv.length; i += 1) {
   }
   console.error(`unknown argument: ${arg}`); process.exit(2)
 }
+const selectedLayers = selectedLayerArgs.map(arg => layerModes[arg])
+if (selectedLayerArgs.length > 1) {
+  console.error(`conflicting version guard modes: ${selectedLayerArgs.join(', ')} (selected layers: ${selectedLayers.join(', ')}); choose exactly one of --offline, --host, --cli`)
+  process.exit(2)
+}
+if (strictRuntimeFlag && (selectedLayerArgs.includes('--offline') || selectedLayerArgs.includes('--cli'))) {
+  console.error(`conflicting version guard parameters: --strict-runtime requires host/full mode (selected layers: ${selectedLayers.join(', ')})`)
+  process.exit(2)
+}
 if ((candidateExpected !== undefined || candidateInstall !== undefined) && !candidateHost) { console.error('--expected-version/--install-dir require --candidate-host'); process.exit(2) }
 if (candidateHost) {
-  if (cliArgv.includes('--offline') || cliArgv.includes('--cli')) { console.error('--candidate-host cannot be combined with --offline/--cli'); process.exit(2) }
+  if (selectedLayerArgs.includes('--offline') || selectedLayerArgs.includes('--cli')) { console.error('--candidate-host cannot be combined with --offline/--cli'); process.exit(2) }
   if (candidateExpected === undefined || candidateInstall === undefined) { console.error('--candidate-host requires --expected-version and --install-dir'); process.exit(2) }
   if (!/^\d+\.\d+\.\d+(?:-rc\.\d+)?$/.test(candidateExpected)) { console.error('--expected-version must be exact X.Y.Z or X.Y.Z-rc.N'); process.exit(2) }
   if (!candidateInstall.startsWith('/')) { console.error('--install-dir must be absolute'); process.exit(2) }
   if (typeof process.env.DSH_BIN !== 'string' || process.env.DSH_BIN.trim().length === 0) { console.error('candidate mode requires explicit DSH_BIN'); process.exit(2) }
   if (typeof process.env.DSH_INSTALL_DIR === 'string' && process.env.DSH_INSTALL_DIR.length > 0 && process.env.DSH_INSTALL_DIR !== candidateInstall) { console.error('conflicting DSH_INSTALL_DIR and --install-dir'); process.exit(2) }
 }
-const mode = cliArgv.includes('--offline') ? 'offline' : (cliArgv.includes('--host') || candidateHost) ? 'host' : cliArgv.includes('--cli') ? 'cli' : 'full'
+const mode = selectedLayerArgs.includes('--offline') ? 'offline' : (selectedLayerArgs.includes('--host') || candidateHost) ? 'host' : selectedLayerArgs.includes('--cli') ? 'cli' : 'full'
 const WANT_HOST = mode === 'full' || mode === 'host'
 const WANT_CLI = mode === 'full' || mode === 'cli'
 let runtimeSource
@@ -152,7 +171,7 @@ const ASAR_INNER = runtimeSource?.asar?.inner ?? ''
 const problems = []
 const runtimeDrift = []
 const candidateDifferences = []
-const strictRuntime = process.argv.includes('--strict-runtime')
+const strictRuntime = strictRuntimeFlag
 let compatibilitySummary
 
 function readInstalledRaw(relativePath) {

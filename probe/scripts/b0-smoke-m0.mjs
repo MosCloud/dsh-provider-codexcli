@@ -29,6 +29,7 @@ const bin = codexBin()
 let server
 let failure
 let observedVersion
+let smokeEvidence = []
 
 try {
   // Snapshot candidate schema bytes BEFORE starting any candidate process (including --version).
@@ -123,6 +124,7 @@ try {
   console.log(s(), 'resolve check:', resolved === undefined ? 'MISS' : `${resolved.id} ctx=${resolved.context?.contextWindow ?? '?'} efforts=${resolved.reasoning?.efforts.length ?? 0}`)
   if (!resolvedMatchesExpected(firstExpected, resolved)) throw new CatalogSmokeError('projection-mismatch', 'resolve result does not match independently expected id/name/efforts/default effort')
   check(true, 'catalog resolves first independently expected visible row with matching id/name/efforts/default effort presence', JSON.stringify({ efforts: firstExpected.efforts.length, reasoningPresent: resolved?.reasoning !== undefined, defaultEffort: resolved?.reasoning?.defaultEffort ?? null }))
+  smokeEvidence = [`b0:handshake+catalog:version=${version}`, `b0:catalog:rpc=${capturedPages.length},rows=${rows.length}`]
 } catch (error) {
   if (error instanceof HandshakeValidationError) failure = `${error.category}: ${error.message}`
   else if (error instanceof CatalogSmokeError) failure = `catalog-failed[${error.category}]`
@@ -143,5 +145,5 @@ if (failure !== undefined) {
   console.log(s(), 'SMOKE PASS')
 }
 if (typeof process.env.DSH_UPGRADE_STAGE_RESULT === 'string' && process.env.DSH_UPGRADE_STAGE_RESULT.length > 0) {
-  try { writeStageResult(process.env.DSH_UPGRADE_STAGE_RESULT, { status: smokeStatus, source: process.env.DSH_UPGRADE_FIXTURE === '1' ? 'fixture' : 'unknown', ...(typeof observedVersion === 'string' ? { candidateVersion: observedVersion } : {}), ...(smokeError === undefined ? {} : { error: smokeError }), evidence: [] }) } catch {}
+  try { writeStageResult(process.env.DSH_UPGRADE_STAGE_RESULT, { status: smokeStatus, source: process.env.DSH_UPGRADE_FIXTURE === '1' ? 'fixture' : 'unknown', ...(typeof observedVersion === 'string' ? { candidateVersion: observedVersion } : {}), ...(smokeError === undefined ? {} : { error: smokeError }), evidence: smokeStatus === 'PASS' ? smokeEvidence : [] }) } catch {}
 }

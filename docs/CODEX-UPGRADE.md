@@ -120,10 +120,16 @@ CODEX_BIN=/path/to/codex npm run upgrade:check -- --live  # currently refused be
 2. 解析候选 `CODEX_BIN` 和精确版本；在系统临时目录生成
    `codex app-server generate-json-schema --experimental` 与
    `codex app-server generate-ts` 两套候选。
-3. 对比文件集、JSON definitions 数量/增删改；检查候选 `ClientRequest` / `ServerNotification`
-   中已用方法是否仍存在，并比较这些方法分支是否变化；沿方法分支实际 `params.$ref`
-   （请求/通知）及现有 `RESPONSE_SCHEMAS` 映射追踪 `$ref` 可达定义，计算实际消费定义的传递
-   变化。方法名仍存在但 params 引用改变也会进入 review。
+3. 对比文件集、JSON definitions 数量/增删改；先要求两棵生成树完整可解析：非空、`codex-schema`
+   全部为 `.json`、`app-server-ts` 全部为 `.ts`，且聚合 schema、ClientRequest/ServerRequest/
+   ServerNotification/JSONRPCError、v1 InitializeResponse、反向响应及关键 TS 入口存在并可读/解析；
+   空树、缺入口、错误扩展名或损坏关键 JSON 记为 FAIL，不因生成器退出 0 而 PASS。检查候选
+   `ClientRequest` / `ServerNotification` 中以 `REQUEST_SCHEMAS` / `NOTIFICATION_SCHEMAS`
+   为入口的已用方法是否仍存在，并只比较这些消费分支是否变化；沿实际消费分支的 `params.$ref`
+   及现有 `RESPONSE_SCHEMAS` 映射追踪 `$ref` 可达定义，计算实际消费定义的传递变化。未消费方法
+   分支的新增/删除/修改只记录到 `unconsumed method changes (recorded only)`（`unusedChanges`），
+   不触发 FAIL/REVIEW；已消费方法删除/重命名或字段结构变化仍按规则 FAIL/REVIEW；未知反向
+   `ServerRequest` 请求分支仍按原策略进入 REVIEW。方法名仍存在但 params 引用改变也会进入 review。
 4. 把与 `scripts/check-codex-schema.mjs` 共用的请求/响应/通知样例及正负控在候选 schema 上
    重放。样例对应 adapter 的实际 wire（含 `runtimeWorkspaceRoots`、完整 `sandboxPolicy`、
    `approvalPolicy` 等），不再维护第二份完整 surface manifest。
@@ -157,7 +163,7 @@ CODEX_BIN=/path/to/codex npm run upgrade:audit -- --evidence-dir "$EVIDENCE_DIR"
 
 1. 审核候选：核对 manifest 的 candidateBinary realpath/精确版本/来源、generationArgs、两树文件数与 SHA-256、baselineAnchor/candidateAnchor、阶段结果、review 项与审批绑定。`adoptionEligible` 必须由 `computeAdoptionEligibility()` 按当前摘要重新计算，不能信任手写布尔值。
 2. 复用或重新生成：优先直接复用已审证据树；若再生成，需比较两树摘要和候选身份完全一致，不能只比版本号或文件数。
-3. 独立副本准备：使用 `scripts/lib/protocol-adoption.mjs` 的 `prepareStagedAdoption()` 在临时 staging 中成套放置两树与候选 anchor，核对每棵树的摘要、文件数和 `checkCodexAnchor()`；只有全部通过才返回 `STAGED`。中断/失败会丢弃 staging，原两树和旧 anchor 保持不动。
+3. 独立副本准备：使用 `scripts/lib/protocol-adoption.mjs` 的 `prepareStagedAdoption()` 在临时 staging 中成套放置两树与候选 anchor，核对两树非空、预期扩展名、关键入口可读/可解析、每棵树摘要/文件数及 `checkCodexAnchor()`；空树、缺关键入口、损坏关键 JSON 或错误类型文件直接拒绝，只有全部通过才返回 `STAGED`。中断/失败会丢弃 staging，原两树和旧 anchor 保持不动。资格计算同时拒绝 `files=0` 的树，且重新计算 candidate fingerprint 并要求 approval 绑定当前摘要/阶段；不要重写旧审批使其过期失效变绿。
 4. 人工确认 staged 结果与审批记录后，再由维护者按评审流程更新仓库证据和 anchor；工具不自动改仓库、不自动给未审树重算锚，也不提供“先删旧树”的替换命令。若变更了版本、路径、生成参数、候选 SHA 或任一树摘要，原审批与摘要绑定失效，必须重新审核。
 
 - anchor 的目录摘要是对按相对路径排序的 `relativePath + NUL + sha256(fileBytes) + newline`
@@ -196,7 +202,7 @@ Residual / untested: <environment or budget limits>
 
 ## 本仓库相关脚本速查
 
-- `scripts/codex-upgrade-audit.mjs` — L0 候选静态审计，临时目录，不改仓库/不调模型。
+- `scripts/codex-upgrade-audit.mjs` — L0 候选静态审计，临时目录，不改仓库/不调模型；校验生成两树完整性，只对被实际消费的请求/通知方法做结构比较并记录未消费方法变化。
 - `scripts/codex-upgrade-check.mjs` — 最小编排：默认 L0+L1；`--live` 当前在启动子进程前拒绝，待 Step29 选型/协议接线后才会追加 9b 回合。
 - `scripts/lib/codex-schema.mjs` — `createProtocolValidator(schema)` 可绑定任意 schema；默认导出仍绑定已提交基线。
 - `scripts/lib/codex-protocol-checks.mjs` — adapter 实际样例与负控的单一真源，供日常门禁与候选审计共用。
@@ -204,12 +210,14 @@ Residual / untested: <environment or budget limits>
 - `probe/scripts/9b-upgrade-compat-check.mjs` — 受维护的真实流式回合/落盘/归组探针；`--self-test` 无副作用，`--live --authorized-by ID --budget-turns N` 才进入显式授权/来源/隔离预检并在通过后调用模型。
 - `probe/scripts/i7-idle-resume-check.mjs` — 受维护的真实 idle 恢复探针；只接受显式授权 `--live --authorized-by ID --budget-turns N`，预算≥2且硬上限2个小回合。
 - `scripts/check-upgrade-tools.mjs` — `verify` 中的无推理维护检查：检查 smoke 语法、导入帮助入口并跑 9b self-test，防止脚本再次悄悄失效。
+- `scripts/candidate-evidence.mjs` — `candidate:check` 前检与收尾都拒绝 `skip-worktree`/`assume-unchanged` 等隐藏索引状态，逐字节对照工作树所有跟踪文件与 `HEAD` blob，并核对 tgz 内跟踪文件与 `HEAD`；未跟踪文件仍由 `git status` 拒绝。
+- `scripts/check-versions.mjs` — 模式参数 `--offline`/`--host`/`--cli` 互斥，冲突或重复及 `--strict-runtime` 与非宿主层组合直接打印冲突并退出 2，不进行宿主发现也不打印通过。
 - `docs/DECISIONS-round2.md` / `docs/FIX-LOG.md` / `docs/CHANGELOG.md` — 规则、历史决策与版本变更记录；操作步骤以本手册为准。
 
 
 ## Structured stage results (U2a)
 
-`scripts/codex-upgrade-check.mjs` exchanges structured stage payloads with child probes via dedicated temporary JSON files (`DSH_UPGRADE_STAGE_RESULT`) rather than parsing human logs. Statuses are `PASS`, `PASS_WITH_REVIEW`, `FAIL`, `ERROR`, `NOT_RUN`; sources are `real`, `fixture`, `unknown`. A `PASS_WITH_REVIEW` exits 0 but prints `UPGRADE CHECK REVIEW` with `reviewRequired=true promotionReady=false`, never a bare PASS. Promotion additionally requires required stages passing with real evidence, bound candidate identity/artifact digest, and explicit per-item review resolutions; fixture or missing evidence remains `CHECKS PASSED — PROMOTION NOT READY`. Sources default to `unknown`; only an explicit fixture marker yields `fixture`, and real evidence must be positively established rather than assumed by absence of a fixture marker. `--live` L2 is refused before any child spawn in 28A pending Step29 selection/protocol wiring. Later-stage FAIL/ERROR preserves earlier review items and leaves unexecuted stages `NOT_RUN`.
+`scripts/codex-upgrade-check.mjs` exchanges structured stage payloads with child probes via dedicated temporary JSON files (`DSH_UPGRADE_STAGE_RESULT`) rather than parsing human logs. Statuses are `PASS`, `PASS_WITH_REVIEW`, `FAIL`, `ERROR`, `NOT_RUN`; sources are `real`, `fixture`, `unknown`. Every passing stage (`PASS`/`PASS_WITH_REVIEW`) must carry a non-empty `evidence` string list bound to this candidate, and its `exitCode` (if present) must agree with status (`0` for pass/review, `1` FAIL, `2` ERROR) with no `error` on success; violations are reported as `invalidStages`/`stageProblems` and block promotion (`UPGRADE CHECK FAIL`, exit 1) and are rejected by stage result read/write. `protocol-adoption` eligibility additionally adds explicit reasons such as `stage-missing-evidence:L2` / `stage-exit-code-contradicts-status:L2` and never trusts cached eligibility flags. A `PASS_WITH_REVIEW` exits 0 but prints `UPGRADE CHECK REVIEW` with `reviewRequired=true promotionReady=false`, never a bare PASS. Promotion additionally requires required stages passing with real evidence, bound candidate identity/artifact digest, and explicit per-item review resolutions; fixture or missing evidence remains `CHECKS PASSED — PROMOTION NOT READY`. Sources default to `unknown`; only an explicit fixture marker yields `fixture`, and real evidence must be positively established rather than assumed by absence of a fixture marker. `--live` L2 is refused before any child spawn in 28A pending Step29 selection/protocol wiring. Later-stage FAIL/ERROR preserves earlier review items and leaves unexecuted stages `NOT_RUN`.
 
 
 ## Handshake raw-response validation (U1b)

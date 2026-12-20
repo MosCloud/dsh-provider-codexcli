@@ -159,6 +159,7 @@ a mixed tree would leave citations resolving against schema the reports never sa
 - `v024-binding-retention-metrics.mjs`
 - `v024-browser-cdp-smoke-check.mjs`
 - `v024-cancellation-check.mjs`
+- `v024-candidate-evidence-check.mjs`
 - `v024-candidate-timeout-gate-check.mjs`
 - `v024-candidate-unconfirmed-check.mjs`
 - `v024-catalog-apply-lifecycle-check.mjs`
