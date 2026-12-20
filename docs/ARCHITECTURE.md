@@ -20,8 +20,9 @@
   委派工具、DSH 本地 spawn 和 `codex-agent` preset；父用 `codex-cli-work` 时不能调用该工具。
 - `codex-cli-agent` 保留 adapter 注册、严格解析和执行身份，但其 `listModels()` 不发布模型，
   因此不出现在普通模型选择器、搜索、`/model` 或全局公共模型目录。固定委派直接使用
-  `resolveModel()`；不再保证可续聊子 Agent 从模型菜单重新选模。保留 id 的注册身份不由
-  schema 物化的 `mode` 决定：省略 mode 仍按 Agent 执行，显式解析为非 Agent 的冲突会告警拒绝。
+  `resolveModel()`；不再保证可续聊子 Agent 从模型菜单重新选模。schema 保留省略的 `mode`
+  为 undefined（不物化 `'chat'` 默认值）；apply 按已求值对象判断：省略 mode 仍按 Agent 执行，
+  静态/字段/整行/整表/根 `!!js` 解析出显式非 Agent mode 的冲突都会告警拒绝，且不重新执行或写回表达式。
 
 插件的公开/随包文件名包括 `cordis.patch.yml`、`locale/*.json`、`icon.svg`、
 `client.js`、`lib/`、`docs/DETAIL.md`、`docs/CHANGELOG.md` 以及中英文 README。

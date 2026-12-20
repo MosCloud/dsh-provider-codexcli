@@ -132,7 +132,9 @@ export interface Config {
 export const Config = z.object({
   routes: z.dict(z.object({
     displayName: z.string(),
-    mode: z.union([z.const('chat'), z.const('agent')]).default('chat'),
+    // Do not materialize a default here: the reserved Agent route must tell an
+    // explicit non-agent mode apart from an omitted one after interpolation.
+    mode: z.union([z.const('chat'), z.const('agent')]),
     tools: z.boolean().default(false),
     serviceTier: z.string().default('default'),
   })).default({}).volatile(),
@@ -552,28 +554,14 @@ export function apply(ctx: Context, config: Config): void {
     throw new Error('codex-cli: app-server failed to start')
   }
 
-  const rawEntryRecord = rawEntryConfig !== null && typeof rawEntryConfig === 'object'
-    && !Array.isArray(rawEntryConfig)
-    ? rawEntryConfig as Record<string, unknown>
-    : undefined
-  const rawRoutesValue = rawEntryRecord?.['routes']
-  const rawRoutesRecord = rawRoutesValue !== null && typeof rawRoutesValue === 'object'
-    && !Array.isArray(rawRoutesValue)
-    ? rawRoutesValue as Record<string, unknown>
-    : undefined
-  const rawReservedAgent = rawRoutesRecord?.[AGENT_ROUTE_ID]
-  const rawReservedAgentRecord = rawReservedAgent !== null && typeof rawReservedAgent === 'object'
-    && !Array.isArray(rawReservedAgent)
-    ? rawReservedAgent as Record<string, unknown>
-    : undefined
-  const rawReservedAgentModeDeclared = rawReservedAgentRecord !== undefined
-    && Object.hasOwn(rawReservedAgentRecord, 'mode')
   const routes = Object.entries(routeConfig)
   const profiles: RouteProfile[] = []
   let warnedReservedMode = false
   for (const [provider, route] of routes) {
-    // A dynamic `!!js` mode is judged by its resolved value, not its raw node.
-    if (provider === AGENT_ROUTE_ID && rawReservedAgentModeDeclared && route.mode !== 'agent') {
+    // Schema validation preserves whether `mode` was declared, so the resolved
+    // value distinguishes an explicit non-agent mode from an omitted one even
+    // when a dynamic expression produced the row, table, or root config.
+    if (provider === AGENT_ROUTE_ID && route.mode !== undefined && route.mode !== 'agent') {
       if (!warnedReservedMode) {
         warnedReservedMode = true
         ctx.logger.warn('codex-cli: route "codex-cli-agent" has an explicit non-agent mode; refusing to register the reserved delegation route')

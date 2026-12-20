@@ -10,10 +10,11 @@
 
 - `codex-cli-work` 是**模型路由**，不转发 DSH 工具、skill loader、PTC、workflow 或 schedule 工具；
   Codex 原生命令工具仍运行在 Codex 自己的沙箱中，不经过 DSH 审批或会话工具日志。
-- `codex-cli-agent` 的保留 id 本身就是执行身份：schema 物化的默认 `mode:'chat'` 不能把它变成
-  普通模型；缺省按 Agent 注册，显式解析为非 Agent 要告警拒绝。Agent 的 `listModels()` 返回空、
-  不发布公共目录，但固定委派仍走严格解析；设置页必须按保留 id 与 mode 双重识别非公共路由，
-  不能把空目录/缓存当作 Agent 健康或当前模型。
+- `codex-cli-agent` 的保留 id 本身就是执行身份：schema 不物化省略的 `mode` 默认值，apply
+  用已求值配置区分“省略”与“显式非 Agent”；缺省按 Agent 注册，静态/字段/整行/整表/根
+  `!!js` 解析出显式非 Agent 要告警拒绝，绝不能为判断再执行表达式或改写 raw 配置。Agent 的
+  `listModels()` 返回空、不发布公共目录，但固定委派仍走严格解析；设置页必须按保留 id 与 mode
+  双重识别非公共路由，不能把空目录/缓存当作 Agent 健康或当前模型。
 - **每个有 sessionId 的普通会话同时维护一个当前受管 Codex thread 绑定，必要时按既有证据换代**。
   不同子代理各自拥有独立 DSH Session 和独立 Codex thread；同一子代理的后续消息才复用其自身
   thread。`threadSection` 只是 Codex 客户端的分组展示，不是共享上下文。

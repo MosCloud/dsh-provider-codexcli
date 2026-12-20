@@ -532,8 +532,9 @@ Three layers, in precedence order:
    ordinary model menu; neither route injects DSH tools into Codex.
    Rows list Work, then agent, then custom ids; unknown/custom ids keep their own name
    without invented help, and a Work-only profile shows no fictional agent row. The panel
-   treats the reserved Agent id as non-public even when an old schema materializes a
-   missing mode as chat. An Agent-only profile shows the explicit delegated-only catalogue
+   treats the reserved Agent id as non-public without relying on a schema-materialized
+   mode (the route schema keeps an omitted mode undefined and apply supplies the Agent
+   default). An Agent-only profile shows the explicit delegated-only catalogue
    explanation (there is no health indicator), ignores remembered models and offers no
    catalogue refresh; a zero-route profile shows an inapplicable-catalogue message.
    The page header also shows the loaded plugin client version (for example

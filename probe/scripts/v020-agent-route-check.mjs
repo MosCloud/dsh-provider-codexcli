@@ -700,15 +700,16 @@ rmSync(bindDir, { recursive: true, force: true })
 }
 
 // The reserved Agent id carries Agent semantics even when the profile omits
-// `mode` (schema materializes chat); an explicit non-agent mode is refused.
+// `mode` (the schema keeps an omitted mode undefined); an explicit non-agent
+// mode is refused.
 {
   const { apply, Config } = await import('../../lib/index.js')
   // Exercise the real route schema projection through an in-memory object.
   const projected = Config.dict.routes.inner({ displayName: 'My custom agent' })
-  check(projected.mode === 'chat' && projected.tools === false && projected.serviceTier === 'default',
-  'the route schema alone would materialize an omitted custom Agent mode as chat')
+  check(projected.mode === undefined && projected.tools === false && projected.serviceTier === 'default',
+  'the route schema preserves an omitted custom Agent mode without materializing chat')
 
-  const runCase = async (rawRoutes, resolvedMode = 'chat') => {
+  const runCase = async (rawRoutes, resolvedMode) => {
     const registered = []
     const logs = []
     const disposers = []
@@ -727,7 +728,12 @@ rmSync(bindDir, { recursive: true, force: true })
       injectThirdPartyProfile: { get: () => false },
       refreshToken: { get: () => 0 },
       routes: { get: () => ({
-        'codex-cli-agent': { displayName: rawRoutes['codex-cli-agent'].displayName, mode: resolvedMode, tools: false, serviceTier: 'default' },
+        'codex-cli-agent': {
+          displayName: rawRoutes['codex-cli-agent'].displayName,
+          ...(resolvedMode === undefined ? {} : { mode: resolvedMode }),
+          tools: false,
+          serviceTier: 'default',
+        },
       }) },
       routeDefaultsVersion: { get: () => 3 },
       disabledDefaultRoutes: { get: () => [] },
@@ -776,7 +782,7 @@ rmSync(bindDir, { recursive: true, force: true })
     && implicit.activityInjected,
   'customized reserved Agent without mode still registers as Agent-only and stays out of the catalog',
   JSON.stringify({ error: implicit.error?.message, providers: implicit.registered.map(entry => entry.providers), logs: implicit.logs }))
-  const explicit = await runCase({ 'codex-cli-agent': { displayName: 'Bad explicit chat', mode: 'chat' } })
+  const explicit = await runCase({ 'codex-cli-agent': { displayName: 'Bad explicit chat', mode: 'chat' } }, 'chat')
   check(explicit.error === undefined && explicit.registered.length === 0
     && !explicit.activityInjected
     && explicit.logs.some(line => line.includes('explicit non-agent mode')),
