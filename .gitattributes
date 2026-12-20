@@ -1,0 +1,8 @@
+# Step 24A: deterministic LF for source, generated JS, probes, manifests and YAML.
+# README* intentionally stays untouched so existing CRLF files are not normalized.
+*.ts text eol=lf
+*.js text eol=lf
+*.mjs text eol=lf
+*.json text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
