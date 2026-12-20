@@ -1,0 +1,74 @@
+#!/usr/bin/env node
+// Step 10 05c: real rc.4 settings service + temporary synthetic profile, CLI empty override vs unset.
+import { Context } from '/Applications/DeepSeek Harness.app/Contents/Resources/app/dsh/node_modules/@deepseek-ai/cordis/lib/index.js'
+import Loader from '/Applications/DeepSeek Harness.app/Contents/Resources/app/dsh/node_modules/@deepseek-ai/cordis-plugin-loader/lib/index.js'
+import { mountRootInclude, readProfilePatches } from '/Applications/DeepSeek Harness.app/Contents/Resources/app/dsh/node_modules/@deepseek-ai/dsh-app-boot/lib/index.js'
+import LlmRuntime from '/Applications/DeepSeek Harness.app/Contents/Resources/app/dsh/node_modules/@deepseek-ai/dsh-llm/lib/index.js'
+import SettingsForms from '/Applications/DeepSeek Harness.app/Contents/Resources/app/dsh/node_modules/@deepseek-ai/dsh-settings/lib/index.js'
+import ConfigEditor from '/Applications/DeepSeek Harness.app/Contents/Resources/app/dsh/node_modules/@deepseek-ai/dsh-config-editor/lib/index.js'
+import { SettingsController as HostSettingsController } from '/Applications/DeepSeek Harness.app/Contents/Resources/app/dsh/node_modules/@deepseek-ai/dsh-api-settings-controller/lib/index.js'
+import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync, readFileSync, chmodSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { stringify } from 'yaml'
+let failed = 0
+const check = (ok, label, detail = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}${detail === '' ? '' : `  ${detail}`}`); if (!ok) failed += 1 }
+const root = resolve(fileURLToPath(new URL('../..', import.meta.url)))
+const T = mkdtempSync(join(tmpdir(), 'v024-cli-path-'))
+const id = 'llm-codex-cli'
+const bin = join(T, 'fake-codex.mjs')
+writeFileSync(bin, `#!/usr/bin/env node\nif (process.argv.includes('--version')){console.log('codex-cli 0.179.0');process.exit(0)}\nprocess.exit(0)\n`); chmodSync(bin, 0o755)
+const dir = join(T, 'profiles/synthetic')
+mkdirSync(join(dir, 'node_modules'), { recursive: true })
+symlinkSync(root, join(dir, 'node_modules/dsh-provider-codexcli'))
+writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'synthetic', private: true, dsh: { profile: { bundles: [] } } }))
+const patchPath = join(dir, 'cordis.patch.yml')
+writeFileSync(patchPath, stringify([{ insert: [{ id, name: 'dsh-provider-codexcli', config: { codexBin: bin, routes: { 'codex-cli-work': { displayName: 'Work', mode: 'chat' }, 'codex-cli-agent': { displayName: 'Agent', mode: 'agent' } }, routeDefaultsVersion: 3 } }] }]))
+const blank = join(dir, 'blank.yml'); writeFileSync(blank, '[]\n')
+const profileContext = { dir, home: join(T,'home'), patchPath, name: 'synthetic', cwd: dir, overlayPaths: [], startedBundles: [], installAnchor: '/Applications/DeepSeek Harness.app/Contents/Resources/app/dsh/node_modules/@deepseek-ai/dsh/package.json', telemetryDisabledEnv: '1' }
+process.env.DSH_HOME = profileContext.home; process.env.DSH_CODEXCLI_BINDINGS = join(T,'bindings.json'); process.env.DSH_TELEMETRY_MODE = 'DISABLED'; process.env.CODEX_HOME = join(T,'codex-home'); mkdirSync(profileContext.home,{recursive:true}); mkdirSync(process.env.CODEX_HOME,{recursive:true})
+const ctx = new Context()
+await ctx.plugin(Loader); await ctx.plugin(LlmRuntime); await ctx.plugin(ConfigEditor); await ctx.plugin(SettingsForms)
+ctx.baseUrl = pathToFileURL(dir).href + '/'
+ctx.provide('profileContext', profileContext)
+try {
+  await mountRootInclude(ctx, blank, readProfilePatches('dsh', profileContext))
+  await ctx.loader.await()
+  await new Promise(r => setTimeout(r, 350))
+  const reader = Object.create(HostSettingsController.prototype, { ctx: { value: ctx } })
+  const row = async () => { const d = await reader.describe(); const arr = Array.isArray(d) ? d : (d?.namespaces ?? d?.value?.namespaces ?? []); return arr.find(r => r.ns === id) }
+  let r = await row()
+  check(r !== undefined, 'real rc.4 settings namespace available')
+  console.log('ROW0', JSON.stringify({ revision: r.revision, valueBin: r.value?.codexBin, user: r.user, base: r.base, baseBin: r.base?.codexBin }))
+  // Explicit empty override => PATH semantics, distinct from unset.
+  let res = await reader.mutate(id, [{ op: 'set', path: ['codexBin'], value: '' }], r.revision)
+  r = await row()
+    console.log('SET_EMPTY', JSON.stringify({ ok: res.ok, revision: r.revision, valueBin: r.value?.codexBin, user: r.user, baseBin: r.base?.codexBin }))
+  check(r.user?.codexBin === '' && r.value?.codexBin === '', 'explicit set codexBin="" persists effective/user empty override (PATH) distinct from base')
+  // Unset => restore inherited base (base bin path).
+  res = await reader.mutate(id, [{ op: 'unset', path: ['codexBin'] }], r.revision)
+  r = await row()
+  console.log('UNSET', JSON.stringify({ ok: res.ok, revision: r.revision, valueBin: r.value?.codexBin, user: r.user, baseBin: r.base?.codexBin }))
+  check((r.user === undefined || !Object.hasOwn(r.user, 'codexBin')) && r.value?.codexBin === bin, 'unset codexBin removes override and restores inherited base bin path')
+  // Candidate plugin controller + bridge over the real rc.4 host: no false unexpected-response/uncertain.
+  const { createSettingsHost } = await import('../../lib/settings-client-bridge.js')
+  const { SettingsController } = await import('../../lib/settings-controller.js')
+  const face = {
+    async describe() { const d = await reader.describe(); const view = Array.isArray(d) ? { writable: true, namespaces: d } : (d?.namespaces ? d : { writable: true, namespaces: d?.value?.namespaces ?? [] }); return { ok: true, value: view } },
+    async mutate(ns, ops, rev) { const entry = await reader.mutate(ns, ops, rev); return { ok: true, value: entry } },
+  }
+  const host = createSettingsHost(face, id)
+  const ctl = new SettingsController(host, { ns: id })
+  await ctl.start()
+  check(ctl.getState().status === 'ready' && ctl.getState().snapshot?.value?.codexBin === bin, 'candidate controller starts over bridge with real base path')
+  ctl.editCli(''); ctl.commitCli(); await ctl.whenIdle()
+  check(ctl.getState().errors.cli === undefined && ctl.getState().snapshot?.value?.codexBin === '' && ctl.getState().snapshot?.cliOrigin === 'explicit',
+    'bridge+controller explicit clear reaches explicit empty override with no false conflict', JSON.stringify({ err: ctl.getState().errors.cli, val: ctl.getState().snapshot?.value?.codexBin, origin: ctl.getState().snapshot?.cliOrigin }))
+  ctl.restoreCliInherited(); await ctl.whenIdle()
+  check(ctl.getState().errors.cli === undefined && ctl.getState().snapshot?.value?.codexBin === bin && ctl.getState().snapshot?.cliOrigin === 'unset',
+    'bridge+controller restore inherited reaches base value with no unexpected-response/uncertain', JSON.stringify({ err: ctl.getState().errors.cli, val: ctl.getState().snapshot?.value?.codexBin, origin: ctl.getState().snapshot?.cliOrigin }))
+  ctl.dispose()
+} finally { try { await ctx.fiber.dispose() } catch {} ; rmSync(T, { recursive: true, force: true }) }
+console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)
+process.exitCode = failed === 0 ? 0 : 1

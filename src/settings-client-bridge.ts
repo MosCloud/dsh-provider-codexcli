@@ -13,6 +13,7 @@ export interface RemoteNamespace {
   readonly revision?: unknown
   readonly value?: unknown
   readonly user?: unknown
+  readonly base?: unknown
 }
 
 function record(value: unknown): Record<string, unknown> | undefined {
@@ -51,7 +52,12 @@ export function snapshotFromEntry(entry: RemoteNamespace, ns: string, writable: 
   if (entry.ns !== ns || !Number.isInteger(entry.revision) || typeof entry.revision !== 'number' || entry.revision < 0) return undefined
   const value = record(entry.value)
   if (value === undefined) return undefined
-  return { ns, revision: entry.revision, writable, value, modelsOrigin: modelsOriginOf(entry) }
+  const user = record(entry.user)
+  const base = record(entry.base)
+  const baseCodexBin = base !== undefined && Object.hasOwn(base, 'codexBin') && (typeof base['codexBin'] === 'string' || base['codexBin'] === null) ? base['codexBin'] as string | null : undefined
+  const userCodexBin = user !== undefined && Object.hasOwn(user, 'codexBin') && (typeof user['codexBin'] === 'string' || user['codexBin'] === null) ? user['codexBin'] as string | null : undefined
+  const cliOrigin: 'explicit' | 'unset' | 'unknown' = user === undefined ? 'unknown' : Object.hasOwn(user, 'codexBin') ? (typeof user['codexBin'] === 'string' ? 'explicit' : 'unknown') : 'unset'
+  return { ns, revision: entry.revision, writable, value, modelsOrigin: modelsOriginOf(entry), ...(baseCodexBin === undefined ? {} : { baseCodexBin }), ...(userCodexBin === undefined ? {} : { userCodexBin }), cliOrigin }
 }
 
 export function createSettingsHost(face: RemoteSettingsFace, ns: string): SettingsHost {

@@ -21,6 +21,9 @@ export interface SettingsSnapshot {
   readonly writable: boolean
   readonly value: SettingsValue
   readonly modelsOrigin?: 'explicit' | 'unset' | 'unknown'
+  readonly baseCodexBin?: string | null
+  readonly userCodexBin?: string | null
+  readonly cliOrigin?: 'explicit' | 'unset' | 'unknown'
 }
 
 export interface SettingsError { readonly code?: string; readonly message?: string }
@@ -53,6 +56,33 @@ export interface ModelCatalogInfo {
   readonly full: boolean
   readonly contextKey?: string
   readonly generation?: number
+  readonly instanceId?: string
+  readonly sourceEpoch?: number
+  readonly snapshotGeneration?: number
+  readonly routesKey?: string
+  readonly fresh?: boolean
+  readonly status?: string
+  readonly formal?: boolean
+}
+
+export interface CatalogSnapshotLikeRow { readonly id?: unknown }
+export interface CatalogSnapshotLike {
+  readonly instanceId?: unknown
+  readonly sourceEpoch?: unknown
+  readonly snapshotGeneration?: unknown
+  readonly routes?: readonly { readonly provider?: unknown; readonly mode?: unknown }[]
+  readonly status?: unknown
+  readonly complete?: unknown
+  readonly fresh?: unknown
+  readonly visibleRows?: readonly CatalogSnapshotLikeRow[]
+  readonly failure?: unknown
+}
+export interface CatalogSets {
+  readonly visibleIds: readonly string[]
+  readonly enabled: 'all' | readonly string[] | 'invalid'
+  readonly confirmedIds: readonly string[]
+  readonly complete: boolean
+  readonly usableForConversion: boolean
 }
 
 /**
@@ -69,6 +99,10 @@ export interface ModelEnableProof {
   readonly baseline: readonly string[]
   readonly contextKey?: string
   readonly generation?: number
+  readonly instanceId?: string
+  readonly sourceEpoch?: number
+  readonly snapshotGeneration?: number
+  readonly routesKey?: string
 }
 /**
  * Proof for `[] → explicit` (turning one model off from unrestricted). The
@@ -82,8 +116,195 @@ export interface ModelDisableProof {
   readonly baseline: readonly []
   readonly contextKey?: string
   readonly generation?: number
+  readonly instanceId?: string
+  readonly sourceEpoch?: number
+  readonly snapshotGeneration?: number
+  readonly routesKey?: string
 }
-export type ModelToggleProof = ModelEnableProof | ModelDisableProof
+export interface ModelEditProof {
+  readonly action: 'edit'
+  readonly baseline: readonly string[]
+  readonly contextKey?: string
+  readonly generation?: number
+  readonly instanceId?: string
+  readonly sourceEpoch?: number
+  readonly snapshotGeneration?: number
+  readonly routesKey?: string
+}
+export type ModelToggleProof = ModelEnableProof | ModelDisableProof | ModelEditProof
+
+function cleanIds(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const out: string[] = []
+  for (const id of value) {
+    if (typeof id !== 'string' || id.length === 0 || id.trim() !== id) return undefined
+    if (!out.includes(id)) out.push(id)
+  }
+  return out
+}
+
+/** Pure V/E/C projection from an immutable catalog snapshot and settings intent. */
+export function catalogSets(snapshot: CatalogSnapshotLike | undefined, models?: readonly string[]): CatalogSets {
+  let enabled: 'all' | readonly string[] | 'invalid'
+  const cleanModels = models === undefined ? [] : cleanIds(models)
+  if (cleanModels === undefined) enabled = 'invalid'
+  else if (cleanModels.length === 0) enabled = 'all'
+  else enabled = cleanModels
+  const rows = snapshot?.visibleRows
+  const rawIds: string[] = []
+  let rowsValid = Array.isArray(rows)
+  if (Array.isArray(rows)) {
+    for (const row of rows) {
+      if (typeof row?.id !== 'string' || row.id.length === 0 || row.id.trim() !== row.id) { rowsValid = false; continue }
+      if (!rawIds.includes(row.id)) rawIds.push(row.id)
+    }
+  }
+  const complete = snapshot?.complete === true && snapshot?.fresh === true && enabled !== 'invalid' && rowsValid
+  const statusUsable = snapshot?.status === 'ready' || snapshot?.status === 'empty' || snapshot?.status === 'all-hidden'
+  const usableForConversion = complete && statusUsable && snapshot?.status === 'ready' && snapshot.fresh === true && rawIds.length > 0 && !snapshot?.failure
+  const visibleIds = complete ? rawIds : []
+  let confirmedIds: string[] = []
+  if (complete && enabled !== 'invalid') {
+    confirmedIds = enabled === 'all' ? [...visibleIds] : visibleIds.filter(id => enabled.includes(id))
+  }
+  return {
+    visibleIds,
+    enabled,
+    confirmedIds,
+    complete,
+    usableForConversion,
+  }
+}
+
+/** Build controller ModelCatalogInfo from a Step 6 CatalogSnapshot. `ids` is V, not C. */
+export function catalogInfoFromSnapshot(snapshot: CatalogSnapshotLike | undefined, contextKey?: string): ModelCatalogInfo {
+  const sets = catalogSets(snapshot, [])
+  let routesKey: string | undefined
+  if (Array.isArray(snapshot?.routes) && snapshot.routes.length > 0) {
+    const pairs: [string, string][] = []
+    let validRoutes = true
+    for (const route of snapshot.routes) {
+      const provider = route?.provider
+      const mode = route?.mode
+      if (typeof provider !== 'string' || provider.length === 0 || provider.trim() !== provider
+        || (mode !== 'chat' && mode !== 'agent') || pairs.some(pair => pair[0] === provider)) { validRoutes = false; break }
+      pairs.push([provider, mode])
+    }
+    if (validRoutes) routesKey = JSON.stringify(pairs.sort((a, b) => a[0].localeCompare(b[0])))
+  }
+  const instanceId = typeof snapshot?.instanceId === 'string' ? snapshot.instanceId : undefined
+  const sourceEpoch = typeof snapshot?.sourceEpoch === 'number' && Number.isSafeInteger(snapshot.sourceEpoch) ? snapshot.sourceEpoch : undefined
+  const snapshotGeneration = typeof snapshot?.snapshotGeneration === 'number' && Number.isSafeInteger(snapshot.snapshotGeneration) ? snapshot.snapshotGeneration : undefined
+  const effectiveContextKey = contextKey ?? (instanceId !== undefined && sourceEpoch !== undefined && snapshotGeneration !== undefined && routesKey !== undefined
+    ? JSON.stringify([instanceId, sourceEpoch, snapshotGeneration, routesKey]) : undefined)
+  return {
+    ids: [...sets.visibleIds],
+    full: sets.usableForConversion === true && routesKey !== undefined && instanceId !== undefined && sourceEpoch !== undefined && snapshotGeneration !== undefined,
+    formal: true,
+    ...(effectiveContextKey === undefined ? {} : { contextKey: effectiveContextKey }),
+    ...(snapshotGeneration === undefined ? {} : { generation: snapshotGeneration }),
+    ...(instanceId === undefined ? {} : { instanceId }),
+    ...(sourceEpoch === undefined ? {} : { sourceEpoch }),
+    ...(snapshotGeneration === undefined ? {} : { snapshotGeneration }),
+    ...(routesKey === undefined ? {} : { routesKey }),
+    fresh: snapshot?.fresh === true,
+    ...(typeof snapshot?.status === 'string' ? { status: snapshot.status } : {}),
+  }
+}
+
+function proofIdentityMatches(info: ModelCatalogInfo, proof: ModelToggleProof): boolean {
+  if (!info.full) return false
+  if (info.formal === true) {
+    if (typeof info.instanceId !== 'string' || info.instanceId.length === 0) return false
+    if (typeof info.sourceEpoch !== 'number' || !Number.isSafeInteger(info.sourceEpoch) || info.sourceEpoch < 0) return false
+    if (typeof info.snapshotGeneration !== 'number' || !Number.isSafeInteger(info.snapshotGeneration) || info.snapshotGeneration < 0) return false
+    if (typeof info.routesKey !== 'string' || info.routesKey.length === 0) return false
+    if (info.fresh !== true || info.status !== 'ready') return false
+    if (proof.instanceId !== info.instanceId || proof.sourceEpoch !== info.sourceEpoch || proof.snapshotGeneration !== info.snapshotGeneration
+      || proof.routesKey !== info.routesKey) return false
+  } else {
+    if (info.fresh === false) return false
+    if (info.status !== undefined && info.status !== 'ready') return false
+    if (info.instanceId !== undefined && proof.instanceId !== info.instanceId) return false
+    if (info.sourceEpoch !== undefined && proof.sourceEpoch !== info.sourceEpoch) return false
+    if (info.snapshotGeneration !== undefined && proof.snapshotGeneration !== info.snapshotGeneration) return false
+    if (info.routesKey !== undefined && proof.routesKey !== info.routesKey) return false
+  }
+  if (info.ids.length === 0) return false
+  if (info.contextKey !== undefined && proof.contextKey !== info.contextKey) return false
+  if (info.generation !== undefined && proof.generation !== info.generation) return false
+  return true
+}
+
+/** Pure proof validator shared by controller writes, conflict retries and manual retries. */
+export function validateCatalogToggleProof(
+  info: ModelCatalogInfo,
+  snapshot: SettingsSnapshot,
+  target: readonly string[],
+  baseline: unknown,
+  proof?: ModelToggleProof,
+): true | string {
+  const cleanTarget = cleanIds(target)
+  if (cleanTarget === undefined) return 'invalid-model-list'
+  const snapshotModels = snapshot.value.models === undefined ? [] : cleanIds(snapshot.value.models)
+  if (snapshotModels === undefined) return 'invalid-model-list'
+  const cleanInfo = cleanIds(info.ids)
+  if (cleanInfo === undefined) return 'invalid-catalog'
+  if (cleanTarget.length === 0) {
+    if (proof === undefined || proof.action !== 'enable') return 'catalogue-required'
+    if (!proofIdentityMatches(info, proof)) return 'models-context-changed'
+    const cleanBaseline = cleanIds(proof.baseline)
+    if (cleanBaseline === undefined || typeof proof.id !== 'string' || proof.id.length === 0 || cleanBaseline.includes(proof.id)) return 'models-context-changed'
+    if (!info.full || cleanInfo.length === 0 || !cleanInfo.includes(proof.id)) return 'models-context-changed'
+    if (cleanBaseline.length + 1 !== cleanInfo.length || !cleanBaseline.every(id => cleanInfo.includes(id))) return 'models-context-changed'
+    if (cleanBaseline.length !== proof.baseline.length) return 'models-context-changed'
+    const argBaseline = cleanIds(baseline)
+    if (argBaseline === undefined || JSON.stringify(argBaseline) !== JSON.stringify(cleanBaseline)) return 'models-context-changed'
+    if (JSON.stringify(snapshotModels) !== JSON.stringify(cleanBaseline)) return 'models-context-changed'
+    return true
+  }
+  if (proof !== undefined && proof.action === 'disable') {
+    if (!proofIdentityMatches(info, proof)) return 'models-context-changed'
+    if (!Array.isArray(proof.baseline) || proof.baseline.length !== 0) return 'models-context-changed'
+    if (typeof proof.id !== 'string' || proof.id.length === 0 || !cleanInfo.includes(proof.id) || cleanInfo.length < 2) return 'models-context-changed'
+    const expected = cleanInfo.filter(id => id !== proof.id)
+    if (JSON.stringify(cleanTarget) !== JSON.stringify(expected)) return 'models-context-changed'
+    if (snapshotModels.length !== 0) return 'models-context-changed'
+    const argBaseline = Array.isArray(baseline) ? cleanIds(baseline) : undefined
+    if (argBaseline === undefined || argBaseline.length !== 0) return 'models-context-changed'
+    return true
+  }
+  // Explicit list edits require a current trusted complete catalogue too: after an
+  // invalidation/partial refresh they must not silently drop the last confirmed model
+  // or cross into a different context.
+  const argBaselineExplicit = Array.isArray(baseline) ? cleanIds(baseline) : undefined
+  if (argBaselineExplicit === undefined) return 'models-context-changed'
+  if (argBaselineExplicit.length === 0) return 'catalogue-required'
+  if (info.formal === true) {
+    // Formal CatalogSnapshot evidence: explicit edits bind the original identity
+    // and require a fresh complete current catalogue keeping a confirmed model.
+    if (proof === undefined || proof.action !== 'edit') return 'models-context-changed'
+    if (!proofIdentityMatches(info, proof)) return 'models-context-changed'
+    const proofBaseline = cleanIds(proof.baseline)
+    if (proofBaseline === undefined || JSON.stringify(proofBaseline) !== JSON.stringify(argBaselineExplicit)) return 'models-context-changed'
+    if (!info.full || info.fresh !== true || info.status !== 'ready') return 'models-context-changed'
+    if (typeof info.instanceId !== 'string' || info.instanceId.length === 0) return 'models-context-changed'
+    if (typeof info.sourceEpoch !== 'number' || !Number.isSafeInteger(info.sourceEpoch) || info.sourceEpoch < 0) return 'models-context-changed'
+    if (typeof info.snapshotGeneration !== 'number' || !Number.isSafeInteger(info.snapshotGeneration) || info.snapshotGeneration < 0) return 'models-context-changed'
+    if (typeof info.routesKey !== 'string' || info.routesKey.length === 0) return 'models-context-changed'
+    if (cleanTarget.length === 0) return 'models-context-changed'
+    if (!cleanTarget.some(id => cleanInfo.includes(id))) return 'no-confirmed-model'
+    if (JSON.stringify(snapshotModels) !== JSON.stringify(argBaselineExplicit)) return 'models-context-changed'
+    return true
+  }
+  // Legacy shorthand probes carry ids/full without formal snapshot identity; preserve
+  // their pre-existing explicit-list behavior only when no formal flag is present.
+  if (cleanTarget.length === 0) return 'models-context-changed'
+  if (JSON.stringify(snapshotModels) !== JSON.stringify(argBaselineExplicit) && JSON.stringify(snapshotModels) !== JSON.stringify(cleanTarget)) {
+    return 'models-context-changed'
+  }
+  return true
+}
 
 export interface ControllerOptions {
   readonly ns: string
@@ -98,6 +319,8 @@ export interface ControllerOptions {
    * the intent waited in the queue.
    */
   readonly validateModels?: (snapshot: SettingsSnapshot, target: readonly string[], baseline?: unknown, proof?: ModelToggleProof) => boolean | string
+  /** Async live evidence recheck (for example owner catalogue Remote) before every model mutate attempt. */
+  readonly validateModelsAsync?: (snapshot: SettingsSnapshot, target: readonly string[], baseline?: unknown, proof?: ModelToggleProof) => Promise<boolean | string>
 }
 
 export interface ErrorView { readonly code: string; readonly detail?: string }
@@ -120,7 +343,7 @@ interface Intent {
   readonly generation: number
   readonly baseGeneration: number
   readonly target: unknown
-  readonly baseline: unknown
+  baseline: unknown
   readonly proof?: ModelToggleProof
 }
 interface RetryRecord { readonly target: unknown; readonly baseline: unknown; readonly proof?: ModelToggleProof }
@@ -133,8 +356,27 @@ function same(field: EditableField, left: unknown, right: unknown): boolean {
 }
 function valueOf(snapshot: SettingsSnapshot, field: EditableField): unknown {
   if (field === 'profile') return snapshot.value.injectThirdPartyProfile ?? false
-  if (field === 'models') return clone(snapshot.value.models ?? [])
+  if (field === 'models') return snapshot.value.models === undefined ? [] : clone(snapshot.value.models)
   return snapshot.value.codexBin ?? null
+}
+function cliStateKey(snapshot: SettingsSnapshot): string {
+  return JSON.stringify([valueOf(snapshot, 'cli'), snapshot.userCodexBin, snapshot.cliOrigin, snapshot.baseCodexBin])
+}
+function targetMatches(snapshot: SettingsSnapshot, field: EditableField, target: unknown): boolean {
+  if (field !== 'cli') return same(field, target, valueOf(snapshot, field))
+  const effective = valueOf(snapshot, 'cli')
+  const origin = snapshot.cliOrigin
+  if (target === null) {
+    if (origin === undefined) return effective === null
+    if (origin !== 'unset') return false
+    return snapshot.baseCodexBin === undefined ? effective === null : effective === snapshot.baseCodexBin
+  }
+  if (target === '') {
+    if (origin === undefined) return effective === ''
+    return origin === 'explicit' && snapshot.userCodexBin === '' && effective === ''
+  }
+  if (effective !== target) return false
+  return origin === undefined || (origin === 'explicit' && (snapshot.userCodexBin === undefined || snapshot.userCodexBin === target))
 }
 function opsOf(field: EditableField, target: unknown): readonly { op: 'set' | 'unset'; path: readonly string[]; value?: unknown }[] {
   if (field === 'profile') return [{ op: 'set', path: ['injectThirdPartyProfile'], value: Boolean(target) }]
@@ -237,15 +479,15 @@ export class SettingsController {
         // No new value evidence: same-revision or unrelated snapshots cannot cancel intent.
       } else if (active !== undefined && same(field, active.target, remote)) {
         // Event for our own in-flight write may precede its ACK. Keep newer final intent.
-        if (field === 'cli' && this.cliDraftValue !== undefined) this.cliBase = remote as string | null
+        if (field === 'cli' && this.cliDraftValue !== undefined) this.cliBase = cliStateKey(snapshot)
         this.clearError(field)
-      } else if (same(field, target, remote)) {
+      } else if (targetMatches(snapshot, field, target)) {
         this.cancelDependents(field); this.clearError(field)
       } else {
         this.cancelDependents(field); this.setError(field, 'external-edit')
       }
     }
-    if (this.cliDraftValue !== undefined && !this.pending.cli && !same('cli', valueOf(old, 'cli'), valueOf(snapshot, 'cli'))) {
+    if (this.cliDraftValue !== undefined && !this.pending.cli && !same('cli', cliStateKey(old), cliStateKey(snapshot))) {
       this.cliDraftValue = undefined; this.cliBase = undefined
       this.setError('cli', 'external-edit')
     }
@@ -271,7 +513,7 @@ export class SettingsController {
   private invalidateStaleRetries(snapshot: SettingsSnapshot): void {
     for (const field of Object.keys(this.retryTargets) as EditableField[]) {
       const retry = this.retryTargets[field]
-      if (retry !== undefined && !same(field, retry.baseline, valueOf(snapshot, field))) this.clearError(field)
+      if (retry !== undefined && (field === 'cli' ? !same('cli', retry.baseline, cliStateKey(snapshot)) : !same(field, retry.baseline, valueOf(snapshot, field)))) this.clearError(field)
     }
   }
   private cancelForReadonly(): void {
@@ -303,7 +545,10 @@ export class SettingsController {
     if (this.disposed || this.status !== 'ready' || !this.snapshot?.writable) return
     if (typeof id !== 'string' || id.length === 0) return
     const effective = this.effective('models')
-    const raw = Array.isArray(effective) ? effective.filter((item): item is string => typeof item === 'string' && item.length > 0) : []
+    if (effective !== undefined && (!Array.isArray(effective) || effective.some(item => typeof item !== 'string' || item.length === 0 || item.trim() !== item))) {
+      this.setError('models', 'invalid-model-list'); this.notify(); return
+    }
+    const raw = Array.isArray(effective) ? effective : []
     const explicit = [...new Set(raw)]
     const info = this.catalogInfo()
     const ids = [...new Set(info.ids)]
@@ -317,14 +562,21 @@ export class SettingsController {
           action: 'disable', id, baseline: [],
           ...(info.contextKey === undefined ? {} : { contextKey: info.contextKey }),
           ...(info.generation === undefined ? {} : { generation: info.generation }),
+          ...(info.instanceId === undefined ? {} : { instanceId: info.instanceId }),
+          ...(info.sourceEpoch === undefined ? {} : { sourceEpoch: info.sourceEpoch }),
+          ...(info.snapshotGeneration === undefined ? {} : { snapshotGeneration: info.snapshotGeneration }),
+          ...(info.routesKey === undefined ? {} : { routesKey: info.routesKey }),
         }
         this.enqueue('models', ids.filter(item => item !== id), undefined, proof)
         return
       }
       const next = explicit.filter(item => item !== id)
       const confirmed = next.filter(item => ids.includes(item))
-      if (next.length === 0 || confirmed.length === 0) { this.setError('models', 'last-model'); this.notify(); return }
-      this.enqueue('models', next)
+      if (next.length === 0 || confirmed.length === 0) {
+        const hadConfirmed = explicit.some(item => ids.includes(item))
+        this.setError('models', hadConfirmed ? 'last-model' : 'enable-confirmed-first'); this.notify(); return
+      }
+      this.enqueue('models', next, undefined, this.editProof(info, explicit))
       return
     }
     const next = [...explicit, id]
@@ -336,30 +588,53 @@ export class SettingsController {
         action: 'enable', id, baseline: [...explicit],
         ...(info.contextKey === undefined ? {} : { contextKey: info.contextKey }),
         ...(info.generation === undefined ? {} : { generation: info.generation }),
+        ...(info.instanceId === undefined ? {} : { instanceId: info.instanceId }),
+        ...(info.sourceEpoch === undefined ? {} : { sourceEpoch: info.sourceEpoch }),
+        ...(info.snapshotGeneration === undefined ? {} : { snapshotGeneration: info.snapshotGeneration }),
+        ...(info.routesKey === undefined ? {} : { routesKey: info.routesKey }),
       }
       this.enqueue('models', [], undefined, proof)
     } else {
-      this.enqueue('models', next)
+      this.enqueue('models', next, undefined, this.editProof(info, explicit))
+    }
+  }
+
+  private editProof(info: ModelCatalogInfo, baseline: readonly string[]): ModelEditProof | undefined {
+    if (info.formal !== true) return undefined
+    return {
+      action: 'edit', baseline: [...baseline],
+      ...(info.contextKey === undefined ? {} : { contextKey: info.contextKey }),
+      ...(info.generation === undefined ? {} : { generation: info.generation }),
+      ...(info.instanceId === undefined ? {} : { instanceId: info.instanceId }),
+      ...(info.sourceEpoch === undefined ? {} : { sourceEpoch: info.sourceEpoch }),
+      ...(info.snapshotGeneration === undefined ? {} : { snapshotGeneration: info.snapshotGeneration }),
+      ...(info.routesKey === undefined ? {} : { routesKey: info.routesKey }),
     }
   }
   editCli(text: string): void {
     if (this.disposed || this.status !== 'ready' || !this.snapshot?.writable) return
-    if (this.cliDraftValue === undefined) this.cliBase = this.snapshot === undefined ? undefined : valueOf(this.snapshot, 'cli') as string | null
+    if (this.cliDraftValue === undefined) this.cliBase = this.snapshot === undefined ? undefined : cliStateKey(this.snapshot)
     this.cliDraftValue = text; this.notify()
   }
   commitCli(): void {
     if (this.cliDraftValue === undefined || this.snapshot === undefined) return
-    const target = this.cliDraftValue.trim() === '' ? null : this.cliDraftValue.trim()
-    if (this.cliBase !== undefined && !same('cli', valueOf(this.snapshot, 'cli'), this.cliBase)
-      && !same('cli', target, valueOf(this.snapshot, 'cli'))) {
+    const target = this.cliDraftValue.trim()
+    if (this.cliBase !== undefined && !same('cli', cliStateKey(this.snapshot), this.cliBase)
+      && !targetMatches(this.snapshot, 'cli', target)) {
       this.cliDraftValue = undefined; this.cliBase = undefined; this.setError('cli', 'external-edit'); this.notify(); return
     }
-    if (same('cli', target, valueOf(this.snapshot, 'cli')) && !this.pending.cli) { this.cliDraftValue = undefined; this.cliBase = undefined; this.notify(); return }
+    if (targetMatches(this.snapshot, 'cli', target) && !this.pending.cli) { this.cliDraftValue = undefined; this.cliBase = undefined; this.notify(); return }
     this.enqueue('cli', target)
+  }
+  /** Restore inheritance explicitly via unset, distinct from an empty string override. */
+  restoreCliInherited(): void {
+    if (this.disposed || this.status !== 'ready' || !this.snapshot?.writable) return
+    this.cliDraftValue = undefined; this.cliBase = undefined
+    this.enqueue('cli', null)
   }
   retry(field: EditableField): void {
     const record = this.retryTargets[field]
-    if (record === undefined || !this.snapshot?.writable || !same(field, record.baseline, valueOf(this.snapshot, field))) return
+    if (record === undefined || !this.snapshot?.writable || (field === 'cli' ? !same('cli', record.baseline, cliStateKey(this.snapshot)) : !same(field, record.baseline, valueOf(this.snapshot, field)))) return
     // A retry replays the exact intent, including its enable proof. There is
     // no fallback to a different target when that proof is no longer valid.
     this.enqueue(field, record.target, record.baseline, record.proof)
@@ -498,12 +773,12 @@ export class SettingsController {
       if (!target.some(id => catalog.includes(id))) { this.setError('models', 'no-confirmed-model'); this.notify(); return }
     }
     if (this.pending[field] && same(field, target, this.optimistic[field])) return
-    if (field === 'cli' && this.cliBase !== undefined && !same('cli', valueOf(this.snapshot, 'cli'), this.cliBase)
-      && !same('cli', target, valueOf(this.snapshot, 'cli'))) {
+    if (field === 'cli' && this.cliBase !== undefined && !same('cli', cliStateKey(this.snapshot), this.cliBase)
+      && !targetMatches(this.snapshot, 'cli', target)) {
       this.cliDraftValue = undefined; this.cliBase = undefined; this.setError('cli', 'external-edit'); this.notify(); return
     }
     const baseGeneration = this.generation[field] ?? 0
-    const baseline = baselineOverride === undefined ? this.effective(field) : clone(baselineOverride)
+    const baseline = baselineOverride === undefined ? (field === 'cli' ? cliStateKey(this.snapshot!) : this.effective(field)) : clone(baselineOverride)
     this.generation[field] = baseGeneration + 1
     const generation = this.generation[field]!
     this.optimistic[field] = clone(target); this.pending[field] = true; this.clearError(field)
@@ -552,16 +827,28 @@ export class SettingsController {
     this.snapshot = reply.value
     this.invalidateStaleRetries(reply.value)
     if (!reply.value.writable) { this.reject(field, intent, 'readonly'); return }
-    if (same(field, target, valueOf(reply.value, field))) { this.settle(field, intent); return }
-    if (field === 'models' && this.options.validateModels !== undefined) {
-      const verdict = this.options.validateModels(reply.value, Array.isArray(target) ? target as string[] : [], intent.baseline, intent.proof)
-      if (verdict !== true) { this.reject(field, intent, typeof verdict === 'string' ? verdict : 'models-context-changed'); return }
+    if (targetMatches(reply.value, field, target)) { this.settle(field, intent); return }
+    if (field === 'models') {
+      const internal = validateCatalogToggleProof(this.catalogInfo(), reply.value, Array.isArray(target) ? target as string[] : [], intent.baseline, intent.proof)
+      if (internal !== true) { this.reject(field, intent, internal); return }
+      if (this.options.validateModels !== undefined) {
+        const verdict = this.options.validateModels(reply.value, Array.isArray(target) ? target as string[] : [], intent.baseline, intent.proof)
+        if (verdict !== true) { this.reject(field, intent, typeof verdict === 'string' ? verdict : 'models-context-changed'); return }
+      }
+      if (this.options.validateModelsAsync !== undefined) {
+        let live: boolean | string
+        try { live = await this.options.validateModelsAsync(reply.value, Array.isArray(target) ? target as string[] : [], intent.baseline, intent.proof) }
+        catch { live = 'models-context-changed' }
+        if (this.disposed || this.epochValue !== epoch) return
+        if (live !== true) { this.reject(field, intent, typeof live === 'string' ? live : 'models-context-changed'); return }
+      }
     }
-    const base = valueOf(reply.value, field)
+    const base = field === 'cli' ? cliStateKey(reply.value) : valueOf(reply.value, field)
     // The field must still look as it did when this intent's optimistic baseline
     // was formed. A newer revision acquired by re-reading is not permission to
     // overwrite a same-field external change.
-    if (!same(field, intent.baseline, base) && !same(field, target, base)) {
+    const baselineMatches = same(field, intent.baseline, base)
+    if (!baselineMatches && !targetMatches(reply.value, field, target)) {
       this.reject(field, intent, 'external-edit'); return
     }
     let result: MutateResult
@@ -575,11 +862,11 @@ export class SettingsController {
       }
       this.snapshot = result.value
       this.invalidateStaleRetries(result.value)
-      if (!same(field, target, valueOf(result.value, field))) {
+      if (!targetMatches(result.value, field, target)) {
         this.reject(field, intent, 'unexpected-response'); return
       }
       if (this.generation[field] === generation) this.settle(field, intent)
-      else if (field === 'cli' && this.cliBase !== undefined) this.cliBase = valueOf(result.value, 'cli') as string | null
+      else if (field === 'cli') { this.cliBase = cliStateKey(result.value); this.advanceQueuedCliBaseline(result.value) }
       return
     }
     const code = result.error?.code
@@ -597,22 +884,33 @@ export class SettingsController {
       if (!check.ok || !this.admit(check.value)) { this.reject(field, intent, 'uncertain'); return }
       this.snapshot = check.value
       this.invalidateStaleRetries(check.value)
-      if (same(field, target, valueOf(check.value, field))) { this.settle(field, intent); return }
+      if (targetMatches(check.value, field, target)) { this.settle(field, intent); return }
       if (code !== 'settings/conflict' || this.generation[field] !== generation
-        || !same(field, base, valueOf(check.value, field)) || !check.value.writable || this.deferred.has(field)) {
+        || (field === 'cli' ? !same(field, base, cliStateKey(check.value)) : !same(field, base, valueOf(check.value, field))) || !check.value.writable || this.deferred.has(field)) {
         this.reject(field, intent, definiteReject ? (code as string) : code === 'settings/conflict' ? 'conflict' : 'uncertain'); return
       }
       // A conflict retry is another model mutate against a newer snapshot: the
       // same context validation must gate it before the retry is sent.
-      if (field === 'models' && this.options.validateModels !== undefined) {
-        const verdict = this.options.validateModels(check.value, Array.isArray(target) ? target as string[] : [], intent.baseline, intent.proof)
-        if (verdict !== true) { this.reject(field, intent, typeof verdict === 'string' ? verdict : 'models-context-changed'); return }
+      if (field === 'models') {
+        const internal = validateCatalogToggleProof(this.catalogInfo(), check.value, Array.isArray(target) ? target as string[] : [], intent.baseline, intent.proof)
+        if (internal !== true) { this.reject(field, intent, internal); return }
+        if (this.options.validateModels !== undefined) {
+          const verdict = this.options.validateModels(check.value, Array.isArray(target) ? target as string[] : [], intent.baseline, intent.proof)
+          if (verdict !== true) { this.reject(field, intent, typeof verdict === 'string' ? verdict : 'models-context-changed'); return }
+        }
+        if (this.options.validateModelsAsync !== undefined) {
+          let live: boolean | string
+          try { live = await this.options.validateModelsAsync(check.value, Array.isArray(target) ? target as string[] : [], intent.baseline, intent.proof) }
+          catch { live = 'models-context-changed' }
+          if (this.disposed || this.epochValue !== epoch) return
+          if (live !== true) { this.reject(field, intent, typeof live === 'string' ? live : 'models-context-changed'); return }
+        }
       }
       let retried: MutateResult
       try { retried = await this.host.mutate(this.options.ns, opsOf(field, target), check.value.revision) }
       catch { retried = { ok: false, error: { code: 'transport/unknown' } } }
       if (this.disposed || this.epochValue !== epoch) return
-      if (retried.ok && this.admit(retried.value) && same(field, target, valueOf(retried.value, field))) {
+      if (retried.ok && this.admit(retried.value) && targetMatches(retried.value, field, target)) {
         this.snapshot = retried.value; this.invalidateStaleRetries(retried.value); this.settle(field, intent); return
       }
       // Every retry attempt shares the same unknown-outcome reconciliation path.
@@ -621,7 +919,7 @@ export class SettingsController {
       if (this.disposed || this.epochValue !== epoch) return
       if (finalCheck.ok && this.admit(finalCheck.value)) {
         this.snapshot = finalCheck.value; this.invalidateStaleRetries(finalCheck.value)
-        if (same(field, target, valueOf(finalCheck.value, field))) { this.settle(field, intent); return }
+        if (targetMatches(finalCheck.value, field, target)) { this.settle(field, intent); return }
       }
       const retryCode = retried.ok ? 'uncertain' : ((retried as { readonly error?: { readonly code?: string } }).error?.code ?? 'uncertain')
       this.reject(field, intent, retryCode === 'settings/rejected' ? 'settings/rejected' : 'uncertain'); return
@@ -632,11 +930,26 @@ export class SettingsController {
       if (this.activeIntent === intent) this.activeIntent = undefined
     }
   }
+  private advanceQueuedCliBaseline(snapshot: SettingsSnapshot): void {
+    const key = cliStateKey(snapshot)
+    for (const queued of this.queue) {
+      if (queued.field === 'cli') queued.baseline = key
+    }
+    for (const field of Object.keys(this.retryTargets) as EditableField[]) {
+      if (field !== 'cli') continue
+      const retry = this.retryTargets[field]
+      if (retry !== undefined) this.retryTargets[field] = { ...retry, baseline: key }
+    }
+  }
   private settle(field: EditableField, intent: Intent): void {
+    if (field === 'cli') {
+      if (this.snapshot !== undefined) this.advanceQueuedCliBaseline(this.snapshot)
+      this.cliBase = this.snapshot === undefined ? undefined : cliStateKey(this.snapshot)
+    }
     if (this.generation[field] === intent.generation) { delete this.optimistic[field]; delete this.pending[field]; this.clearError(field) }
-    if (field === 'cli' && this.cliDraftValue !== undefined) {
-      if (this.cliDraftValue.trim() === (intent.target ?? '')) { this.cliDraftValue = undefined; this.cliBase = undefined }
-      else this.cliBase = intent.target as string | null
+    if (field === 'cli') {
+      if (this.cliDraftValue !== undefined && this.cliDraftValue.trim() === (intent.target ?? '')) { this.cliDraftValue = undefined; this.cliBase = undefined }
+      else this.cliBase = this.snapshot === undefined ? undefined : cliStateKey(this.snapshot)
     }
   }
   private reject(field: EditableField, intent: Intent, code: string, detail?: string): void {
@@ -647,8 +960,8 @@ export class SettingsController {
     this.cancelDependents(field)
     this.setError(field, code, detail)
     if (code === 'settings/rejected' && this.snapshot !== undefined
-      && same(field, intent.baseline, valueOf(this.snapshot, field))
-      && !same(field, intent.target, valueOf(this.snapshot, field))) {
+      && (field === 'cli' ? same('cli', intent.baseline, cliStateKey(this.snapshot)) : same(field, intent.baseline, valueOf(this.snapshot, field)))
+      && !targetMatches(this.snapshot, field, intent.target)) {
       this.retryTargets[field] = { target: clone(intent.target), baseline: clone(intent.baseline), ...(intent.proof === undefined ? {} : { proof: clone(intent.proof) }) }
     }
     if (field === 'cli' && this.cliDraftValue !== undefined && this.cliDraftValue.trim() === (intent.target ?? '')) { this.cliDraftValue = undefined; this.cliBase = undefined }

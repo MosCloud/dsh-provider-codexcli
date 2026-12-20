@@ -63,11 +63,41 @@ function keyOf(sessionId: string, turn: number): string {
 }
 
 /** In-memory view plus serialized writes over the closed-over domain handle. */
+interface DeferredStep {
+  event: { step: ActivityStepInput['step']; at: number }
+  resolve(): void
+  reject(error: unknown): void
+}
+
+interface OpenStepBatch {
+  readonly key: string
+  readonly sessionId: string
+  readonly turn: number
+  readonly codexThreadId: string
+  readonly codexTurnId: string
+  readonly steps: DeferredStep[]
+}
+
+function deferredStep(input: ActivityStepInput): DeferredStep {
+  let resolve!: () => void
+  let reject!: (error: unknown) => void
+  const promise = new Promise<void>((res, rej) => { resolve = res; reject = rej })
+  return {
+    event: { step: { ...input.step }, at: input.at },
+    resolve,
+    reject,
+    ...({ promise } as object),
+  }
+}
+
+/** In-memory view plus serialized writes over the closed-over domain handle. */
 export class AgentActivityStore {
   private readonly table
   private readonly records = new Map<string, ActivityTurnRecord>()
   private readonly omittedSeen = new Map<string, Set<string>>()
   private chain: Promise<void> = Promise.resolve()
+  private openBatch: OpenStepBatch | undefined
+  private readonly sessionTails = new Map<string, Promise<void>>()
 
   constructor(private readonly domain: AgentActivityDomain, private readonly logger?: StoreLogger) {
     this.table = domain.table('turns' as DomainTableName) as {
@@ -81,29 +111,49 @@ export class AgentActivityStore {
     }
   }
 
-  private enqueue<T>(task: () => Promise<T>): Promise<T> {
+  private enqueue<T>(sessionId: string, task: () => Promise<T>): Promise<T> {
     const run = this.chain.then(task, task)
-    this.chain = run.then(() => undefined, () => undefined)
+    const settled = run.then(() => undefined, () => undefined)
+    this.chain = settled
+    this.sessionTails.set(sessionId, settled)
+    void settled.then(() => { if (this.sessionTails.get(sessionId) === settled) this.sessionTails.delete(sessionId) })
     return run
   }
 
-  /** Wait for already-scheduled summary writes without accepting new work. */
+  /** Seal the open batch and atomically capture this session's current tail promise. */
+  captureReadBarrier(sessionId: string): Promise<void> {
+    this.sealBatch()
+    return this.sessionTails.get(sessionId) ?? Promise.resolve()
+  }
+
+  private sealBatch(): void {
+    this.openBatch = undefined
+  }
+
+  /** Seal queued steps and wait for writes already scheduled before this call. */
   flush(): Promise<void> {
+    this.sealBatch()
     return this.chain
   }
 
-  private async put(key: string, record: ActivityTurnRecord): Promise<void> {
+  private validated(record: ActivityTurnRecord): ActivityTurnRecord {
     const parsed = turnSchema.safeParse(record)
     if (!parsed.success) throw new Error('codex-cli: activity summary failed schema validation')
     if (activityTurnBytes(record) > ACTIVITY_MAX_TURN_BYTES) {
       throw new Error('codex-cli: activity summary exceeds per-turn byte budget')
     }
-    await this.table.put(key, parsed.data as ActivityTurnRecord)
-    this.records.set(key, parsed.data as ActivityTurnRecord)
+    return parsed.data as ActivityTurnRecord
+  }
+
+  private async put(key: string, record: ActivityTurnRecord): Promise<void> {
+    const valid = this.validated(record)
+    await this.table.put(key, valid)
+    this.records.set(key, valid)
   }
 
   startTurn(input: ActivityStartInput): Promise<void> {
-    return this.enqueue(async () => {
+    this.sealBatch()
+    return this.enqueue(input.sessionId, async () => {
       const key = keyOf(input.sessionId, input.turn)
       const existing = this.records.get(key)
       if (existing !== undefined && existing.codexTurnId === input.codexTurnId
@@ -114,22 +164,70 @@ export class AgentActivityStore {
   }
 
   applyStep(input: ActivityStepInput): Promise<void> {
-    return this.enqueue(async () => {
-      const key = keyOf(input.sessionId, input.turn)
-      const existing = this.records.get(key)
-      if (existing === undefined || existing.state !== 'running'
-        || existing.codexThreadId !== input.codexThreadId || existing.codexTurnId !== input.codexTurnId) return
-      const seen = new Set(this.omittedSeen.get(key))
-      const next = reduceActivityStep(existing, input.step, input.at, seen)
-      if (next !== existing) {
-        await this.put(key, next)
-        this.omittedSeen.set(key, seen)
+    let batch = this.openBatch
+    if (batch === undefined || batch.codexThreadId !== input.codexThreadId || batch.codexTurnId !== input.codexTurnId
+      || batch.sessionId !== input.sessionId || batch.turn !== input.turn) {
+      const steps: DeferredStep[] = []
+      const created: OpenStepBatch = {
+        key: keyOf(input.sessionId, input.turn), sessionId: input.sessionId, turn: input.turn,
+        codexThreadId: input.codexThreadId, codexTurnId: input.codexTurnId, steps,
       }
-    })
+      batch = created
+      this.openBatch = created
+      const scheduled = this.enqueue(input.sessionId, async () => {
+        if (this.openBatch === created) this.openBatch = undefined
+        await this.executeBatch(created)
+      })
+      void scheduled.catch(() => { /* batch errors are delivered per-event; keep the queue healthy */ })
+    }
+    const deferred = deferredStep(input)
+    batch.steps.push(deferred)
+    return (deferred as unknown as { promise: Promise<void> }).promise
+  }
+
+  private async executeBatch(batch: OpenStepBatch): Promise<void> {
+    const pending = new Set(batch.steps)
+    const current = this.records.get(batch.key)
+    if (current === undefined || current.state !== 'running'
+      || current.codexThreadId !== batch.codexThreadId || current.codexTurnId !== batch.codexTurnId) {
+      for (const item of pending) item.resolve()
+      return
+    }
+    let working = current
+    const committedSeen = this.omittedSeen.get(batch.key) ?? new Set<string>()
+    let seen = new Set(committedSeen)
+    for (const item of batch.steps) {
+      try {
+        const trialSeen = new Set(seen)
+        const reduced = reduceActivityStep(working, item.event.step, item.event.at, trialSeen)
+        if (reduced === working) continue
+        const next = this.validated(reduced)
+        working = next
+        seen = trialSeen
+      } catch (error) {
+        pending.delete(item)
+        item.reject(error)
+      }
+    }
+    if (pending.size === 0) return
+    if (working === current) {
+      for (const item of pending) item.resolve()
+      return
+    }
+    try {
+      await this.table.put(batch.key, working)
+      this.records.set(batch.key, working)
+      this.omittedSeen.set(batch.key, seen)
+      for (const item of pending) item.resolve()
+    } catch (error) {
+      // Publish nothing: neither records nor omittedSeen advances for this failed batch.
+      for (const item of pending) item.reject(error)
+    }
   }
 
   finishTurn(input: ActivityFinishInput): Promise<void> {
-    return this.enqueue(async () => {
+    this.sealBatch()
+    return this.enqueue(input.sessionId, async () => {
       const key = keyOf(input.sessionId, input.turn)
       const existing = this.records.get(key)
       if (existing === undefined || existing.state !== 'running'
@@ -140,6 +238,7 @@ export class AgentActivityStore {
   }
 
   readSession(sessionId: string): AgentActivityView {
+    this.sealBatch()
     const turns = [...this.records.values()]
       .filter(record => record.sessionId === sessionId)
       .sort((left, right) => left.turn - right.turn)

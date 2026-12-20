@@ -1,0 +1,41 @@
+#!/usr/bin/env node
+import { CatalogViewGate, catalogIdentity, parseRemoteCatalogView, sameCatalogEvidence } from '../../lib/settings-catalog-client.js'
+let failed = 0
+const check = (ok, label, detail = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}${detail === '' ? '' : `  ${detail}`}`); if (!ok) failed += 1 }
+const snap = (over = {}) => ({ protocolVersion: 1, snapshot: { instanceId: 'i1', sourceEpoch: 1, snapshotGeneration: 2, routes: [{ provider: 'codex-cli-work', mode: 'chat' }], status: 'ready', complete: true, fresh: true, visibleRows: [{ id: 'a', name: 'A', efforts: ['low'], defaultEffort: 'low' }], ...over } })
+const valid = parseRemoteCatalogView(snap())
+check(valid?.snapshot.instanceId === 'i1' && valid.snapshot.visibleRows[0].id === 'a' && valid.protocolVersion === 1, 'valid v1 DTO parsed')
+check(parseRemoteCatalogView({ ...snap(), protocolVersion: 2 }) === undefined, 'wrong protocol version rejected')
+check(parseRemoteCatalogView(snap({ routes: [{ provider: '', mode: 'chat' }] })) === undefined, 'blank route provider rejected')
+check(parseRemoteCatalogView(snap({ routes: [{ provider: 'w', mode: 'chat' }, { provider: 'w', mode: 'agent' }] })) === undefined, 'duplicate provider route rejected')
+check(parseRemoteCatalogView(snap({ visibleRows: [{ id: 'a', name: 'A', efforts: ['low'], defaultEffort: 'low' }, { id: 'a', name: 'A2', efforts: [], defaultEffort: '' }] })) === undefined, 'duplicate visible row rejected')
+check(parseRemoteCatalogView(snap({ status: 'bogus' })) === undefined, 'unknown status rejected')
+check(parseRemoteCatalogView(snap({ failure: 'secret/path' })) === undefined, 'unknown failure code rejected')
+check(parseRemoteCatalogView(snap({ visibleRows: [{ id: 'a', name: 'A', efforts: [1], defaultEffort: 'low' }] })) === undefined, 'non-string effort rejected')
+let now = 1000
+const gate = new CatalogViewGate(() => now, 100)
+const gen = gate.connectionGen
+check(gate.current(gen) === undefined, 'initial gate has no view')
+const v1 = gate.accept(snap(), gen)
+check(v1 !== undefined && gate.current(gen)?.snapshot.instanceId === 'i1', 'accept stores parsed view in current connection')
+now = 1101
+check(gate.current(gen) === undefined, 'finite TTL expires view/proof')
+gate.accept(snap(), gen); gate.invalidate(); now = 1000
+check(gate.current(gen) === undefined && gate.accept(snap(), gen) === undefined, 'invalidate drops view and rejects old connection replies')
+const gen2 = gate.connectionGen
+check(gate.accept(snap(), gen2) !== undefined, 'new connection accepts new reply')
+let release; const p = new Promise(r => { release = r })
+const cap = gate.capture(async () => { await p; return snap({ instanceId: 'late' }) }); gate.invalidate(); const lateGen = gate.connectionGen; release(); const late = await cap
+check(late === undefined && gate.current(lateGen) === undefined, 'late capture after connection change is discarded')
+const g2 = new CatalogViewGate(() => now, 1000)
+const base = g2.accept(snap(), g2.connectionGen)
+check(sameCatalogEvidence(base, parseRemoteCatalogView(snap())), 'same identity/epoch/generation ready evidence matches')
+check(!sameCatalogEvidence(base, parseRemoteCatalogView(snap({ snapshotGeneration: 3 }))), 'changed generation invalidates proof')
+check(!sameCatalogEvidence(base, parseRemoteCatalogView(snap({ complete: false, status: 'partial' }))), 'partial snapshot invalidates proof')
+const revalidated = await g2.revalidate(base, async () => snap())
+check(revalidated !== undefined && g2.current(g2.connectionGen)?.snapshot.sourceEpoch === 1, 'revalidate succeeds on same live snapshot')
+const failedReval = await g2.revalidate(base, async () => snap({ sourceEpoch: 2 }))
+check(failedReval === undefined && g2.current(g2.connectionGen) === undefined, 'revalidate different source clears view/proof')
+check(catalogIdentity(base)?.includes('codex-cli-work') === true, 'catalog identity includes actual route tuple')
+console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)
+process.exitCode = failed === 0 ? 0 : 1

@@ -16,6 +16,7 @@ const sources = [
   'src/settings-controller.ts',
   'src/settings-refresh-coordinator.ts',
   'src/settings-client-bridge.ts',
+  'src/settings-catalog-client.ts',
 ]
 export function embeddedRuntime() {
 const modules = []
@@ -46,7 +47,7 @@ return [
   '        const module = { exports: {} }; cache[id] = module; factory(module, module.exports, load)',
   '        return module.exports',
   '      }',
-  '      return { refresh: load("./settings-refresh.js"), controller: load("./settings-controller.js"), coordinator: load("./settings-refresh-coordinator.js"), bridge: load("./settings-client-bridge.js") }',
+  '      return { refresh: load("./settings-refresh.js"), controller: load("./settings-controller.js"), coordinator: load("./settings-refresh-coordinator.js"), bridge: load("./settings-client-bridge.js"), catalogClient: load("./settings-catalog-client.js") }',
   '    })()',
   END,
 ].join('\n')
