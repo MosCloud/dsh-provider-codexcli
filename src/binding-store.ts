@@ -11,13 +11,13 @@
  */
 
 import {
-  mkdir as fsMkdir, readFile as fsReadFile, rename as fsRename,
+  lstat as fsLstat, mkdir as fsMkdir, open as fsOpen, readFile as fsReadFile, rename as fsRename,
   rm as fsRm, writeFile as fsWriteFile,
 } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 
 import {
-  BINDING_MAX_AGE_MS, FORMAT_VERSION, bindingsPath, isPersistedBinding,
+  FORMAT_VERSION, bindingsPath, isPersistedBinding,
   type PersistedBinding, type PersistedBindings,
 } from './bindings.ts'
 import {
@@ -32,6 +32,10 @@ export interface LoadedBindingState {
   placement: PersistedPlacement | null
   placementStatus: 'valid' | 'missing' | 'invalid' | 'unknown_version' | 'read_failed'
   storeReadable: boolean
+  /** Sanitized diagnostic, never raw binding content. */
+  storeDiagnostic?: string
+  /** Permanent instance fence after a failed legacy v1 migration. */
+  migrationFailure?: string
 }
 
 export interface PlacementRevision {
@@ -96,6 +100,14 @@ export interface BindingStoreIo {
   writeFile(path: string, data: string, options: { encoding: 'utf8'; mode: number }): Promise<void>
   rename(from: string, to: string): Promise<void>
   rm(path: string, options: { force: true }): Promise<void>
+  /** Raw bytes for legacy preservation and strict UTF-8 loading. */
+  readFileBytes?(path: string): Promise<Buffer>
+  lstat?(path: string): Promise<{ isFile(): boolean; isSymbolicLink(): boolean; mode: number; uid?: number; nlink?: number }>
+  openExclusive?(path: string, mode: number): Promise<{
+    write(data: Buffer): Promise<unknown>
+    sync?(): Promise<unknown>
+    close(): Promise<unknown>
+  }>
 }
 
 const DEFAULT_IO: BindingStoreIo = {
@@ -104,6 +116,43 @@ const DEFAULT_IO: BindingStoreIo = {
   writeFile: (path, data, options) => fsWriteFile(path, data, options),
   rename: (from, to) => fsRename(from, to),
   rm: (path, options) => fsRm(path, options),
+  readFileBytes: path => fsReadFile(path),
+  lstat: async path => await fsLstat(path),
+  openExclusive: async (path, mode) => await fsOpen(path, 'wx', mode),
+}
+
+const V1_MODES = new Set(['read-only', 'workspace-write', 'danger-full-access'])
+const V1_REQUIRED = ['threadId', 'sentUserMessages', 'awaitingFirstTurn', 'lastUsed']
+const V1_EXTENDED = ['cwd', 'mode']
+
+/** Strict legacy v1 validator. Expired rows still have to be completely valid. */
+export function validateLegacyV1Document(doc: unknown): { ok: true } | { ok: false; reason: string } {
+  if (doc === null || typeof doc !== 'object' || Array.isArray(doc)) return { ok: false, reason: 'legacy-v1-document-not-object' }
+  const record = doc as Record<string, unknown>
+  const keys = Object.keys(record)
+  if (keys.length !== 2 || !keys.includes('v') || !keys.includes('bindings')) return { ok: false, reason: 'legacy-v1-top-level-shape' }
+  if (record.v !== 1 || record.bindings === null || typeof record.bindings !== 'object' || Array.isArray(record.bindings)) {
+    return { ok: false, reason: 'legacy-v1-bindings-shape' }
+  }
+  let rowIndex = 0
+  for (const [sessionId, row] of Object.entries(record.bindings as Record<string, unknown>)) {
+    rowIndex += 1
+    if (sessionId.length === 0 || row === null || typeof row !== 'object' || Array.isArray(row)) return { ok: false, reason: `legacy-v1-row-shape:row-${rowIndex}` }
+    const value = row as Record<string, unknown>
+    const fields = Object.keys(value)
+    const extended = fields.includes('cwd') || fields.includes('mode')
+    const allowed = [...V1_REQUIRED, ...(extended ? V1_EXTENDED : [])]
+    if (fields.length !== allowed.length || !allowed.every(name => fields.includes(name))) return { ok: false, reason: `legacy-v1-unknown-or-incomplete-fields:row-${rowIndex}` }
+    if (typeof value.threadId !== 'string' || value.threadId.length === 0) return { ok: false, reason: `legacy-v1-threadId:row-${rowIndex}` }
+    if (typeof value.sentUserMessages !== 'number' || !Number.isSafeInteger(value.sentUserMessages) || value.sentUserMessages < 0) return { ok: false, reason: `legacy-v1-sentUserMessages:row-${rowIndex}` }
+    if (typeof value.awaitingFirstTurn !== 'boolean') return { ok: false, reason: `legacy-v1-awaitingFirstTurn:row-${rowIndex}` }
+    if (typeof value.lastUsed !== 'number' || !Number.isSafeInteger(value.lastUsed) || value.lastUsed < 0) return { ok: false, reason: `legacy-v1-lastUsed:row-${rowIndex}` }
+    if (extended) {
+      if (typeof value.cwd !== 'string') return { ok: false, reason: `legacy-v1-cwd:row-${rowIndex}` }
+      if (typeof value.mode !== 'string' || !V1_MODES.has(value.mode)) return { ok: false, reason: `legacy-v1-mode:row-${rowIndex}` }
+    }
+  }
+  return { ok: true }
 }
 
 export interface BindingStoreOptions {
@@ -213,6 +262,10 @@ export class BindingStore {
   private superseded = false
   private frozen = false
   private storeReadable = true
+  private storeDiagnostic: string | undefined
+  private migrationFailure: string | undefined
+  private legacyV1Raw: Buffer | undefined
+  private lastWrittenBytes: Buffer | undefined
   private placementStatus: LoadedBindingState['placementStatus'] = 'missing'
   private bindings: PersistedBindings = {}
   private placement: PersistedPlacement | null = null
@@ -234,23 +287,35 @@ export class BindingStore {
     this.io = options.io ?? DEFAULT_IO
   }
 
-  /** Load the file once and normalize invalid/expired placement rows conservatively. */
+  /** Load the file once; valid legacy v1 starts empty, malformed input fails closed. */
   async load(): Promise<LoadedBindingState> {
     if (this.loaded) return this.snapshot()
     await this.claimPathOwnership()
-    let raw: string
+    let rawBytes: Buffer
     try {
-      raw = await this.io.readFile(this.filePath, 'utf8')
+      rawBytes = await this.readBytes(this.filePath)
     } catch (error) {
       const code = (error as NodeJS.ErrnoException | undefined)?.code
       if (code !== 'ENOENT') {
         this.storeReadable = false
+        this.storeDiagnostic = `read_failed:${code ?? 'unknown'}`
         this.placementStatus = 'read_failed'
         this.loaded = true
         return this.snapshot()
       }
+      this.storeDiagnostic = undefined
       this.loaded = true
       this.placementStatus = 'missing'
+      return this.snapshot()
+    }
+    let raw: string
+    try {
+      raw = new TextDecoder('utf-8', { fatal: true }).decode(rawBytes)
+    } catch {
+      this.storeReadable = false
+      this.storeDiagnostic = 'invalid-utf8'
+      this.placementStatus = 'read_failed'
+      this.loaded = true
       return this.snapshot()
     }
     let parsed: unknown
@@ -258,37 +323,60 @@ export class BindingStore {
       parsed = JSON.parse(raw)
     } catch {
       this.storeReadable = false
+      this.storeDiagnostic = 'invalid-json'
       this.placementStatus = 'read_failed'
       this.loaded = true
       return this.snapshot()
     }
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
       this.storeReadable = false
+      this.storeDiagnostic = 'document-not-object'
       this.placementStatus = 'read_failed'
       this.loaded = true
       return this.snapshot()
     }
     const doc = parsed as Record<string, unknown>
+    if (doc.v === 1) {
+      const legacy = validateLegacyV1Document(doc)
+      if (!legacy.ok) {
+        this.storeReadable = false
+        this.storeDiagnostic = legacy.reason
+        this.placementStatus = 'read_failed'
+        this.loaded = true
+        return this.snapshot()
+      }
+      // Valid historical v1: readable, empty live bindings, no synthesized digests,
+      // no placement reconstruction. Original bytes wait for first-write preservation.
+      this.legacyV1Raw = Buffer.from(rawBytes)
+      this.lastWrittenBytes = Buffer.from(rawBytes)
+      this.lastWrittenText = raw
+      this.bindings = {}
+      this.placement = null
+      this.placementStatus = 'missing'
+      this.stackResetForV1()
+      this.storeDiagnostic = 'legacy-v1-pending'
+      this.loaded = true
+      return this.snapshot()
+    }
     if (doc.v !== FORMAT_VERSION || doc.bindings === null || typeof doc.bindings !== 'object'
       || Array.isArray(doc.bindings)) {
       this.storeReadable = false
+      this.storeDiagnostic = typeof doc.v === 'number' && doc.v !== FORMAT_VERSION
+        ? `unknown-version:${String(doc.v)}`
+        : 'document-shape-invalid'
       this.placementStatus = 'read_failed'
       this.loaded = true
       return this.snapshot()
     }
     this.lastWrittenText = raw
+    this.lastWrittenBytes = Buffer.from(rawBytes)
     const now = this.nowFn()
     const rawBindings = doc.bindings as Record<string, unknown>
     const live: PersistedBindings = {}
-    const expired = new Set<string>()
     const unusable = new Set<string>()
     for (const [sessionId, value] of Object.entries(rawBindings)) {
       if (!isPersistedBinding(value)) {
         unusable.add(sessionId)
-        continue
-      }
-      if (now - value.lastUsed > BINDING_MAX_AGE_MS) {
-        expired.add(sessionId)
         continue
       }
       live[sessionId] = canonicalBinding(value)
@@ -320,11 +408,9 @@ export class BindingStore {
     let valid = true
     for (const [sessionId, session] of Object.entries({ ...placement.sessions })) {
       if (live[sessionId] === undefined) {
-        const reason = expired.has(sessionId)
-          ? 'binding_expired'
-          : rawBindings[sessionId] === undefined
-            ? 'binding_missing'
-            : 'binding_unusable'
+        const reason = rawBindings[sessionId] === undefined
+          ? 'binding_missing'
+          : 'binding_unusable'
         this.archive(placement, sessionId, session, reason, now)
         continue
       }
@@ -350,6 +436,11 @@ export class BindingStore {
     return this.snapshot()
   }
 
+  private stackResetForV1(): void {
+    this.hasRawPlacement = false
+    this.rawPlacement = undefined
+  }
+
   /**
    * A new store instance for the same path takes ownership only after every
    * queued write of the previous instance has settled (including a timed-out
@@ -372,12 +463,107 @@ export class BindingStore {
     await claim
   }
 
+  private async readBytes(path: string): Promise<Buffer> {
+    if (this.io.readFileBytes !== undefined) return await this.io.readFileBytes(path)
+    return Buffer.from(await this.io.readFile(path, 'utf8'), 'utf8')
+  }
+
+  private async lstatFile(path: string): Promise<{ isFile(): boolean; isSymbolicLink(): boolean; mode: number; uid?: number; nlink?: number }> {
+    if (this.io.lstat !== undefined) return await this.io.lstat(path)
+    return await fsLstat(path)
+  }
+
+  private async openExclusive(path: string, mode: number): Promise<{ write(data: Buffer): Promise<unknown>; sync?(): Promise<unknown>; close(): Promise<unknown> }> {
+    if (this.io.openExclusive !== undefined) return await this.io.openExclusive(path, mode)
+    return await fsOpen(path, 'wx', mode)
+  }
+
+  private legacyBackupPath(): string {
+    return `${this.filePath}.legacy-v1.orig`
+  }
+
+  private trustedBackupStat(stat: { isFile(): boolean; isSymbolicLink(): boolean; mode: number; uid?: number; nlink?: number }): boolean {
+    if (!stat.isFile() || stat.isSymbolicLink()) return false
+    if ((stat.mode & 0o777) !== 0o600) return false
+    if (typeof process.getuid === 'function' && typeof stat.uid === 'number' && stat.uid !== process.getuid()) return false
+    if (typeof stat.nlink === 'number' && stat.nlink !== 1) return false
+    return true
+  }
+
+  private async ensureLegacyBackup(original: Buffer): Promise<{ ok: true } | { ok: false; detail: string }> {
+    const backup = this.legacyBackupPath()
+    let existed = false
+    try {
+      const stat = await this.lstatFile(backup)
+      existed = true
+      if (!this.trustedBackupStat(stat)) return { ok: false, detail: 'legacy backup exists but is not a trusted private regular file' }
+      const current = await this.readBytes(backup)
+      if (!current.equals(original)) return { ok: false, detail: 'legacy backup exists with different bytes' }
+      return { ok: true }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | undefined)?.code
+      if (code !== 'ENOENT') return { ok: false, detail: `legacy backup inspection failed: ${code ?? 'unknown'}` }
+    }
+    if (existed) return { ok: false, detail: 'legacy backup inspection failed' }
+    try {
+      await this.io.mkdir(dirname(backup), { recursive: true })
+    } catch (error) {
+      return { ok: false, detail: 'legacy backup directory failed' }
+    }
+    let handle
+    try {
+      handle = await this.openExclusive(backup, 0o600)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | undefined)?.code
+      if (code === 'EEXIST') {
+        try {
+          const stat = await this.lstatFile(backup)
+          if (!this.trustedBackupStat(stat)) return { ok: false, detail: 'legacy backup exists but is not a trusted private regular file' }
+          const current = await this.readBytes(backup)
+          return current.equals(original) ? { ok: true } : { ok: false, detail: 'legacy backup exists with different bytes' }
+        } catch { return { ok: false, detail: 'legacy backup exists and could not be verified' } }
+      }
+      return { ok: false, detail: `legacy backup create failed: ${code ?? 'unknown'}` }
+    }
+    let writeError: unknown
+    try {
+      await handle.write(original)
+      if (typeof handle.sync === 'function') await handle.sync()
+    } catch (error) { writeError = error }
+    try { await handle.close() } catch (error) { writeError ??= error }
+    if (writeError !== undefined) return { ok: false, detail: 'legacy backup write failed' }
+    try {
+      const readBack = await this.readBytes(backup)
+      if (!readBack.equals(original)) return { ok: false, detail: 'legacy backup readback differs from original' }
+    } catch { return { ok: false, detail: 'legacy backup readback failed' } }
+    return { ok: true }
+  }
+
+  private async verifySourceUnchanged(expected: Buffer | undefined): Promise<{ ok: true } | { ok: false; detail: string }> {
+    try {
+      const current = await this.readBytes(this.filePath)
+      if (expected === undefined) return { ok: false, detail: 'binding source appeared before replacement' }
+      if (!current.equals(expected)) return { ok: false, detail: 'binding source changed before replacement' }
+      return { ok: true }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | undefined)?.code
+      if (code === 'ENOENT' && expected === undefined) return { ok: true }
+      return { ok: false, detail: `binding source verification failed: ${code ?? 'unknown'}` }
+    }
+  }
+
+  private markMigrationFailure(detail: string): void {
+    if (this.migrationFailure === undefined) this.migrationFailure = detail
+  }
+
   private snapshot(): LoadedBindingState {
     return {
       bindings: cloneJson(this.bindings),
       placement: this.placement === null ? null : cloneJson(this.placement),
       placementStatus: this.placementStatus,
       storeReadable: this.storeReadable,
+      ...(this.storeDiagnostic === undefined ? {} : { storeDiagnostic: this.storeDiagnostic }),
+      ...(this.migrationFailure === undefined ? {} : { migrationFailure: this.migrationFailure }),
     }
   }
 
@@ -418,6 +604,12 @@ export class BindingStore {
     return cloneJson(this.bindings)
   }
 
+  /** One cloned binding without copying the whole long-lived table. */
+  getBinding(sessionId: string): PersistedBinding | undefined {
+    const binding = this.bindings[sessionId]
+    return binding === undefined ? undefined : cloneJson(binding)
+  }
+
   getPlacement(sessionId: string): PlacementSession | undefined {
     const session = this.placement?.sessions[sessionId]
     return session === undefined ? undefined : cloneJson(session)
@@ -436,7 +628,19 @@ export class BindingStore {
   }
 
   isReadable(): boolean {
-    return this.loaded && this.storeReadable && !this.frozen && !this.superseded
+    return this.loaded && this.storeReadable && this.migrationFailure === undefined && !this.frozen && !this.superseded
+  }
+
+  isPermanentlyFenced(): boolean {
+    return this.migrationFailure !== undefined || !this.storeReadable
+  }
+
+  getPersistenceDiagnostic(): string | undefined {
+    return this.migrationFailure ?? this.storeDiagnostic
+  }
+
+  getMigrationFailure(): string | undefined {
+    return this.migrationFailure
   }
 
   isPersistFenced(sessionId?: string): boolean {
@@ -496,7 +700,7 @@ export class BindingStore {
     if (!this.loaded) return fail('not_loaded')
     await this.tail
     if (this.lastReportedAck !== undefined) return { ...this.lastReportedAck }
-    if (!this.storeReadable || this.frozen || this.superseded) return fail('unavailable')
+    if (!this.storeReadable || this.migrationFailure !== undefined || this.frozen || this.superseded) return fail('unavailable', this.getPersistenceDiagnostic())
     return this.successAck()
   }
 
@@ -509,9 +713,11 @@ export class BindingStore {
     if (this.closed) return Promise.resolve(fail('closed'))
     if (this.superseded) return Promise.resolve(fail('unavailable', 'binding store was superseded by a newer instance'))
     if (this.frozen) return Promise.resolve(fail('unavailable', 'binding store writes are frozen after an unknown rename'))
+    if (this.migrationFailure !== undefined) return Promise.resolve(fail('unavailable', this.migrationFailure))
     const operation = this.tail.then(async () => {
       if (this.superseded) return fail('unavailable', 'binding store was superseded before this write ran')
       if (this.frozen) return fail('unavailable', 'binding store writes are frozen after an unknown rename')
+      if (this.migrationFailure !== undefined) return fail('unavailable', this.migrationFailure)
       try {
         return await task()
       } catch (error) {
@@ -612,17 +818,17 @@ export class BindingStore {
     return undefined
   }
 
-  private async inspectRenameOutcome(intended: string, previous: string | undefined, detail: string): Promise<
+  private async inspectRenameOutcome(intended: Buffer, previous: Buffer | undefined, detail: string): Promise<
     { ok: true } | { ok: false; code: PersistFailureCode; detail: string }
   > {
     try {
-      const current = await this.io.readFile(this.filePath, 'utf8')
-      if (current === intended) return { ok: true }
-      if (previous !== undefined && current === previous) return { ok: false, code: 'write_failed', detail }
+      const current = await this.readBytes(this.filePath)
+      if (current.equals(intended)) return { ok: true }
+      if (previous !== undefined && current.equals(previous)) return { ok: false, code: 'write_failed', detail }
       return {
         ok: false,
         code: 'unknown',
-        detail: `rename failed (${detail}) and readback matches neither previous nor intended document`,
+        detail: `rename failed (${detail}) and readback matches neither previous nor intended bytes`,
       }
     } catch (error) {
       const code = (error as NodeJS.ErrnoException | undefined)?.code
@@ -640,26 +846,54 @@ export class BindingStore {
     { ok: true } | { ok: false; code: PersistFailureCode; detail: string }
   > {
     const target = this.filePath
+    const original = this.legacyV1Raw
+    const migrating = original !== undefined
+    if (original !== undefined) {
+      const backup = await this.ensureLegacyBackup(original)
+      if (!backup.ok) {
+        this.markMigrationFailure(`legacy v1 migration failed: ${backup.detail}`)
+        return { ok: false, code: 'write_failed', detail: backup.detail }
+      }
+    }
     this.tempSeq += 1
     const temp = `${target}.${process.pid}.${this.tempSeq}.tmp`
     const data = `${JSON.stringify(document, null, 2)}\n`
+    const dataBytes = Buffer.from(data, 'utf8')
     try {
       await this.io.mkdir(dirname(target), { recursive: true })
       await this.io.writeFile(temp, data, { encoding: 'utf8', mode: 0o600 })
     } catch (error) {
       try { await this.io.rm(temp, { force: true }) } catch { /* best-effort temp cleanup */ }
       const detail = error instanceof Error ? error.message : String(error)
+      if (migrating) this.markMigrationFailure(`legacy v1 migration failed: temporary write failed`)
       return { ok: false, code: 'write_failed', detail }
+    }
+    if (migrating) {
+      const source = await this.verifySourceUnchanged(original)
+      if (!source.ok) {
+        try { await this.io.rm(temp, { force: true }) } catch { /* best-effort temp cleanup */ }
+        this.markMigrationFailure(`legacy v1 migration failed: ${source.detail}`)
+        return { ok: false, code: 'write_failed', detail: source.detail }
+      }
     }
     try {
       await this.io.rename(temp, target)
       this.lastWrittenText = data
+      this.lastWrittenBytes = dataBytes
       return { ok: true }
     } catch (error) {
       try { await this.io.rm(temp, { force: true }) } catch { /* best-effort temp cleanup */ }
       const detail = error instanceof Error ? error.message : String(error)
-      const outcome = await this.inspectRenameOutcome(data, this.lastWrittenText, detail)
-      if (outcome.ok) this.lastWrittenText = data
+      const previous = migrating ? original : this.lastWrittenBytes
+      const outcome = await this.inspectRenameOutcome(dataBytes, previous, detail)
+      if (outcome.ok) {
+        this.lastWrittenText = data
+        this.lastWrittenBytes = dataBytes
+      } else if (migrating) {
+        this.markMigrationFailure(outcome.code === 'unknown'
+          ? 'legacy v1 migration failed: rename outcome unknown'
+          : 'legacy v1 migration failed: rename failed')
+      }
       return outcome
     }
   }
@@ -672,10 +906,16 @@ export class BindingStore {
     const document: Record<string, unknown> = { v: FORMAT_VERSION, bindings: nextBindings }
     if (nextPlacement !== null) document.placement = nextPlacement
     else if (this.hasRawPlacement) document.placement = this.rawPlacement
+    const migrating = this.legacyV1Raw !== undefined
     const written = await this.writeDocument(document)
     if (!written.ok) {
+      if (migrating) this.markMigrationFailure(written.code === 'unknown' ? 'legacy v1 migration failed: rename outcome unknown' : 'legacy v1 migration failed: write failed')
       if (written.code === 'unknown') this.frozen = true
       return fail(written.code, written.detail, this.placement?.revision)
+    }
+    if (migrating) {
+      this.legacyV1Raw = undefined
+      this.storeDiagnostic = 'migrated-v2'
     }
     this.bindings = nextBindings
     if (nextPlacement !== null) {

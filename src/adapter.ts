@@ -22,6 +22,7 @@ import type { ResolvedRetryPolicy } from '@deepseek-ai/dsh-llm'
 import type { CodexAppServer } from './appserver.ts'
 import { rpcMessage } from './appserver.ts'
 import { AgentAnswerCollector, type AgentMessagePhase } from './agent-answer.ts'
+import { SectionGuard } from './section-guard.ts'
 import {
   activityStepFromItem,
   type ActivityTurnState,
@@ -58,6 +59,38 @@ function describe(payload: unknown): string {
   } catch {
     return String(payload)
   }
+}
+
+const POST_DISPATCH_HINT = 'The previous turn may have made changes. Check them before retrying.'
+
+function withPostDispatchHintText(message: string): string {
+  return message.includes(POST_DISPATCH_HINT) ? message : `${message} ${POST_DISPATCH_HINT}`
+}
+
+/**
+ * Once `turn/start` has been attempted for an ordinary request, the CLI may
+ * already have run native tools even when no turn id arrived. Keep the
+ * original classification/cause and attach a user-visible check reminder.
+ * Cancellation remains cancellation; pre-dispatch failures stay untouched.
+ */
+function withPostDispatchHint(error: unknown, dispatched: boolean): unknown {
+  if (!dispatched) return error
+  if (error instanceof LlmError) {
+    if (error.code === 'ABORTED') return error
+    const message = withPostDispatchHintText(error.failure.message)
+    if (message === error.failure.message) return error
+    return LlmError.fromFailure({ ...error.failure, message }, { cause: error })
+  }
+  if (error instanceof Error) {
+    const message = withPostDispatchHintText(error.message)
+    if (message === error.message) return error
+    const wrapped = new Error(message, { cause: error }) as Error & { code?: unknown }
+    wrapped.name = error.name
+    const code = (error as Error & { code?: unknown }).code
+    if (typeof code === 'string' || typeof code === 'number') wrapped.code = code
+    return wrapped
+  }
+  return error
 }
 import type { ModelCatalog } from './catalog.ts'
 
@@ -123,6 +156,7 @@ export interface RouteRuntime {
    * Omitting it files nothing, which is what a caller that predates the option gets.
    */
   readonly threadSection?: () => string
+  readonly threadSectionState?: () => { name: string; epoch: number; usable?: boolean }
   /** Forward recognized third-party profile prompt sections; defaults to off. */
   readonly injectThirdPartyProfile?: () => boolean
   /**
@@ -189,7 +223,7 @@ export interface RouteRuntime {
    * `TRANSPORT` on a turn the reader started before the save reads as a random
    * failure of their own request.
    */
-  readonly serverStopNotice?: () => string | undefined
+  readonly serverStopNotice?: (server?: CodexAppServer) => string | undefined
 }
 
 interface ThreadState {
@@ -240,6 +274,7 @@ interface TurnExecution {
   readonly binding?: ThreadState
   readonly bindingKey?: string
   readonly frontier?: { readonly messageCount: number; readonly digest: string }
+  readonly sectionGuard?: SectionGuard
 }
 
 interface BoundThread {
@@ -405,6 +440,12 @@ function mapUsage(
   }
   // The meter tolerates a total that is larger than its parts but rejects one
   // that is smaller, so surface the case instead of letting it vanish.
+  // NOTE: the wire schema also allows optional cacheWriteInputTokens and other
+  // cache/reasoning counters. Their real multi-turn semantics (and whether
+  // `last` and `total` overlap) are not yet established from authorized CLI
+  // samples; this mapping intentionally keeps the existing numeric behavior
+  // and does not treat the absence of a mapped cache-write bucket as proof
+  // that upstream never reports one.
   if (total < input + output) {
     warn?.(`codex-cli: totalTokens (${total}) is below input+output (${input + output}); the meter may reject this sample`)
   }
@@ -416,12 +457,59 @@ function mapUsage(
     outputTokens: output,
     totalTokens: total,
     ...cached > 0 ? { cacheReadTokens: cached } : {},
-    // `cacheWriteTokens` is never reported: codex has no such counter, and
-    // declaring it would let the meter's exact-total check drop the sample.
+    // Current mapping does not emit `cacheWriteTokens`: the schema permits an
+    // optional cache-write counter, but the exact relationship among last,
+    // total, cacheWrite and reasoning counters still awaits authorized real
+    // multi-turn samples. Keep behavior unchanged until that evidence exists;
+    // do not claim upstream has no such counter.
   }
 }
 
 /** Drive one codex thread as a chat route. */
+function abortErrorOf(signal?: AbortSignal): Error {
+  const reason = signal?.reason
+  if (reason instanceof Error && reason.name === 'AbortError') return reason
+  const error = new Error('The operation was aborted')
+  error.name = 'AbortError'
+  return error
+}
+
+/** Wait without aborting shared work: only this waiter rejects; late results are consumed. */
+async function awaitWithSignal<T>(
+  factory: () => Promise<T> | T,
+  signal?: AbortSignal,
+  mapAbort?: () => Error,
+  timeoutMs?: number,
+): Promise<T> {
+  if (signal?.aborted) throw mapAbort?.() ?? abortErrorOf(signal)
+  if (timeoutMs !== undefined && timeoutMs <= 0) throw new Error('catalogue wait budget exhausted')
+  let started: Promise<T>
+  try { started = Promise.resolve(factory()) } catch (error) {
+    if (signal?.aborted) throw mapAbort?.() ?? abortErrorOf(signal)
+    throw error
+  }
+  if (signal === undefined && timeoutMs === undefined) return started
+  return await new Promise<T>((resolve, reject) => {
+    let settled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const finish = (fn: () => void): void => {
+      if (settled) return
+      settled = true
+      if (timer !== undefined) clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+      fn()
+    }
+    const onAbort = (): void => finish(() => reject(mapAbort?.() ?? abortErrorOf(signal)))
+    signal?.addEventListener('abort', onAbort, { once: true })
+    if (timeoutMs !== undefined) timer = setTimeout(() => finish(() => reject(new Error('catalogue wait budget exhausted'))), timeoutMs)
+    started.then(
+      value => finish(() => resolve(value)),
+      error => finish(() => reject(error)),
+    )
+    if (signal?.aborted) onAbort()
+  })
+}
+
 export class CodexChatAdapter extends LlmAdapter {
   private readonly threads = new Map<string, ThreadState>()
 
@@ -456,13 +544,13 @@ export class CodexChatAdapter extends LlmAdapter {
   }
 
   override providerRetryPolicy(): ResolvedRetryPolicy {
-    // Narrowed on purpose: the default set now includes
-    // `INVALID_TOOL_ARGUMENTS`, whose retry replays a request against the same
-    // thread. Until attempt identity exists, a silent replay would leave the
-    // thread holding duplicate turns the session log knows nothing about.
+    // No automatic provider retry on any route: Codex native tools may have
+    // executed before a transport/ack/failure is observed, and a retry of the
+    // same request can repeat those side effects. Explicit user retries and
+    // the CLI's own in-turn retry frames remain untouched.
     return resolveRetryPolicy({
       mode: 'normal',
-      maxRetries: this.profile.mode === 'agent' ? 0 : 2,
+      maxRetries: 0,
       retryableCodes: ['SERVER', 'TIMEOUT', 'TRANSPORT'],
     }, `codex-cli: route "${this.profile.provider}" retryPolicy`)
   }
@@ -487,34 +575,27 @@ export class CodexChatAdapter extends LlmAdapter {
     // child cannot park the settings surface beyond the documented timeout.
     const budget = this.runtime.catalogWaitMs?.() ?? 6000
     const deadline = Date.now() + Math.max(1, budget)
-    const bounded = async <T>(start: () => Promise<T>): Promise<T> => {
+    const bounded = async <T>(start: (remainingMs?: number) => Promise<T>, waitSignal?: AbortSignal): Promise<T> => {
       const remaining = deadline - Date.now()
       if (remaining <= 0) throw new Error('catalogue wait budget exhausted')
-      let timer: ReturnType<typeof setTimeout> | undefined
-      let started: Promise<T>
-      try { started = Promise.resolve(start()) } catch (error) { started = Promise.reject(error) }
-      try {
-        return await Promise.race([
-          started,
-          new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('catalogue wait budget exhausted')), remaining) }),
-        ])
-      } finally {
-        if (timer !== undefined) clearTimeout(timer)
-      }
+      return await awaitWithSignal(() => start(remaining), waitSignal, undefined, remaining)
     }
     const pending = this.runtime.pendingSettingsRefresh?.()
     if (pending !== undefined) {
-      let fresh = false
-      try { fresh = await bounded(() => pending) } catch { fresh = false }
+      let resolved = false
+      try { resolved = await bounded(() => pending) } catch { resolved = false }
+      const pendingSnapshot = typeof (this.catalog as { snapshot?: unknown }).snapshot === 'function'
+        ? this.catalog.snapshot() : undefined
+      let fresh = resolved && (pendingSnapshot === undefined || (pendingSnapshot.fresh && pendingSnapshot.complete))
       if (!fresh) {
-        // The refresh can race a retired/cold child (for example codexBin just
-        // changed). Start the configured child once and retry the probe; a
-        // genuinely failing CLI still fails here instead of serving stale cache.
-        // bounded() checks the remaining budget before invoking anything, so an
-        // exhausted budget cannot start a late server or catalogue probe.
+        // The old Promise alone is not proof: it may belong to a retired source or
+        // an older generation. Start/reuse the configured child and require a fresh
+        // complete snapshot from the current source under the same caller budget.
         try {
           await bounded(() => Promise.resolve(this.runtime.ensureServer?.()))
-          fresh = await bounded(() => this.catalog.refresh())
+          await bounded(remaining => this.catalog.refresh(Math.max(1, (remaining ?? 1) - 1)))
+          const now = typeof (this.catalog as { snapshot?: unknown }).snapshot === 'function' ? this.catalog.snapshot() : undefined
+          fresh = now === undefined || (now.fresh && now.complete)
         } catch { fresh = false }
       }
       if (!fresh) throw new LlmError('codex-cli: the model catalogue could not be refreshed', 'SERVER')
@@ -525,7 +606,7 @@ export class CodexChatAdapter extends LlmAdapter {
         await bounded(() => Promise.resolve(this.runtime.ensureServer?.()))
       } catch { /* ensureFilled below reports the honest failure */ }
     }
-    try { await bounded(() => this.catalog.ensureFilled()) } catch { /* empty catalogue fails below with SERVER */ }
+    try { await bounded(remaining => this.catalog.ensureFilled(Math.max(1, (remaining ?? 1) - 1))) } catch { /* empty catalogue fails below with SERVER */ }
     const enabled = this.runtime.enabledModels()
     const restricted = enabled.length > 0 ? new Set(enabled) : undefined
     const served = this.catalog.current()
@@ -540,49 +621,62 @@ export class CodexChatAdapter extends LlmAdapter {
     if (this.catalog.current().length === 0) {
       throw new LlmError('codex-cli: the CLI has not reported any models', 'SERVER')
     }
-    // The CLI is healthy; the reader simply switched every model off, and "none ticked"
-    // means "all available". A zero-model group is dropped by the catalogue builder, so the
-    // ids the settings name stand in — they route, and an unknown capacity is advisory
-    // rather than a refusal (see `resolveModel`).
-    return [...restricted ?? []].map(id => ({ provider, id, name: id }))
+    // The CLI is healthy but the real catalogue and the enabled scope have no
+    // intersection. Never synthesize ghost rows from setting ids: a historical or
+    // unknown id must not appear as an available public model. The settings panel
+    // keeps its own display and can recover through a real confirmed model.
+    return []
   }
 
-  override async resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
-    // Exact-model metadata is consulted before a turn starts (DSH validates an
-    // explicit reasoning effort against it). On a cold process the activation
-    // warm-up may still be starting the child and the catalogue has not been
-    // read yet; resolve against a filled snapshot instead of returning bare
-    // identity metadata that would reject a supported effort. Failure stays
-    // advisory here: the real turn will surface the child error.
+  override async resolveModel(provider: string, model: string, signal?: AbortSignal): Promise<LlmResolvedModelInfo> {
+    if (signal?.aborted) throw abortErrorOf(signal)
+    if (this.profile.mode === 'agent') this.assertModelEnabled(model)
+    // Exact-model metadata is consulted before a turn starts. Cold warm-up is
+    // bounded by the same live catalogue wait budget as listModels; a stale or
+    // unverifiable catalogue must not be reported as proof that an Agent model
+    // is absent from the CLI.
     if (this.catalog.current().length === 0) {
+      const budget = this.runtime.catalogWaitMs?.() ?? 6000
+      const deadline = Date.now() + Math.max(1, budget)
+      const bounded = async <T>(start: (remainingMs?: number) => Promise<T>, waitSignal?: AbortSignal): Promise<T> => {
+        const remaining = deadline - Date.now()
+        if (remaining <= 0) throw new Error('catalogue wait budget exhausted')
+        return await awaitWithSignal(() => start(remaining), waitSignal, undefined, remaining)
+      }
       try {
-        await this.runtime.ensureServer()
-        await this.catalog.ensureFilled()
+        await bounded(() => this.runtime.ensureServer(), signal)
+        await bounded(remaining => this.catalog.ensureFilled(Math.max(1, (remaining ?? 1) - 1), signal), signal)
       } catch (error) {
+        if (signal?.aborted) throw abortErrorOf(signal)
         if (this.profile.mode === 'agent') {
           throw error instanceof LlmError
             ? error
             : new LlmError(`codex-cli-agent: model catalog is unavailable: ${describe(error)}`, 'SERVER')
         }
-        // Keep the unknown-model fallback below; do not turn capability
-        // inspection into a duplicate startup failure path.
+        // Keep the unknown-model fallback below for Work.
       }
     }
+    if (signal?.aborted) throw abortErrorOf(signal)
     if (this.profile.mode === 'agent') {
-      this.assertModelEnabled(model)
-      const strict = this.catalog.resolve(provider, model)
-      if (strict === undefined) {
+      const snapshot = typeof (this.catalog as { snapshot?: unknown }).snapshot === 'function' ? this.catalog.snapshot() : undefined
+      const confirmedCatalog = snapshot === undefined
+        || (snapshot.fresh && (snapshot.status === 'ready' || snapshot.status === 'empty' || snapshot.status === 'all-hidden'))
+      if (!confirmedCatalog) {
         throw new LlmError(
-          `codex-cli-agent: model "${model}" is not in the Codex catalog; choose an available model for the agent tool`,
-          'MODEL_UNSUPPORTED',
+          `codex-cli-agent: model catalog is unavailable; cannot verify model "${model}" against the current Codex CLI`,
+          'SERVER',
         )
       }
-      return Promise.resolve(strict)
+      const strict = this.catalog.resolve(provider, model)
+      if (strict !== undefined) return Promise.resolve(strict)
+      throw new LlmError(
+        `codex-cli-agent: model "${model}" is not in the Codex catalog; choose an available model for the agent tool`,
+        'MODEL_UNSUPPORTED',
+      )
     }
     const resolved = this.catalog.resolve(provider, model)
     if (resolved !== undefined) return Promise.resolve(resolved)
-    // An unknown id still routes: catalog membership is advisory, not
-    // validation. Capacity is simply unknown.
+    // An unknown id still routes on Work: catalog membership is advisory there.
     return Promise.resolve({ provider, id: model, name: model })
   }
 
@@ -603,6 +697,8 @@ export class CodexChatAdapter extends LlmAdapter {
   }
 
   override async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    const streamAbort = (): LlmError => new LlmError('codex-cli: request aborted before dispatch', 'ABORTED')
+    if (options.signal?.aborted) throw streamAbort()
     this.assertModelEnabled(options.model)
     // Auxiliary calls can carry the same sessionId as a chat, but never own its
     // binding, pool slot, epoch lock or delete rights. Branch before touching any
@@ -612,6 +708,8 @@ export class CodexChatAdapter extends LlmAdapter {
       return
     }
     const sessionId = options.sessionId
+    const sectionState = this.runtime.threadSectionState
+    const sectionGuard = sessionId !== undefined && sectionState !== undefined ? SectionGuard.capture(sectionState) : undefined
     const sessionRole = sessionId === undefined ? undefined : this.runtime.sessionRole?.(sessionId)
     if (this.profile.mode === 'agent' && sessionRole !== 'subagent') {
       throw new LlmError(
@@ -640,7 +738,7 @@ export class CodexChatAdapter extends LlmAdapter {
       this.running.add(sessionId)
     }
     try {
-      options.signal?.throwIfAborted()
+      if (options.signal?.aborted) throw streamAbort()
       const request = snapshotRequest(options)
       const injectThirdPartyProfile = this.runtime.injectThirdPartyProfile?.() ?? false
       let projected: ProjectedChatRequest
@@ -657,11 +755,28 @@ export class CodexChatAdapter extends LlmAdapter {
       if (initial === 'reminder-only' || initial === 'no-content') throw noTaskError(initial)
       const surface = this.resolveSurface(request)
       if (coordinator !== undefined && sessionId !== undefined) {
-        await this.runtime.bindingsReady?.()
+        await awaitWithSignal(() => this.runtime.bindingsReady?.(), options.signal, streamAbort)
+        if (options.signal?.aborted) throw streamAbort()
         this.syncSessionFromCoordinator(sessionId, coordinator)
       }
-      const server = await this.runtime.ensureServer()
-      yield* this.runTurn(server, request, surface, projected)
+      let server = await awaitWithSignal(() => this.runtime.ensureServer(), options.signal, streamAbort)
+      if (options.signal?.aborted) throw streamAbort()
+      let executionRelease: (() => void) | undefined
+      if (typeof (server as { tryAcquireExecution?: unknown }).tryAcquireExecution === 'function') {
+        const acquire = server as unknown as { tryAcquireExecution(): (() => void) | undefined }
+        executionRelease = acquire.tryAcquireExecution()
+        if (executionRelease === undefined) {
+          server = await awaitWithSignal(() => this.runtime.ensureServer(), options.signal, streamAbort)
+          if (options.signal?.aborted) throw streamAbort()
+          executionRelease = (server as unknown as { tryAcquireExecution?: () => (() => void) | undefined }).tryAcquireExecution?.()
+          if (executionRelease === undefined) throw new LlmError('codex-cli: the selected app-server is isolated and cannot accept this turn', 'TRANSPORT')
+        }
+      }
+      try { yield* this.runTurn(server, request, surface, projected, sectionGuard) }
+      finally {
+        executionRelease?.()
+        if (this.runtime.placementManager !== undefined && sessionId !== undefined && sectionGuard !== undefined) this.runtime.placementManager.releaseAuthority?.(sessionId, sectionGuard)
+      }
     } finally {
       if (sessionId !== undefined) this.running.delete(sessionId)
       if (lease !== undefined) coordinator?.leave(lease)
@@ -675,7 +790,8 @@ export class CodexChatAdapter extends LlmAdapter {
    */
   private async * runAuxiliary(options: GenerateOptions): AsyncIterable<StreamChunk> {
     const signal = options.signal
-    signal?.throwIfAborted()
+    const aborted = (): LlmError => new LlmError('codex-cli: request aborted before dispatch', 'ABORTED')
+    if (signal?.aborted) throw aborted()
     const request = snapshotRequest(options)
     let auxiliary
     try {
@@ -691,15 +807,28 @@ export class CodexChatAdapter extends LlmAdapter {
     // work never adopts the session's write policy.
     const resolved = this.resolveSurface(request)
     const surface: TurnSurface = { mode: 'read-only', cwd: resolved.cwd }
-    signal?.throwIfAborted()
-    const server = await this.runtime.ensureServer()
-    const threadId = await this.startThread(server, request, signal, surface, true, auxiliary.baseInstructions)
-    yield* this.executeTurn(server, request, {
-      mode: 'auxiliary',
-      threadId,
-      text: composeTurnText(surface, {}, auxiliary.text),
-      surface,
-    })
+    if (signal?.aborted) throw aborted()
+    let server = await awaitWithSignal(() => this.runtime.ensureServer(), signal, aborted)
+    if (signal?.aborted) throw aborted()
+    let executionRelease: (() => void) | undefined
+    if (typeof (server as { tryAcquireExecution?: unknown }).tryAcquireExecution === 'function') {
+      executionRelease = (server as unknown as { tryAcquireExecution(): (() => void) | undefined }).tryAcquireExecution()
+      if (executionRelease === undefined) {
+        server = await awaitWithSignal(() => this.runtime.ensureServer(), signal, aborted)
+        if (signal?.aborted) throw aborted()
+        executionRelease = (server as unknown as { tryAcquireExecution?: () => (() => void) | undefined }).tryAcquireExecution?.()
+        if (executionRelease === undefined) throw new LlmError('codex-cli: the selected app-server is isolated and cannot accept auxiliary work', 'TRANSPORT')
+      }
+    }
+    try {
+      const threadId = await this.startThread(server, request, signal, surface, true, auxiliary.baseInstructions)
+      yield* this.executeTurn(server, request, {
+        mode: 'auxiliary',
+        threadId,
+        text: composeTurnText(surface, {}, auxiliary.text),
+        surface,
+      })
+    } finally { executionRelease?.() }
   }
 
   /** The body of one turn, guarded by the per-session lock in `stream`. */
@@ -708,20 +837,25 @@ export class CodexChatAdapter extends LlmAdapter {
     options: GenerateOptions,
     surface: TurnSurface,
     projected: ProjectedChatRequest,
+    sectionGuard?: SectionGuard,
   ): AsyncIterable<StreamChunk> {
     const signal = options.signal
     signal?.throwIfAborted()
 
     const placement = this.runtime.placementManager
     if (placement !== undefined && options.sessionId !== undefined) {
-      await placement.beforeTurn(server, options.sessionId, this.runtime.threadSection?.() ?? '')
+      await placement.beforeTurn(server, options.sessionId, this.runtime.threadSection?.() ?? '', sectionGuard, this.runtime.threadSectionState)
+      if (signal?.aborted) throw new LlmError('codex-cli: request aborted after pre-turn placement', 'ABORTED')
       this.assertCoordinatorWritable(options.sessionId)
     }
+    const priorManaged = placement !== undefined && options.sessionId !== undefined
+      ? placement.captureManagedTarget(options.sessionId)
+      : undefined
     // The binding comes first: which thread this turn runs on decides how much of the
     // transcript the turn has to carry. Deciding the payload first and patching it
     // afterwards is how a session ends up appending an increment to a thread that has
     // no history.
-    const bound = await this.bindThread(server, options, signal, surface, projected.history.baseInstructions)
+    const bound = await this.bindThread(server, options, signal, surface, projected.history.baseInstructions, sectionGuard)
     const state = bound.state
     const pending = this.turnPlan(projected, state, surface, options.messages)
     const priorCommitted = state?.committed
@@ -729,22 +863,39 @@ export class CodexChatAdapter extends LlmAdapter {
     let threadId: string
     let binding: ThreadState | undefined = state
     if (!bound.opened && (pending.rebuild || state?.threadId === undefined)) {
-      const opened = await this.openThread(server, options, signal, surface, projected.history.baseInstructions, priorCommitted)
+      const opened = await this.openThread(server, options, signal, surface, projected.history.baseInstructions, priorCommitted, sectionGuard, this.runtime.threadSectionState)
       threadId = opened.threadId
       binding = opened.binding
       if (binding !== undefined && generation !== undefined) binding.serverGeneration = generation
     } else {
       threadId = state!.threadId
     }
-    this.assertCoordinatorWritable(options.sessionId)
-    yield* this.executeTurn(server, options, {
-      mode: this.profile.mode === 'agent' ? 'agent' : 'chat',
-      threadId,
-      text: pending.text,
-      surface,
-      ...binding === undefined ? {} : { binding, bindingKey: options.sessionId },
-      frontier: projected.frontier,
-    })
+    let turnReturned = false
+    try {
+      this.assertCoordinatorWritable(options.sessionId)
+      yield* this.executeTurn(server, options, {
+        mode: this.profile.mode === 'agent' ? 'agent' : 'chat',
+        threadId,
+        text: pending.text,
+        surface,
+        ...binding === undefined ? {} : { binding, bindingKey: options.sessionId },
+        frontier: projected.frontier,
+        ...sectionGuard === undefined ? {} : { sectionGuard },
+      })
+      turnReturned = true
+    } finally {
+      if (placement !== undefined && options.sessionId !== undefined && priorManaged !== undefined && threadId !== priorManaged.threadId) {
+        const committed = turnReturned && binding !== undefined && binding.threadId === threadId && binding.dirty === false
+        if (!committed) {
+          try {
+            const noted = await placement.recordUnconfirmedCandidate({ sessionId: options.sessionId, candidateThreadId: threadId, expected: priorManaged })
+            if (!noted.ok) this.logger?.warn(`codex-cli: replacement candidate was not confirmed and its diagnostic was not persisted (${noted.detail ?? 'not recorded'})`)
+          } catch (error) {
+            this.logger?.warn(`codex-cli: replacement candidate diagnostic failed: ${error instanceof Error ? error.message : String(error)}`)
+          }
+        }
+      }
+    }
   }
 
   /**
@@ -763,7 +914,7 @@ export class CodexChatAdapter extends LlmAdapter {
     const { threadId, surface, binding, bindingKey, frontier } = execution
     const inputText = execution.text
     const agentMode = execution.mode === 'agent'
-    const answers = agentMode ? new AgentAnswerCollector() : undefined
+    const answers = new AgentAnswerCollector()
     const signal = options.signal
     const isAborted = (): boolean => signal?.aborted === true
     // A fresh chat thread is already in the pool before this point. If the
@@ -844,29 +995,14 @@ export class CodexChatAdapter extends LlmAdapter {
       if (!belongsToTurn(method, params)) return
       switch (method) {
         case 'item/agentMessage/delta': {
-          if (agentMode) {
-            if (done) return
-            const itemId = params['itemId']
-            const delta = params['delta']
-            if (typeof itemId === 'string' && typeof delta === 'string') {
-              answers?.noteDelta(itemId, delta)
-            }
-            return
-          }
-          // One agentMessage item per chat turn is what this route has only ever seen, so
-          // every delta belongs to the same block. If a turn ever carries more than one,
-          // they would run together here; `item/completed` carries the whole text and is
-          // the place to replace the accumulation rather than append to it.
           if (done) return
+          const itemId = params['itemId']
           const delta = params['delta']
-          if (typeof delta === 'string' && delta.length > 0) {
-            queue.push(delta)
-            wake?.()
-          }
+          if (typeof itemId === 'string' && typeof delta === 'string') answers.noteDelta(itemId, delta)
           return
         }
         case 'item/completed': {
-          if (!agentMode || done) return
+          if (done) return
           const item = params['item']
           if (typeof item !== 'object' || item === null) return
           const value = item as Record<string, unknown>
@@ -879,10 +1015,10 @@ export class CodexChatAdapter extends LlmAdapter {
                 || rawPhase === 'partial_answer' || rawPhase === 'final_answer'
                 ? rawPhase
                 : undefined
-              answers?.noteCompleted(itemId, completedText, phase)
+              answers.noteCompleted(itemId, completedText, phase)
             }
           }
-          const step = activityStepFromItem(item)
+          const step = agentMode ? activityStepFromItem(item) : undefined
           if (step !== undefined && activityTurn !== undefined) {
             try {
               this.runtime.activity?.step({ ...activityTurn, step, at: Date.now() })
@@ -893,8 +1029,15 @@ export class CodexChatAdapter extends LlmAdapter {
           return
         }
         case 'item/started': {
-          if (!agentMode || done) return
-          const step = activityStepFromItem(params['item'])
+          if (done) return
+          const startedItem = params['item']
+          const startedRecord = typeof startedItem === 'object' && startedItem !== null ? startedItem as Record<string, unknown> : undefined
+          if (startedRecord?.['type'] === 'agentMessage' && typeof startedRecord['id'] === 'string') {
+            const rawPhase = startedRecord['phase']
+            const phase: AgentMessagePhase | undefined = rawPhase === 'commentary' || rawPhase === 'partial_answer' || rawPhase === 'final_answer' ? rawPhase : undefined
+            answers.noteStarted(startedRecord['id'], phase)
+          }
+          const step = agentMode ? activityStepFromItem(startedItem) : undefined
           if (step !== undefined && activityTurn !== undefined) {
             try {
               this.runtime.activity?.step({ ...activityTurn, step, at: Date.now() })
@@ -931,7 +1074,12 @@ export class CodexChatAdapter extends LlmAdapter {
             const detail = completed?.error === undefined ? '' : `: ${JSON.stringify(completed.error)}`
             terminal = {
               kind: 'error',
-              failure: { message: `codex-cli: turn ${String(status)}${detail}`, code: 'SERVER' },
+              failure: {
+                message: dispatched
+                  ? withPostDispatchHintText(`codex-cli: turn ${String(status)}${detail}`)
+                  : `codex-cli: turn ${String(status)}${detail}`,
+                code: 'SERVER',
+              },
             }
           }
           wake?.()
@@ -979,6 +1127,7 @@ export class CodexChatAdapter extends LlmAdapter {
 
     let unsubscribe: (() => void) | undefined
     let turnId: string | undefined
+    let dispatched = false
     // Everything from the subscription to the last chunk runs inside this try. The
     // subscription used to be attached before it, so a rejected `turn/start`, an aborted
     // signal, a malformed response or a throw in the bookkeeping below left a listener
@@ -1000,8 +1149,20 @@ export class CodexChatAdapter extends LlmAdapter {
         }
         dispatch(method, params)
       })
+      const bufferedTerminalIds = (): readonly string[] => {
+        const ids: string[] = []
+        for (const [method, params] of early) {
+          if (method !== 'turn/completed') continue
+          const turn = params['turn'] as { id?: unknown; status?: unknown } | undefined
+          const status = typeof turn?.status === 'string' ? turn.status : ''
+          if (typeof turn?.id === 'string' && turn.id.length > 0 && (status === 'completed' || status === 'interrupted' || status === 'failed')) ids.push(turn.id)
+        }
+        return ids
+      }
       turnId = await this.startTurn(
         server, threadId, inputText, options, signal, surface, binding, execution.mode !== 'auxiliary',
+        () => { if (execution.mode !== 'auxiliary') dispatched = true },
+        bufferedTerminalIds,
       )
       activeTurnId = turnId
       if (agentMode && options.sessionId !== undefined) {
@@ -1034,22 +1195,8 @@ export class CodexChatAdapter extends LlmAdapter {
 
       // Inside the try on purpose: a consumer can walk away at the very first chunk, and
       // the cleanup below is what stops a turn nobody will read.
-      if (!agentMode) yield { type: 'block-start', index: 0, blockType: 'text' }
       while (true) {
         if (isAborted()) onAbort()
-        while (queue.length > 0) {
-          // Cancellation stops delivery immediately; buffered deltas are not
-          // worth handing to a reader who has left. The outcome still waits
-          // only for the bounded abort grace, not for the full idle budget.
-          if (isAborted()) {
-            onAbort()
-            break
-          }
-          const delta = queue.shift()
-          if (delta === undefined) break
-          text += delta
-          yield { type: 'text-delta', index: 0, text: delta }
-        }
         if (terminal !== undefined) {
           if (isAborted()) {
             throw new LlmError('codex-cli: request aborted before the turn finished', 'ABORTED')
@@ -1089,7 +1236,7 @@ export class CodexChatAdapter extends LlmAdapter {
           && Date.now() - lastActivity > this.idleTimeoutMs) {
           // The same notice as the failure path: to the reader, "the child went quiet"
           // and "the child reported an error" are the same event.
-          const notice = this.runtime.serverStopNotice?.()
+          const notice = this.runtime.serverStopNotice?.(server)
           throw new LlmError(
             `codex-cli: no activity for ${Math.round(this.idleTimeoutMs / 1000)}s while a turn was open`
             + `${notice === undefined ? '' : ` (${notice})`}`,
@@ -1103,7 +1250,7 @@ export class CodexChatAdapter extends LlmAdapter {
         if (isAborted()) {
           throw new LlmError('codex-cli: request aborted before the turn finished', 'ABORTED')
         }
-        const notice = this.runtime.serverStopNotice?.()
+        const notice = this.runtime.serverStopNotice?.(server)
         throw new LlmError(
           `codex-cli: ${describe(failure)}${notice === undefined ? '' : ` (${notice})`}`,
           'TRANSPORT',
@@ -1122,6 +1269,17 @@ export class CodexChatAdapter extends LlmAdapter {
         yield { type: 'block-start', index: 0, blockType: 'text' }
         yield { type: 'text-delta', index: 0, text }
       }
+      if (!agentMode && terminal?.kind === 'stop' && !isAborted()) {
+        const finalText = answers.selectWorkAnswer()
+        if (finalText === undefined || finalText.length === 0) {
+          throw new LlmError('codex-cli: turn completed without a usable final assistant answer', EMPTY_RESPONSE_CODE)
+        }
+        text = finalText
+        yield { type: 'block-start', index: 0, blockType: 'text' }
+        yield { type: 'text-delta', index: 0, text }
+      }
+    } catch (error) {
+      throw withPostDispatchHint(error, dispatched)
     } finally {
       unsubscribe?.()
       signal?.removeEventListener('abort', onAbort)
@@ -1151,7 +1309,8 @@ export class CodexChatAdapter extends LlmAdapter {
       }
       // Otherwise a completed turn with no text is a degenerate completion, not an empty
       // assistant message.
-      throw new LlmError('codex-cli: turn completed without assistant text', EMPTY_RESPONSE_CODE)
+      const emptyMessage = 'codex-cli: turn completed without assistant text'
+      throw new LlmError(dispatched ? withPostDispatchHintText(emptyMessage) : emptyMessage, EMPTY_RESPONSE_CODE)
     }
 
     yield {
@@ -1192,7 +1351,7 @@ export class CodexChatAdapter extends LlmAdapter {
         lastTurnId: turnId,
         lastUsed,
       }
-      if (!await this.persistCommitSnapshot(bindingKey, committed, server)) return
+      if (!await this.persistCommitSnapshot(bindingKey, committed, server, execution.sectionGuard, this.runtime.threadSectionState)) return
       // Publish local state only after the store's exact durable ack (or the
       // isolated memory-only probe callback). A failed/unknown persist leaves
       // this binding dirty and the previous committed snapshot exported.
@@ -1212,12 +1371,15 @@ export class CodexChatAdapter extends LlmAdapter {
     sessionId: string,
     binding: PersistedBinding,
     server: CodexAppServer,
+    sectionGuard?: SectionGuard,
+    sectionState?: () => { name: string; epoch: number; usable?: boolean },
   ): Promise<boolean> {
     const placement = this.runtime.placementManager
     if (placement !== undefined) {
       try {
         const result = await placement.commitTurn({
           sessionId, binding, server, scopeName: this.runtime.threadSection?.() ?? '',
+          ...sectionGuard === undefined || sectionState === undefined ? {} : { sectionGuard, sectionState },
         })
         if (!result.ok) {
           this.logger?.warn(`codex-cli: binding/placement commit did not complete (${result.detail ?? 'not durable'})`)
@@ -1260,13 +1422,19 @@ export class CodexChatAdapter extends LlmAdapter {
    * another adapter committed; a dirty attempt by any adapter forbids a hot
    * append on that same thread even when the store's binding did not change.
    */
+  private bindingBlockedMessage(coordinator: SessionCoordinator, sessionId: string): string {
+    const block = coordinator.persistenceBlock(sessionId)
+    if (block?.permanent === true) {
+      const detail = block.detail === undefined ? '' : `: ${block.detail}`
+      return `codex-cli: binding persistence is blocked by a permanent store failure${detail}; inspect the binding file/backup, stop writers, and restart DSH to reload a repaired store`
+    }
+    return 'codex-cli: the binding store for this session is not ready; retry the turn'
+  }
+
   private syncSessionFromCoordinator(sessionId: string, coordinator: SessionCoordinator): void {
     const prepared = coordinator.prepareSession(sessionId)
     if (prepared.blocked) {
-      throw new LlmError(
-        'codex-cli: the binding store for this session is not ready; retry the turn',
-        'INVALID_REQUEST',
-      )
+      throw new LlmError(this.bindingBlockedMessage(coordinator, sessionId), 'INVALID_REQUEST')
     }
     const stored = prepared.binding
     const local = this.threads.get(sessionId)
@@ -1295,10 +1463,10 @@ export class CodexChatAdapter extends LlmAdapter {
     if (sessionId === undefined) return
     const prepared = this.runtime.sessionCoordinator?.prepareSession(sessionId)
     if (prepared?.blocked === true) {
-      throw new LlmError(
-        'codex-cli: the binding store for this session is not ready; retry the turn',
-        'INVALID_REQUEST',
-      )
+      const coordinator = this.runtime.sessionCoordinator
+      throw new LlmError(coordinator === undefined
+        ? 'codex-cli: the binding store for this session is not ready; retry the turn'
+        : this.bindingBlockedMessage(coordinator, sessionId), 'INVALID_REQUEST')
     }
   }
 
@@ -1412,6 +1580,8 @@ export class CodexChatAdapter extends LlmAdapter {
     surface: TurnSurface,
     baseInstructions: string,
     committed?: PersistedBinding,
+    sectionGuard?: SectionGuard,
+    sectionState?: () => { name: string; epoch: number; usable?: boolean },
   ): Promise<{ threadId: string; binding?: ThreadState }> {
     const threadId = await this.startThread(
       server, options, signal, surface, options.sessionId === undefined, baseInstructions,
@@ -1435,7 +1605,7 @@ export class CodexChatAdapter extends LlmAdapter {
     if (sessionId !== undefined) {
       const placement = this.runtime.placementManager
       if (placement !== undefined) {
-        await placement.stageCandidate(server, sessionId, threadId, this.runtime.threadSection?.() ?? '')
+        await placement.stageCandidate(server, sessionId, threadId, this.runtime.threadSection?.() ?? '', sectionGuard, sectionState ?? this.runtime.threadSectionState)
       }
     }
     return binding === undefined ? { threadId } : { threadId, binding }
@@ -1451,7 +1621,7 @@ export class CodexChatAdapter extends LlmAdapter {
    */
   private ensureAlive(server: CodexAppServer): void {
     if (server.running) return
-    const notice = this.runtime.serverStopNotice?.()
+    const notice = this.runtime.serverStopNotice?.(server)
     throw new LlmError(
       `codex-cli: the app-server was stopped${notice === undefined ? '' : ` (${notice})`}`,
       'TRANSPORT',
@@ -1585,6 +1755,7 @@ export class CodexChatAdapter extends LlmAdapter {
           'thread/turns/list',
           { threadId, limit: 1, sortDirection: 'desc' },
           signal,
+          this.rpcDeadlineMs(30_000),
         ),
         'thread/turns/list',
         this.rpcDeadlineMs(30_000),
@@ -1622,6 +1793,8 @@ export class CodexChatAdapter extends LlmAdapter {
     signal: AbortSignal | undefined,
     surface: TurnSurface,
     baseInstructions: string,
+    sectionGuard?: SectionGuard,
+    sectionState?: () => { name: string; epoch: number; usable?: boolean },
   ): Promise<BoundThread> {
     await this.runtime.bindingsReady?.()
     const sessionId = options.sessionId
@@ -1629,7 +1802,7 @@ export class CodexChatAdapter extends LlmAdapter {
     const entry = this.stateOf(options)
     if (sessionId === undefined) return { state: undefined, opened: false }
     if (entry === undefined) {
-      const opened = await this.openThread(server, options, signal, surface, baseInstructions)
+      const opened = await this.openThread(server, options, signal, surface, baseInstructions, undefined, sectionGuard, sectionState)
       if (opened.binding !== undefined && generation !== undefined) opened.binding.serverGeneration = generation
       return { state: opened.binding, opened: true }
     }
@@ -1678,7 +1851,7 @@ export class CodexChatAdapter extends LlmAdapter {
       this.logger?.warn(`codex-cli: could not resume thread ${entry.threadId} (${detail}); starting a fresh one`)
     }
     if (resumedId === undefined) {
-      const opened = await this.openThread(server, options, signal, surface, baseInstructions, entry.committed)
+      const opened = await this.openThread(server, options, signal, surface, baseInstructions, entry.committed, sectionGuard, sectionState)
       if (opened.binding !== undefined && generation !== undefined) opened.binding.serverGeneration = generation
       return { state: opened.binding, opened: true }
     }
@@ -1693,7 +1866,7 @@ export class CodexChatAdapter extends LlmAdapter {
         this.logger?.warn(
           `codex-cli: thread ${resumedId} does not match its committed last completed turn; starting a fresh one`,
         )
-        const opened = await this.openThread(server, options, signal, surface, baseInstructions, entry.committed)
+        const opened = await this.openThread(server, options, signal, surface, baseInstructions, entry.committed, sectionGuard, sectionState)
         if (opened.binding !== undefined && generation !== undefined) opened.binding.serverGeneration = generation
         return { state: opened.binding, opened: true }
       }
@@ -1715,6 +1888,8 @@ export class CodexChatAdapter extends LlmAdapter {
     surface: TurnSurface,
     binding: ThreadState | undefined,
     stopServerOnTimeout: boolean,
+    onDispatched?: () => void,
+    earlyTerminalIds?: () => readonly string[],
   ): Promise<string> {
     // Mark the candidate dirty before the request can be rejected. A failed first
     // request must never leave an uncommitted replacement looking appendable, and the
@@ -1755,6 +1930,7 @@ export class CodexChatAdapter extends LlmAdapter {
       // deadline still bounds the wait, and once the id is known a cancelled signal
       // interrupts this turn immediately.
     }, undefined)
+    onDispatched?.()
     let result: { turn?: { id?: unknown } } | null | undefined
     try {
       result = await this.withDeadline(started, 'turn/start', this.rpcDeadlineMs(10_000))
@@ -1779,15 +1955,61 @@ export class CodexChatAdapter extends LlmAdapter {
           }
           throw error
         }
-        // An ordinary timeout on a hung child still has to settle a turn that may
-        // have started: the interrupt schema requires the id we do not have.
-        // Ordinary chat keeps stopping its child; ensureServer starts a fresh one.
-        void server.stop().catch(() => { /* the child may already be gone */ })
+        // Ordinary chat ACK timeout: isolate this shared instance without killing
+        // already-admitted work on it. A late correlation gets exactly one
+        // interrupt on that same (instance, threadId, turnId); this turn stays
+        // dirty/unknown and is never replayed.
+        markDirty()
+        const releaseCleanup = typeof (server as { retainLateCleanup?: unknown }).retainLateCleanup === 'function'
+          ? (server as unknown as { retainLateCleanup(): () => void }).retainLateCleanup()
+          : () => {}
+        let cleanupReleased = false
+        let lateCorrelationId: string | undefined
+        let pendingTerminalIds = new Set<string>()
+        let unsubscribeLate: (() => void) | undefined
+        const releaseOnce = (): void => {
+          if (cleanupReleased) return
+          cleanupReleased = true
+          unsubscribeLate?.()
+          releaseCleanup()
+        }
+        if (typeof (server as { onNotification?: unknown }).onNotification === 'function') {
+          unsubscribeLate = (server as unknown as { onNotification(fn: (method: string, params: Record<string, unknown>) => void): () => void }).onNotification((method, params) => {
+            if (method !== 'turn/completed' || params['threadId'] !== threadId) return
+            const turn = params['turn'] as { id?: unknown; status?: unknown } | undefined
+            const status = typeof turn?.status === 'string' ? turn.status : ''
+            if (typeof turn?.id !== 'string' || turn.id.length === 0 || (status !== 'completed' && status !== 'interrupted' && status !== 'failed')) return
+            if (lateCorrelationId === undefined) { pendingTerminalIds.add(turn.id); return }
+            if (turn.id !== lateCorrelationId) return
+            this.logger?.warn('codex-cli: timed-out turn was confirmed stopped by its matching terminal')
+            releaseOnce()
+          })
+        }
+        if (typeof (server as { isolate?: unknown }).isolate === 'function') (server as unknown as { isolate(reason: string): void }).isolate('turn/start acknowledgement timed out')
+        void started.then(async late => {
+          const lateTurnId = late?.turn?.id
+          if (typeof lateTurnId !== 'string' || lateTurnId.length === 0) {
+            this.logger?.warn('codex-cli: timed-out turn/start settled without a usable turn id; no interrupt sent')
+            return
+          }
+          lateCorrelationId = lateTurnId
+          if (pendingTerminalIds.has(lateTurnId) || earlyTerminalIds?.().includes(lateTurnId) === true) {
+            this.logger?.warn('codex-cli: timed-out turn was confirmed stopped by a buffered matching terminal')
+            releaseOnce()
+            return
+          }
+          try {
+            await this.withDeadline(
+              server.request('turn/interrupt', { threadId, turnId: lateTurnId }, undefined),
+              'turn/interrupt',
+              Math.min(5_000, Math.max(20, this.idleTimeoutMs)),
+            )
+          } catch { this.logger?.warn('codex-cli: late turn/interrupt failed or received no response') }
+        }).catch(() => { this.logger?.warn('codex-cli: timed-out turn/start never produced a correlated turn id') })
       }
       throw error
     }
-    if (!server.running) markDirty()
-    this.ensureAlive(server)
+    // A valid ACK may be a final buffered frame delivered with transport closure; let executeTurn consume the correlated terminal instead of rejecting solely on running=false.
     const turnId = result?.turn?.id
     if (typeof turnId !== 'string' || turnId.length === 0) {
       // The reply was malformed after the request had been written. The CLI may

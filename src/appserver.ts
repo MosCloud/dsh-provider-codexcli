@@ -30,6 +30,12 @@ export interface AppServerOptions {
   readonly logger: AppServerLogger
   /** Codex version string reported in `clientInfo`; must match the binary. */
   readonly clientVersion: string
+  /** Test-scalable shutdown timings; defaults are 5s/10s/12s. */
+  readonly stopTimings?: { readonly termMs?: number; readonly killMs?: number; readonly waitMs?: number }
+  readonly isolationTimings?: { readonly drainGraceMs?: number; readonly hardLimitMs?: number }
+  readonly onIsolated?: (reason: string) => void
+  /** Optional probe-only observer of the raw initialize result before the server becomes alive. */
+  readonly onInitializeResponse?: (response: unknown) => void
 }
 
 /**
@@ -57,16 +63,25 @@ const TAMING_FLAGS: readonly string[] = [
   '-c', 'project_doc_max_bytes=0',
 ]
 
-/** Reverse requests answered without consulting the harness. */
-const DECLINE: Readonly<Record<string, unknown>> = Object.freeze({
+/** Reverse requests with a documented, shape-valid, always-declining result. */
+const VALID_REVERSE_RESULTS: Readonly<Record<string, unknown>> = Object.freeze({
   'item/commandExecution/requestApproval': { decision: 'decline' },
   'item/fileChange/requestApproval': { decision: 'decline' },
-  'item/permissions/requestApproval': { decision: 'decline' },
-  'applyPatchApproval': { decision: 'decline' },
-  'execCommandApproval': { decision: 'decline' },
   'mcpServer/elicitation/request': { action: 'decline' },
-  'attestation/generate': {},
+  'item/tool/call': { success: false, errorMessage: 'dynamic tool calls are unsupported by dsh-provider-codexcli' },
+  'applyPatchApproval': { decision: { denied: { rejection: 'unsupported' } } },
+  'execCommandApproval': { decision: { denied: { rejection: 'unsupported' } } },
 })
+/** Known reverse methods whose request semantics are intentionally unsupported: fixed sanitized RPC errors. */
+const UNSUPPORTED_REVERSE_METHODS: ReadonlySet<string> = new Set([
+  'item/tool/requestUserInput',
+  'item/permissions/requestApproval',
+  'account/chatgptAuthTokens/refresh',
+  'attestation/generate',
+])
+function warnReverse(logger: AppServerLogger | undefined, message: string): void {
+  try { logger?.warn?.(message) } catch { /* logging must never change the fixed reverse response */ }
+}
 
 /** Notification handler registered by an owner of one thread. */
 export type NotificationHandler = (method: string, params: Record<string, unknown>) => void
@@ -126,6 +141,9 @@ function startFailure(bin: string, error: NodeJS.ErrnoException): LlmError {
   )
 }
 
+/** Explicit read-only RPC allowlist whose local correlation may be abandoned safely. */
+const ABANDONABLE_READS = new Set(['model/list', 'thread/list', 'thread/turns/list', 'threadSection/list'])
+
 export class CodexAppServer {
   private child: ChildProcess | undefined
   /** False once the child has exited, so a caller can notice instead of reusing it. */
@@ -136,9 +154,27 @@ export class CodexAppServer {
   private readonly handlers = new Set<NotificationHandler>()
   private peerVersion: string | undefined
   private terminated = false
+  private retired = false
+  private closureAnnounced = false
+  private retirementReason: string | undefined
+  private stopPromise: Promise<void> | undefined
+  private drainTimer: ReturnType<typeof setTimeout> | undefined
+  private isolated = false
+  private isolationReason: string | undefined
+  private drainGraceTimer: ReturnType<typeof setTimeout> | undefined
+  private hardTimer: ReturnType<typeof setTimeout> | undefined
+  private drainExpired = false
+  private readonly executionLeases = new Set<symbol>()
+  private readonly lateCleanups = new Set<symbol>()
+  private stopReason: string | undefined
+  private hardDeadlineAt: number | undefined
   private readonly terminatedWaiters = new Set<() => void>()
+  private retirementReject: ((error: Error) => void) | undefined
+  private readonly retirement = new Promise<never>((_, reject) => { this.retirementReject = reject })
 
-  constructor(private readonly options: AppServerOptions) {}
+  constructor(private readonly options: AppServerOptions) {
+    this.retirement.catch(() => { /* observed by start's race when needed */ })
+  }
 
   /** The `userAgent` the server reported at `initialize`, when it got that far. */
   get userAgent(): string | undefined {
@@ -173,9 +209,7 @@ export class CodexAppServer {
     // below listens for it: an unhandled stream error would take the host down. Close
     // the transport instead, which ends the turn with the reason.
     child.stdin.on('error', () => {
-      this.alive = false
-      this.announceClosure('the app-server stopped accepting input')
-      this.transport?.close()
+      this.retire('the app-server stopped accepting input')
     })
     child.stderr?.setEncoding('utf8')
     child.stderr?.on('data', (chunk: string) => {
@@ -186,12 +220,14 @@ export class CodexAppServer {
       }
     })
     child.on('exit', () => {
-      this.alive = false
       this.markTerminated()
-      // A dead child must not leave callers waiting on unanswerable requests: the
-      // close below ends every in-flight turn instead of letting it idle out.
-      this.announceClosure('the app-server exited')
-      this.transport?.close()
+      this.alive = false
+      // Keep the input open briefly so the SDK can drain a final complete frame
+      // that arrived with (or just before) the process exit; stdout end/close may
+      // retire earlier once the pipe is drained.
+      if (!this.retired && this.drainTimer === undefined) {
+        this.drainTimer = setTimeout(() => { this.drainTimer = undefined; this.retire('the app-server exited') }, 100)
+      }
     })
 
     const transport = new JsonRpcLineTransport(child.stdout, child.stdin)
@@ -202,14 +238,21 @@ export class CodexAppServer {
       }
     })
     transport.onRequest(async (method) => {
-      const fixed = DECLINE[method]
+      const fixed = Object.hasOwn(VALID_REVERSE_RESULTS, method) ? VALID_REVERSE_RESULTS[method] : undefined
       if (fixed !== undefined) return fixed
-      // Never leave a reverse request unanswered: an unhandled one blocks the
-      // turn forever with no timeout on the server side.
-      this.options.logger.warn(`codex-cli: declining unsupported reverse request ${method}`)
-      return { errorMessage: `unsupported by dsh-provider-codexcli: ${method}`, success: false }
+      // Never leave a reverse request unanswered. Known unsupported requests and unknown
+      // methods both become fixed, sanitized top-level RPC errors (never fabricated success,
+      // authorization, tokens or account material); logging is best-effort and may be absent.
+      const known = UNSUPPORTED_REVERSE_METHODS.has(method)
+      warnReverse(this.options.logger, `codex-cli: refusing unsupported reverse request ${known ? method : '(unknown method)'}`)
+      throw new Error(known
+        ? `unsupported by dsh-provider-codexcli: ${method}`
+        : 'unsupported reverse request method')
     })
     transport.start()
+    child.stdout.on('error', () => { this.retire('the app-server stdout failed') })
+    child.stdout.on('end', () => { this.retire('the app-server stdout ended') })
+    child.stdout.on('close', () => { this.retire('the app-server stdout closed') })
 
     const initialize = transport.request('initialize', {
       clientInfo: {
@@ -234,13 +277,17 @@ export class CodexAppServer {
       // `ensureServer` starts after the failure. Both are settled here.
       const handshakeDeadline = expire('initialize', 60_000)
       try {
-        result = await Promise.race([spawnFailure, initialize, handshakeDeadline.promise])
+        result = await Promise.race([spawnFailure, initialize, this.retirement, handshakeDeadline.promise])
       } finally {
         handshakeDeadline.cancel()
       }
     } catch (error) {
-      await this.stop().catch(() => { /* nothing to unwind */ })
+      void this.stop().catch(() => { /* nothing to unwind */ })
       throw error
+    }
+    if (this.retired || this.disposed) throw new LlmError('codex-cli: app-server retired during handshake', 'TRANSPORT')
+    if (this.options.onInitializeResponse !== undefined) {
+      try { this.options.onInitializeResponse(result) } catch (error) { void this.stop().catch(() => {}); throw error }
     }
     this.alive = true
     const peer = result as { userAgent?: unknown } | undefined
@@ -254,7 +301,7 @@ export class CodexAppServer {
     // `exitCode` and `signalCode` are checked too: the exit event sets `alive` false,
     // but that lands a moment after the process is gone, and a request in that window
     // would otherwise be handed a child that cannot answer.
-    return this.alive && this.disposed !== true && child !== undefined
+    return this.alive && !this.retired && this.disposed !== true && child !== undefined
       && child.exitCode === null && child.signalCode === null
   }
 
@@ -266,7 +313,96 @@ export class CodexAppServer {
    * already happened a moment ago.
    * @param reason - shown to the reader as the failure's detail.
    */
+  get accepting(): boolean {
+    return !this.retired && !this.isolated && this.running
+  }
+
+  get isolatedReason(): string | undefined {
+    return this.isolationReason
+  }
+
+  /** Admit one execution before its first side effect; isolated instances refuse new work. */
+  tryAcquireExecution(): (() => void) | undefined {
+    if (!this.accepting) return undefined
+    const token = Symbol('execution')
+    this.executionLeases.add(token)
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      this.executionLeases.delete(token)
+      this.reclaimIfIdle()
+    }
+  }
+
+  /** Keep the isolated instance communicable for a late correlation cleanup record. */
+  retainLateCleanup(): () => void {
+    const token = Symbol('cleanup')
+    this.lateCleanups.add(token)
+    if (this.isolated && this.hardDeadlineAt !== undefined && Date.now() >= this.hardDeadlineAt && !this.retired) {
+      this.stopReason = 'The shared Codex process was retired after an unresolved turn exceeded the isolation limit. This turn was interrupted; check for changes before retrying.'
+      void this.stop().catch(() => {})
+    }
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      this.lateCleanups.delete(token)
+      this.reclaimIfIdle()
+    }
+  }
+
+  private reclaimIfIdle(): void {
+    if (this.isolated && this.executionLeases.size === 0 && this.lateCleanups.size === 0 && !this.retired) void this.stop().catch(() => {})
+  }
+
+  get closureNotice(): string | undefined {
+    return this.stopReason ?? this.isolationReason ?? this.retirementReason
+  }
+
+  /** Stop admitting new turns while letting already-admitted executions drain. */
+  isolate(reason: string): void {
+    if (this.retired || this.isolated) return
+    this.isolated = true
+    this.isolationReason = reason
+    const grace = this.options.isolationTimings?.drainGraceMs ?? 60_000
+    const hard = this.options.isolationTimings?.hardLimitMs ?? 90_000
+    this.hardDeadlineAt = Date.now() + hard
+    this.drainGraceTimer = setTimeout(() => {
+      this.drainGraceTimer = undefined
+      this.drainExpired = true
+      this.options.logger.warn(`codex-cli: isolation drain grace expired (active=${this.executionLeases.size}, pendingCleanup=${this.lateCleanups.size}); awaiting hard limit`)
+      this.reclaimIfIdle()
+    }, grace)
+    this.hardTimer = setTimeout(() => {
+      this.hardTimer = undefined
+      if (!this.retired && this.lateCleanups.size > 0) {
+        this.stopReason = 'The shared Codex process was retired after an unresolved turn exceeded the isolation limit. This turn was interrupted; check for changes before retrying.'
+        void this.stop().catch(() => {})
+      }
+    }, hard)
+    this.options.onIsolated?.(reason)
+  }
+
+  /** Idempotently stop accepting new work and announce the closure exactly once. */
+  private retire(reason: string): void {
+    if (this.retired) return
+    this.retired = true
+    if (this.drainTimer !== undefined) { clearTimeout(this.drainTimer); this.drainTimer = undefined }
+    if (this.drainGraceTimer !== undefined) { clearTimeout(this.drainGraceTimer); this.drainGraceTimer = undefined }
+    if (this.hardTimer !== undefined) { clearTimeout(this.hardTimer); this.hardTimer = undefined }
+    this.alive = false
+    this.retirementReason = reason
+    this.retirementReject?.(new LlmError(`codex-cli: app-server retired: ${reason}`, 'TRANSPORT'))
+    this.announceClosure(reason)
+    this.transport?.close()
+    this.transport = undefined
+    this.handlers.clear()
+  }
+
   private announceClosure(reason: string): void {
+    if (this.closureAnnounced) return
+    this.closureAnnounced = true
     for (const handler of [...this.handlers]) {
       try {
         handler('transport/closed', { reason })
@@ -361,12 +497,31 @@ export class CodexAppServer {
     timeoutMs = 60_000,
   ): Promise<T> {
     const transport = this.transport
-    if (transport === undefined || this.disposed) {
+    if (transport === undefined || this.disposed || !this.running) {
       throw new Error('codex app-server: not running')
     }
-    // The transport settles only on a response, an abort, or a broken pipe, so a child
-    // that accepts a call and goes quiet would hold every caller forever — including the
-    // `initialize` handshake that start() waits on. One policy, applied here once.
+    if (ABANDONABLE_READS.has(method)) {
+      if (signal?.aborted === true) {
+        throw new LlmError(`codex-cli: ${method} was aborted`, 'ABORTED')
+      }
+      const controller = new AbortController()
+      const onAbort = (): void => {
+        controller.abort(new LlmError(`codex-cli: ${method} was aborted`, 'ABORTED'))
+      }
+      signal?.addEventListener('abort', onAbort, { once: true })
+      const limit = timeoutMs >= 1_000 ? `${Math.round(timeoutMs / 1_000)}s` : `${timeoutMs}ms`
+      const timer = setTimeout(() => {
+        controller.abort(new LlmError(`codex-cli: ${method} did not answer within ${limit}`, 'TIMEOUT'))
+      }, Math.max(1, timeoutMs))
+      try {
+        return await (transport.request(method, params, controller.signal) as Promise<T>)
+      } finally {
+        clearTimeout(timer)
+        signal?.removeEventListener('abort', onAbort)
+      }
+    }
+    // Non-allowlisted writes/turns keep their correlation until transport terminal;
+    // the local deadline only stops this observer and never aborts the shared RPC.
     const deadline = expire(method, timeoutMs)
     try {
       return await Promise.race([
@@ -382,31 +537,42 @@ export class CodexAppServer {
    * Stop the child. The server writes rollout files while running, so the
    * shutdown escalates instead of signalling outright.
    */
-  async stop(): Promise<void> {
-    if (this.disposed) return
+  stop(): Promise<void> {
+    if (this.stopPromise !== undefined) return this.stopPromise
+    let resolveTask!: () => void
+    let rejectTask!: (error: unknown) => void
+    const task = new Promise<void>((resolve, reject) => { resolveTask = resolve; rejectTask = reject })
+    this.stopPromise = task
+    void this.performStop().then(() => resolveTask(), error => rejectTask(error))
+    return task
+  }
+
+  private async performStop(): Promise<void> {
     this.disposed = true
-    this.alive = false
-    this.announceClosure('the app-server was stopped')
-    this.handlers.clear()
+    this.retire(this.stopReason ?? 'the app-server was stopped')
     const child = this.child
-    this.child = undefined
-    this.transport?.close()
-    this.transport = undefined
-    // `exitCode` stays null when the child died from a signal, so a killed process
-    // would look alive here and `stop()` would wait for an exit event that already
-    // happened — forever.
-    if (child === undefined || child.exitCode !== null || child.signalCode !== null) {
+    if (child === undefined || child.exitCode !== null || child.signalCode !== null || this.processTerminated) {
       this.markTerminated()
       return
     }
-    const closed = new Promise<void>((resolve) => { child.once('exit', () => { resolve() }) })
+    let resolveClosed!: () => void
+    const closed = new Promise<void>((resolve) => { resolveClosed = resolve })
+    child.once('exit', () => { resolveClosed() })
+    let forcedResolve!: () => void
+    let timedOut = false
+    const waitLimit = new Promise<void>((resolve) => { forcedResolve = () => { timedOut = true; resolve() } })
+    const timings = this.options.stopTimings
+    const bounded = setTimeout(() => { forcedResolve() }, timings?.waitMs ?? 12_000)
     child.stdin?.end()
-    const timer = setTimeout(() => { child.kill('SIGTERM') }, 5_000)
-    const killTimer = setTimeout(() => { child.kill('SIGKILL') }, 10_000)
-    await closed
-    this.markTerminated()
-    clearTimeout(timer)
-    clearTimeout(killTimer)
+    const termTimer = setTimeout(() => { try { child.kill('SIGTERM') } catch {} }, timings?.termMs ?? 5_000)
+    const killTimer = setTimeout(() => { try { child.kill('SIGKILL') } catch {} }, timings?.killMs ?? 10_000)
+    try {
+      await Promise.race([closed, waitLimit])
+    } finally {
+      clearTimeout(termTimer); clearTimeout(bounded)
+      if (!timedOut || child.exitCode !== null || child.signalCode !== null) clearTimeout(killTimer)
+    }
+    if (child.exitCode !== null || child.signalCode !== null) this.markTerminated()
   }
 }
 

@@ -130,57 +130,146 @@ function project(model: WireModel, contextWindow: number | undefined): CatalogEn
   }
 }
 
-/** Cached catalog with a TTL, so `listModels` never blocks on the child. */
+export interface CatalogSource {
+  readonly instanceId: string
+  readonly configuredBin: string
+  readonly sourceEpoch: number
+  readonly server: CodexAppServer | undefined
+  readonly routes?: readonly { readonly provider: string; readonly mode: 'chat' | 'agent' }[]
+}
+
+export type CatalogFailureCode = 'source-changed' | 'no-server' | 'timeout' | 'rpc-error' | 'invalid-source'
+export type CatalogStatus = 'not-ready' | 'refreshing' | 'ready' | 'empty' | 'all-hidden' | 'partial' | 'failed' | 'stale'
+
+export interface CatalogSnapshotRow {
+  readonly id: string
+  readonly name: string
+  readonly efforts: readonly string[]
+  readonly defaultEffort: string
+}
+
+export interface CatalogSnapshot {
+  readonly instanceId: string
+  readonly sourceEpoch: number
+  readonly snapshotGeneration: number
+  readonly routes: readonly { readonly provider: string; readonly mode: 'chat' | 'agent' }[]
+  readonly status: CatalogStatus
+  readonly complete: boolean
+  readonly fresh: boolean
+  readonly visibleRows: readonly CatalogSnapshotRow[]
+  readonly failure?: CatalogFailureCode
+}
+
+interface WireRowMeta {
+  readonly entry: CatalogEntry | undefined
+  readonly hidden: boolean
+  readonly valid: boolean
+  readonly signature: string
+}
+
+interface RefreshTask {
+  readonly generation: number
+  readonly source: CatalogSource
+  readonly server: CodexAppServer
+  readonly promise: Promise<boolean>
+  readonly controller: AbortController
+  readonly consumers: Set<symbol>
+  backgroundOwners: number
+  settled: boolean
+  cancelled: boolean
+}
+
+export interface ModelCatalogOptions {
+  readonly sharedBudgetMs?: () => number
+  readonly defaultWaitMs?: () => number
+  readonly readContextWindows?: () => Promise<Map<string, number>>
+}
+
+const isCatalogSource = (value: unknown): value is CatalogSource =>
+  value !== null && typeof value === 'object'
+  && typeof (value as { instanceId?: unknown }).instanceId === 'string'
+  && typeof (value as { sourceEpoch?: unknown }).sourceEpoch === 'number'
+  && typeof (value as { configuredBin?: unknown }).configuredBin === 'string'
+
+const sameSource = (a: CatalogSource | undefined, b: CatalogSource | undefined, compareServer = true): boolean =>
+  a !== undefined && b !== undefined && a.instanceId === b.instanceId
+  && a.sourceEpoch === b.sourceEpoch && a.configuredBin === b.configuredBin
+  && (!compareServer || a.server === b.server)
+
+const sameLegacyServer = (a: CatalogSource | undefined, b: CatalogSource | undefined): boolean =>
+  a !== undefined && b !== undefined && a.server === b.server
+
+const sourceAlive = (source: CatalogSource): boolean =>
+  source.server !== undefined && (source.server as { running?: boolean }).running !== false
+
+/** Cached catalog with a TTL and explicit source/epoch/generation identity. */
 export class ModelCatalog {
   private entries: readonly CatalogEntry[] = []
   private loadedAt = 0
-  private inflight: Promise<boolean> | undefined
-  private generation = 0
+  private inflight: RefreshTask | undefined
+  private snapshotGeneration = 0
+  private lastFailure: CatalogFailureCode | undefined
+  private lastSource: CatalogSource | undefined
+  private lastComplete = false
+  private lastFreshSource: { readonly instanceId: string; readonly sourceEpoch: number; readonly configuredBin: string } | undefined
+  private lastRoutes: readonly { readonly provider: string; readonly mode: 'chat' | 'agent' }[] = []
+  private lastVisibleRows: readonly CatalogSnapshotRow[] = []
+  private lastCompleteAfterRefresh = false
+  private lastAttemptCompleted = false
+  private lastSawRows = false
 
   constructor(
-    private readonly server: () => CodexAppServer | undefined,
-    /** Read on every use: the TTL is a live setting, not a load-time constant. */
+    private readonly sourceArg: () => CodexAppServer | undefined | CatalogSource,
     private readonly ttlMs: () => number,
+    private readonly options: ModelCatalogOptions = {},
   ) {}
 
-  /**
-   * The last known catalog. Callers on the selection path must not await the
-   * child: `LlmRuntime.isModelInCatalog` sits behind GUI selection and
-   * subagent creation, so a slow or failing probe would take those down.
-   */
+  private readSource(): CatalogSource {
+    const value = this.sourceArg()
+    if (isCatalogSource(value)) return value
+    return { instanceId: 'legacy', configuredBin: '', sourceEpoch: 0, server: value }
+  }
+
+  private sourceIsCurrent(source: CatalogSource): boolean {
+    const current = this.readSource()
+    return sourceAlive(source) && sourceAlive(current)
+      && sameSource(source, current, source.instanceId !== 'legacy')
+      && (source.instanceId !== 'legacy' || sameLegacyServer(source, current))
+  }
+
+  private sourceMatchesLast(): boolean {
+    const current = this.readSource()
+    if (this.lastSource === undefined) return false
+    return sourceAlive(current) && sameSource(this.lastSource, current, this.lastSource.instanceId !== 'legacy')
+      && (this.lastSource.instanceId !== 'legacy' || sameLegacyServer(this.lastSource, current))
+  }
+
+  private historyOnly(): void {
+    this.entries = []
+    this.loadedAt = 0
+    this.lastComplete = false
+    this.lastVisibleRows = []
+    this.lastRoutes = []
+    this.lastSawRows = false
+    this.lastFreshSource = undefined
+    this.lastCompleteAfterRefresh = false
+    this.lastAttemptCompleted = false
+  }
+
+  /** Last known catalog for ordinary selector compatibility (never from an old source). */
   current(): readonly CatalogEntry[] {
-    return this.entries
+    return this.sourceMatchesLast() ? this.entries : []
   }
 
-  /**
-   * Make sure a snapshot exists before it is served.
-   *
-   * `buildModelCatalog` drops a provider group with zero models, so serving an
-   * empty snapshot during the window between registration and the first
-   * successful refresh makes the whole route vanish from a model selector.
-   * The wait is bounded. Measured on this CLI, a cold `model/list` costs about
-   * five seconds, so the budget has to cover that; a warmer server returns the
-   * existing snapshot without waiting at all.
-   * @param timeoutMs - longest wait for the first successful refresh.
-   */
-  async ensureFilled(timeoutMs = 6000): Promise<void> {
-    if (this.entries.length > 0) return
-    await Promise.race([
-      this.refresh(),
-      new Promise<void>(resolve => { setTimeout(resolve, timeoutMs) }),
-    ])
+  /** Make sure a snapshot exists before it is served; caller wait is bounded. */
+  async ensureFilled(timeoutMs = 6000, signal?: AbortSignal, options: { background?: boolean } = {}): Promise<void> {
+    if (this.entries.length > 0 && this.sourceMatchesLast()) return
+    await this.refresh(timeoutMs, { ...options, signal })
   }
 
-  /**
-   * Every model the CLI reports, unfiltered.
-   *
-   * The route's `models` setting narrows what `LlmAdapter.listModels` advertises,
-   * which is what the harness and its model selector consume — so a settings
-   * surface that reads the harness catalogue can never see a model the user has
-   * switched off. This snapshot exists for exactly that surface.
-   */
-  snapshot(): CatalogueModel[] {
-    return this.entries.map(entry => ({
+  /** Legacy array view of the unfiltered catalogue for existing probes/settings utilities. */
+  snapshotModels(): CatalogueModel[] {
+    return this.current().map(entry => ({
       id: entry.info.id,
       name: entry.info.name,
       efforts: entry.efforts.map(level => String(level.id)),
@@ -188,85 +277,294 @@ export class ModelCatalog {
     }))
   }
 
-  /**
-   * Refresh only when the snapshot is older than the current TTL.
-   *
-   * The timer that drives this runs at a fixed interval, so a changed TTL applies to
-   * the next tick without recreating the timer — or this catalog, which the adapters
-   * already hold a reference to.
-   */
-  async refreshIfStale(): Promise<void> {
-    if (this.fresh) return
-    await this.refresh()
-  }
-
-  /** True while the snapshot is still inside the TTL. */
-  private get fresh(): boolean {
-    return this.loadedAt > 0 && Date.now() - this.loadedAt < this.ttlMs()
-  }
-
-  /** Drop the cached snapshot; the next read must probe the configured child again. */
-  invalidate(): void {
-    this.generation += 1
-    this.entries = []
-    this.loadedAt = 0
-  }
-
-  /**
-   * Probe the CLI and report whether a fresh non-empty snapshot was committed.
-   * Failures keep the previous snapshot for ordinary selectors, but the boolean
-   * lets a settings refresh distinguish "fresh catalogue read" from "old cache".
-   */
-  async refresh(): Promise<boolean> {
-    if (this.inflight !== undefined) {
-      const origin = this.server()
-      const ok = await this.inflight
-      // The snapshot that just landed may belong to a child this catalog no longer has;
-      // waiting callers would otherwise keep the stale entries until the next tick.
-      if (this.server() === origin) return ok
+  /** Immutable read-only shared snapshot with explicit status/identity/freshness. */
+  snapshot(): CatalogSnapshot {
+    const current = this.readSource()
+    const sameAsLast = this.sourceMatchesLast()
+    const base = {
+      instanceId: current.instanceId,
+      sourceEpoch: current.sourceEpoch,
+      snapshotGeneration: this.snapshotGeneration,
+      routes: (current.routes ?? []).map(route => ({ ...route })),
     }
-    const generation = this.generation
-    this.inflight = (async () => {
-      const server = this.server()
-      if (server === undefined) return false
-      // Remembered for the whole read: a refresh that started against one child must
-      // not commit a snapshot into the catalog that now belongs to another.
-      const origin = server
-      const [, windows] = await Promise.all([null, readContextWindows()])
-      const rows: WireModel[] = []
-      let cursor: string | null | undefined
-      for (let page = 0; page < 20; page += 1) {
-        const response = await server.request<ModelListPage>('model/list',
-          cursor === undefined || cursor === null ? {} : { cursor })
-        rows.push(...(response.data ?? response.models ?? []))
-        cursor = response.nextCursor
-        if (cursor === undefined || cursor === null || cursor === '') break
-      }
-      const next: CatalogEntry[] = []
-      for (const row of rows) {
-        const id = row.model ?? row.id
-        const entry = project(row, typeof id === 'string' ? windows.get(id) : undefined)
-        if (entry !== undefined) next.push(entry)
-      }
-      if (this.server() !== origin || this.generation !== generation) return false
-      if (next.length > 0) {
-        this.entries = next
-        this.loadedAt = Date.now()
-        return true
-      }
-      return false
-    })().catch(() => {
-      // A failed refresh keeps the previous snapshot on purpose.
-      return false
-    }).finally(() => {
-      this.inflight = undefined
-    })
-    return await this.inflight
+    const immutableRows = (rows: readonly CatalogSnapshotRow[]): CatalogSnapshotRow[] =>
+      rows.map(row => ({ ...row, efforts: [...row.efforts] }))
+    if (!sameAsLast && this.lastSource !== undefined) {
+      return { ...base, status: 'not-ready', complete: false, fresh: false, visibleRows: [], ...(this.lastFailure === undefined ? {} : { failure: this.lastFailure }) }
+    }
+    if (this.inflight !== undefined && this.sourceIsCurrent(this.inflight.source)) {
+      return { ...base, status: 'refreshing', complete: false, fresh: false, visibleRows: [] }
+    }
+    if (this.lastFailure !== undefined) {
+      return { ...base, status: 'failed', complete: false, fresh: false, visibleRows: [], failure: this.lastFailure }
+    }
+    if (this.entries.length === 0 && !this.lastCompleteAfterRefresh && !this.lastAttemptCompleted) {
+      return { ...base, status: 'not-ready', complete: false, fresh: false, visibleRows: [] }
+    }
+    const fresh = this.loadedAt > 0 && Date.now() - this.loadedAt < this.ttlMs()
+    if (!fresh) {
+      return { ...base, status: 'stale', complete: false, fresh: false, visibleRows: [] }
+    }
+    if (this.lastCompleteAfterRefresh && this.lastVisibleRows.length === 0) {
+      const status: CatalogStatus = this.lastSawRows ? 'all-hidden' : 'empty'
+      return { ...base, status, complete: true, fresh: true, visibleRows: [] }
+    }
+    if (!this.lastCompleteAfterRefresh) {
+      return { ...base, status: 'partial', complete: false, fresh: true, visibleRows: immutableRows(this.lastVisibleRows) }
+    }
+    return { ...base, status: 'ready', complete: true, fresh: true, visibleRows: immutableRows(this.lastVisibleRows) }
   }
 
-  /** Project one exact model, falling back to the wire identity when unknown. */
+  async refreshIfStale(): Promise<void> {
+    if (this.isFresh()) return
+    await this.refresh(undefined, { background: true })
+  }
+
+  private isFresh(): boolean {
+    return this.sourceMatchesLast() && this.loadedAt > 0 && Date.now() - this.loadedAt < this.ttlMs()
+  }
+
+  /** Drop cached data; invalidate old proof even for the same source. */
+  invalidate(): void {
+    this.snapshotGeneration += 1
+    const old = this.inflight
+    this.inflight = undefined
+    if (old !== undefined) { old.cancelled = true; old.controller.abort(Object.assign(new Error('catalog source invalidated'), { name: 'AbortError' })) }
+    this.lastFailure = undefined
+    this.lastSource = undefined
+    this.historyOnly()
+  }
+
+  private rpcWithBudget<T>(server: CodexAppServer, request: (remainingMs: number) => Promise<T>, deadline: number, onDeadline?: () => void): Promise<T> {
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) return Promise.reject(Object.assign(new Error('catalog refresh budget exhausted'), { code: 'CATALOG_TIMEOUT' }))
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const raw = Promise.resolve().then(() => request(remaining))
+    void raw.catch(() => { /* late rejection is observed by race or discarded */ })
+    return Promise.race([
+      raw,
+      new Promise<never>((_, reject) => { timer = setTimeout(() => { onDeadline?.(); reject(Object.assign(new Error('catalog refresh budget exhausted'), { code: 'CATALOG_TIMEOUT' })) }, remaining) }),
+    ]).finally(() => { if (timer !== undefined) clearTimeout(timer) })
+  }
+
+  private cancelTask(task: RefreshTask, reason: string, timedOut = false): void {
+    if (task.settled || task.cancelled) return
+    task.cancelled = true
+    if (this.inflight === task) this.inflight = undefined
+    if (timedOut) {
+      this.lastFailure = 'timeout'
+      this.lastSource = task.source
+      this.lastRoutes = (task.source.routes ?? []).map(route => ({ ...route }))
+      this.lastCompleteAfterRefresh = false
+      this.lastAttemptCompleted = false
+    }
+    if (!task.controller.signal.aborted) task.controller.abort(Object.assign(new Error(reason), { name: 'AbortError' }))
+  }
+
+  async refresh(waitMs?: number, options: { signal?: AbortSignal; background?: boolean } = {}): Promise<boolean> {
+    if (options.signal?.aborted === true) throw options.signal.reason instanceof Error ? options.signal.reason : Object.assign(new Error('catalogue wait aborted'), { name: 'AbortError' })
+    const source = this.readSource()
+    const server = source.server
+    if (server === undefined || (server as { running?: boolean }).running === false) return false
+    if (this.lastSource !== undefined && !this.sourceIsCurrent(this.lastSource)) {
+      // A source change must never be bridged by an old snapshot/task.
+      this.historyOnly()
+    }
+    let task = this.inflight
+    if (task !== undefined && task.generation === this.snapshotGeneration && sameSource(task.source, source, source.instanceId !== 'legacy')
+      && (source.instanceId !== 'legacy' || sameLegacyServer(task.source, source))) {
+      // Reuse the same-source/epoch/generation refresh.
+    } else {
+      this.snapshotGeneration += 1
+      const generation = this.snapshotGeneration
+      this.lastFailure = undefined
+      this.lastCompleteAfterRefresh = false
+      this.lastAttemptCompleted = false
+      const controller = new AbortController()
+      const promise = Promise.resolve().then(() => this.runRefresh(source, server, generation, controller))
+      task = { generation, source, server, promise, controller, consumers: new Set(), backgroundOwners: 0, settled: false, cancelled: false }
+      this.inflight = task
+      const thisTask = task
+      void promise.finally(() => {
+        thisTask.settled = true
+        if (this.inflight === thisTask) this.inflight = undefined
+      }).catch(() => {})
+    }
+    const activeTask = task
+    const token = Symbol('catalog-consumer')
+    if (options.background === true) activeTask.backgroundOwners += 1
+    else activeTask.consumers.add(token)
+    const releaseConsumer = (): void => {
+      if (options.background === true) activeTask.backgroundOwners = Math.max(0, activeTask.backgroundOwners - 1)
+      else activeTask.consumers.delete(token)
+      if (activeTask.consumers.size === 0 && activeTask.backgroundOwners === 0) this.cancelTask(activeTask, 'all catalogue consumers cancelled')
+    }
+    const signal = options.signal
+    const isAborted = (): boolean => signal?.aborted === true
+    if (isAborted()) {
+      releaseConsumer()
+      throw signal?.reason instanceof Error ? signal.reason : Object.assign(new Error('catalogue wait aborted'), { name: 'AbortError' })
+    }
+    let wakeAbort: (() => void) | undefined
+    const onAbort = (): void => { releaseConsumer(); wakeAbort?.() }
+    signal?.addEventListener('abort', onAbort, { once: true })
+    const sharedWait = this.options.defaultWaitMs?.() ?? 6000
+    const timeout = waitMs ?? sharedWait
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let waitTimedOut = false
+    try {
+      const waiters: Promise<boolean>[] = [
+        activeTask.promise,
+        new Promise<never>((_, reject) => { wakeAbort = () => reject(signal?.reason ?? Object.assign(new Error('catalogue wait aborted'), { name: 'AbortError' })) }),
+      ]
+      if (Number.isFinite(timeout) && timeout > 0) waiters.push(new Promise<boolean>(resolve => { timer = setTimeout(() => { waitTimedOut = true; resolve(false) }, timeout) }))
+      const result = await Promise.race(waiters)
+      if (isAborted()) throw signal?.reason ?? Object.assign(new Error('catalogue wait aborted'), { name: 'AbortError' })
+      return result
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+      // A normal/aborted wait ending is the consumer leaving; background owners remain until task settles.
+      if (options.background !== true) {
+        const was = activeTask.consumers.delete(token)
+        if (was && activeTask.consumers.size === 0 && activeTask.backgroundOwners === 0) this.cancelTask(activeTask, 'all catalogue consumers exited', waitTimedOut)
+      } else if (activeTask.settled) {
+        activeTask.backgroundOwners = Math.max(0, activeTask.backgroundOwners - 1)
+      }
+    }
+  }
+
+  private async runRefresh(source: CatalogSource, server: CodexAppServer, generation: number, controller?: AbortController): Promise<boolean> {
+    const readSignal = controller?.signal
+    const abortAtDeadline = (): void => { if (controller !== undefined && !controller.signal.aborted) controller.abort(Object.assign(new Error('catalog refresh budget exhausted'), { name: 'AbortError' })) }
+    const budget = this.options.sharedBudgetMs?.() ?? 30_000
+    const deadline = Date.now() + Math.max(1, budget)
+    const taskIsCurrent = (): boolean =>
+      this.snapshotGeneration === generation && this.inflight?.generation === generation
+      && this.inflight?.source === source && this.sourceIsCurrent(source)
+      && this.inflight?.cancelled === false
+    try {
+      const readWindows = this.options.readContextWindows ?? readContextWindows
+      const [, windows] = await Promise.all([null, this.rpcWithBudget(server, () => readWindows(), deadline, abortAtDeadline)])
+      if (!taskIsCurrent()) return false
+      const rows: WireModel[] = []
+      let pages = 0
+      let explicitEnd = false
+      let complete = true
+      let cursor: string | null | undefined
+      const seenCursors = new Set<string>()
+      for (let page = 0; page < 20; page += 1) {
+        if (!taskIsCurrent()) return false
+        const response = await this.rpcWithBudget(server, remaining => server.request<ModelListPage>('model/list',
+          cursor === undefined || cursor === null ? {} : { cursor }, readSignal, remaining), deadline, abortAtDeadline)
+        if (!taskIsCurrent()) return false
+        pages += 1
+        const hasData = Array.isArray(response.data)
+        const pageRows = hasData ? response.data : (Array.isArray(response.models) ? response.models : undefined)
+        if (pageRows === undefined) { complete = false; break }
+        if (!hasData) complete = false // legacy models alias may display, never grants complete proof
+        rows.push(...pageRows)
+        const next = response.nextCursor
+        if (Date.now() > deadline) throw Object.assign(new Error('catalog refresh budget exhausted'), { code: 'CATALOG_TIMEOUT' })
+        if (next === null) { explicitEnd = true; break }
+        if (typeof next !== 'string' || next.length === 0 || next.trim().length === 0) { complete = false; break }
+        if (seenCursors.has(next)) { complete = false; break }
+        seenCursors.add(next)
+        cursor = next
+        if (page === 19) { complete = false; break }
+      }
+      if (!explicitEnd) complete = false
+      if (!taskIsCurrent()) return false
+      let sawRows = false
+      if (rows.length > 0) sawRows = true
+      const byId = new Map<string, WireRowMeta>()
+      let rowsValid = true
+      let conflict = false
+      for (const row of rows) {
+        const id = typeof row.model === 'string' && row.model.length > 0 ? row.model : undefined
+        if (id === undefined) { complete = false; rowsValid = false; continue }
+        let hidden = false
+        if (typeof row.hidden === 'boolean') hidden = row.hidden
+        else { complete = false; rowsValid = false }
+        let rowValid = true
+        if (typeof row.displayName !== 'string' || row.displayName.length === 0) { complete = false; rowValid = false }
+        let efforts: { id: ReasoningEffortId; name: string }[] = []
+        if (!Array.isArray(row.supportedReasoningEfforts)
+          || row.supportedReasoningEfforts.some(item => item === null || typeof item !== 'object' || typeof item.reasoningEffort !== 'string' || item.reasoningEffort.length === 0)) {
+          complete = false; rowValid = false
+        } else {
+          efforts = row.supportedReasoningEfforts.map(item => ({ id: brandString<ReasoningEffortId>(item.reasoningEffort as string), name: item.reasoningEffort as string }))
+        }
+        let defaultEffort: ReasoningEffortId | undefined
+        if (typeof row.defaultReasoningEffort === 'string' && row.defaultReasoningEffort.length > 0
+          && efforts.some(item => item.id === row.defaultReasoningEffort)) {
+          defaultEffort = brandString<ReasoningEffortId>(row.defaultReasoningEffort)
+        } else {
+          complete = false; rowValid = false
+        }
+        const name = typeof row.displayName === 'string' && row.displayName.length > 0 ? row.displayName : id
+        const signature = JSON.stringify({ hidden, name, efforts: efforts.map(e => String(e.id)), defaultEffort: defaultEffort === undefined ? '' : String(defaultEffort) })
+        const entry: CatalogEntry | undefined = hidden ? undefined : {
+          info: {
+            provider: '', id, name,
+            ...typeof row.description === 'string' && row.description.length > 0 ? { description: row.description } : {},
+            inputModalities: ['text'],
+          },
+          contextWindow: windows.get(id),
+          efforts,
+          defaultEffort,
+        }
+        const prior = byId.get(id)
+        if (prior !== undefined) {
+          if (prior.signature !== signature || prior.hidden !== hidden) conflict = true
+          continue
+        }
+        byId.set(id, { entry, hidden, valid: rowValid, signature })
+        if (!rowValid) rowsValid = false
+      }
+      const visibleEntries: CatalogEntry[] = []
+      const visibleRows: CatalogSnapshotRow[] = []
+      for (const meta of byId.values()) {
+        if (meta.entry === undefined) continue
+        visibleEntries.push(meta.entry)
+        visibleRows.push({
+          id: meta.entry.info.id,
+          name: meta.entry.info.name,
+          efforts: meta.entry.efforts.map(e => String(e.id)),
+          defaultEffort: meta.entry.defaultEffort === undefined ? '' : String(meta.entry.defaultEffort),
+        })
+      }
+      if (conflict) complete = false
+      if (!rowsValid) complete = false
+      if (Date.now() > deadline) throw Object.assign(new Error('catalog refresh budget exhausted'), { code: 'CATALOG_TIMEOUT' })
+      if (!taskIsCurrent()) return false
+      this.lastSource = source
+      this.lastRoutes = (source.routes ?? []).map(route => ({ ...route }))
+      this.lastVisibleRows = visibleRows
+      this.lastSawRows = sawRows
+      this.lastCompleteAfterRefresh = complete && explicitEnd && rowsValid && !conflict
+      this.lastAttemptCompleted = true
+      this.loadedAt = Date.now()
+      this.entries = visibleEntries
+      this.lastComplete = this.lastCompleteAfterRefresh
+      this.lastFreshSource = { instanceId: source.instanceId, sourceEpoch: source.sourceEpoch, configuredBin: source.configuredBin }
+      this.lastFailure = undefined
+      return this.lastCompleteAfterRefresh
+    } catch (error) {
+      if (!taskIsCurrent()) return false
+      const code = (error as { code?: string } | undefined)?.code
+      this.lastFailure = (code === 'CATALOG_TIMEOUT' || code === 'TIMEOUT') ? 'timeout' : 'rpc-error'
+      this.lastSource = source
+      this.lastRoutes = (source.routes ?? []).map(route => ({ ...route }))
+      this.lastCompleteAfterRefresh = false
+      this.lastAttemptCompleted = false
+      return false
+    }
+  }
+
+  /** Project one exact model, falling back to wire identity when unknown. */
   resolve(provider: string, model: string): LlmResolvedModelInfo | undefined {
-    const entry = this.entries.find(candidate => candidate.info.id === model)
+    const entry = this.current().find(candidate => candidate.info.id === model)
     if (entry === undefined) return undefined
     return {
       ...entry.info,
