@@ -8,10 +8,12 @@ Adds an OpenAI model route to DeepSeek Harness whose inference runs through the
 The bundle registers `codex-cli-work` and, by default in this release,
 `codex-cli-agent`, both backed by a long-lived `codex app-server` child process.
 DSH sends the conversation, the CLI performs the model request with its own stored
-credentials, and the reply streams back token by token. The agent route is used for
+credentials. Work publishes an answer only after a successful terminal turn (progress
+frames are buffered, not exposed token-by-token); the agent route waits for a completed
+turn and selects the final answer. The agent route is used for
 DSH-delegated local Codex CLI child sessions and is not published in the ordinary model
 selector or `/model`; Work keeps the original chat route's
-projection, streaming, retry and binding behavior.
+projection, streaming and binding behavior, with automatic provider retries disabled on every route.
 
 Because the request leaves through the CLI, **no new login state is created**:
 no OAuth window, no second credential store, no separate refresh cycle.
@@ -24,13 +26,14 @@ no OAuth window, no second credential store, no separate refresh cycle.
   no DSH tools or `dynamicTools` are sent to Codex. The route stays registered and
   configurable but advertises no public models, so it is absent from ordinary model
   selection; fixed delegation resolves its strict configured model directly.
-- Agent final-answer selection and disabled automatic retry for native-tool turns.
+- Agent final-answer selection; automatic provider retry is zero on every route (Work and Agent)
+  because Codex-native tools may already have executed before a failure is observed.
 - Bounded display-only `commandExecution` / `fileChange` summaries for completed child
   turns in the collapsible `conversation.chat.turnTail`; stored in plugin-owned
   `storageDomain`, not in the DSH session log.
 - Model list, context capacity and thinking levels read from the CLI's own
   catalog.
-- Per-turn token usage, as the CLI accounts for it. This bundle does not fetch
+- Per-turn token usage, as the CLI accounts for it. The current mapping subtracts cached input from inputTokens, forwards cachedInputTokens as cacheReadTokens, and keeps totalTokens from the wire `last` payload. The wire schema also permits an optional cache-write counter; its real relationship to `last`/`total` and reasoning counters is awaiting authorized multi-turn CLI samples, so no cache-write bucket is emitted yet and no claim is made that upstream never reports one. This bundle does not fetch
   quota or balance.
 
 ## Known limits
@@ -65,15 +68,32 @@ no OAuth window, no second credential store, no separate refresh cycle.
   valid absolute directory.
 - **No DSH tools on this route.** The model is not given the harness's tools.
   Codex's own tools still run as described above.
+- **Reverse-request policy (U1c).** Child-to-host requests receive a schema-valid declining result for command/file approval (`decision:'decline'`), MCP elicitation (`action:'decline'`) and dynamic tool calls (`success:false` with fixed message); legacy patch/exec approvals use `decision:{denied:{rejection:'unsupported'}}`. Request-user-input, permissions approval, auth-token refresh and attestation generation return fixed sanitized RPC errors; unknown methods return a legal RPC error, never fabricated success or credentials. Logger absence is harmless.
+- **Contribution and candidate evidence (F5).** New contributors start from docs/CONTRIBUTING.md: Node/npm and build are required, zstd/sqlite3 only for specific probes, DSH host for host-layer probes, and no CLI login/account is needed for build plus offline checks. `scripts/lib/verify-plan.mjs` is the single schedule source; `probe/README.md` has a generated, read-only-checked index (`node scripts/check-probe-index.mjs --write` only for explicit maintenance). Candidate evidence (`npm run candidate:check -- --expected-sha <full SHA> --output-dir <new external dir>`) allows only a clean explicit-SHA Git tree, checks client/embedded runtime/tracked lib before build, independently compiles into an empty outDir to compare exact tracked sets/bytes, then runs build/typecheck and a selected offline probe subset (the complete verify --offline layer remains NOT_RUN) plus actual `npm pack`/tarball validation, writing candidate.json/md plus the actual tgz and manifest; failure is preserved as FAIL. It is separate from D1c host evaluation and is not a release approval.
+- **Live probe isolation and fake-path status (F4b/F4c).** Isolated 9d roots clean only their own per-process temporary tree. The g0 `--fake-path` host arm runs production apply against recording fake CLIs (invalid paths reject `INVALID_CONFIG` with zero thread/turn dispatch). Real g0 lifecycle and 9a `--live` remain explicitly blocked/NOT RUN; 9a's isolated fake-CLI + temporary SQLite matrix is offline evidence only, not real CLI/model validation.
+- **Per-session activity read barrier (10b).** `AgentActivityRemote.read` waits only the requested session's current pending tail captured synchronously after sealing any open step batch; later writes to other or same sessions do not extend that wait. Cancellation stops waiting without cancelling shared writes; after the wait the caller's authorization and the store instance are rechecked (revocation returns `remote-access/denied`, unmounted store returns unavailable). Global flush remains for release/close. `readSession` still scans committed in-memory records O(N), returns a numerically ordered deep copy, and no index is built in this step.
+- **Activity summary batching (10a).** AgentActivityStore still serializes writes on one Promise chain with the same JSON domain/layout, but consecutive same-identity steps queued before I/O begins are reduced in order and written once. start/finish/flush/read seal the open batch; flush waits only writes scheduled before it. Per-event schema/byte validation rejects a bad event alone; a failed batch publishes neither records nor omittedSeen and rejects its dependent callers, while ordinary later writes continue from the last committed checkpoint. Limits remain 50 steps, 256 code-point labels, 65,536 UTF-8 bytes, and omitted IDs count once across started/completed.
+- **In-turn threadSection authority (09c).** Each ordinary session request freezes normalized `threadSection` plus a process-local epoch at entry; mid-turn changes may only shrink or revoke display authority, never expand it. Closed-at-entry never takes over; DSH→Other→DSH stays revoked (conservative ABA), with the first revocation reason sticky (`display_disabled` vs `scope_changed`). Already-managed bindings still commit durably and update target/lineage, but are suspended rather than promoted or cleaned; unsent create/move tokens are discarded, already-sent moves complete by original-token readback and cannot grant clean/confirmed active state. Getter failure is non-managed; recovery advances the epoch. No persistent schema or UI change.
+- **Replacement-candidate diagnostics (09b, S3).** When an already managed session replaces thread A with candidate B and B fails, is cancelled, or the consumer returns before durable success, the store may append an existing-schema `unresolved` issue `{threadId:B, generation:A's committed generation, reason:'target_not_confirmed', at}`. This is a unified "candidate not confirmed" record, not a permanent classification of failure vs cancel vs early return; it stores no body, command, raw error or path. It does not advance generation/target, move or delete threads, grant clean evidence, or auto-retry. Duplicate callbacks dedupe by candidate+generation+reason. Unknown commit results are never presumed failed; diagnostics are best-effort and never replace the original error. Old readers keep the existing schema valid and preserve the issue across unrelated commits and legal same-session appends.
+- **Valid bindings do not expire from idle time (09a policy A).** Cold loads keep all format-valid persisted bindings regardless of `lastUsed` age; resuming still verifies the live thread, latest turn and digests before appending. Old `inactive`/`binding_expired` history stays readable and inert (never auto-revived). Persisted metadata therefore grows with session count; loading/caching cost grows accordingly, and explicit cleanup is a separate future feature. No automatic deletion, archival or rollback is performed.
 - **Agent route is for DSH child sessions.** Ordinary and sessionless requests to
   `codex-cli-agent` fail before RPC; auxiliary purposes remain ephemeral. A parent model
   that wants to delegate must itself support DSH tools (the `codex-cli-work` route does
   not). Child model selection is explicit and must exist in the enabled Codex catalog.
 - **Agent answers are terminal-only in this version.** Commentary/partial agentMessages
   are not streamed as DSH answers. The route waits for a successful terminal turn and
-  selects the final answer; commentary-only reports an error. DSH automatic retry is
-  disabled because native commands/file changes may already have taken effect. Cancel is
-  best-effort and does not roll back completed work.
+  selects the final answer; commentary-only reports an error. Automatic provider retry is
+  zero on every route because native commands/file changes may already have taken effect.
+  This plugin does not request host automatic retries; CLI in-turn retry frames and explicit
+  user retries are separate. Cancel is best-effort and does not roll back completed work.
+- **Work answers use strict 17B progress isolation.** Work buffers agentMessage
+  deltas/started/completed evidence until a successful terminal, then publishes the selected
+  final body once (`block-start → text-delta → block-end → finish`). Recognized commentary
+  never enters the answer; an explicit empty completed snapshot is authoritative and does
+  not revive old deltas; multiple final answers choose the last explicit final. A lone
+  delta-only legacy item with no completed record remains a post-terminal compatibility
+  exception. Consumers therefore see first text only after terminal completion, and failed
+  or cancelled turns commit no partial body or binding.
 - **Activity summaries are deliberately small.** Only command executable names and file
   change counts with states/times are stored; raw arguments, output, patches, paths and
   reasoning are omitted. Limits are 50 steps, 256 characters per label and 64 KiB per DSH
@@ -256,7 +276,9 @@ read-only states. The Profile switch, CLI input and model group carry per-instan
   is absent from the ordinary selector and cannot be chosen from that menu. Fixed delegation
   still resolves its strict configured model. The reserved id (and any route with
   `mode: 'agent'`) is treated as non-public by the settings page too.
-- **One switch per model; no All/Custom controls.** `models: []` means unrestricted: every
+**Current model editing (06c/8R-B).** A trusted owner Remote catalogue enables explicit model switches and read-only re-fetch; mount, fetch, reconnect, restart and external events write no configuration. Real V∩E is published without synthetic ghost rows; when empty, the ordinary provider picker may temporarily omit the route, while settings shows historical ids as unconfirmed/unavailable and permits enabling a real model then removing history without auto `[]`. Without a trusted Remote, the section stays read-only degraded. Old pages can still generic mutate, so controlled cutover (8R-C2) remains OPEN/BLOCKED.
+  **Update (06c/8R-B):** When a live owner Remote catalogue is available, the model section is no longer uniformly write-disabled: trusted complete intersection enables explicit switches and re-read. An empty real V∩E publishes no provider model rows (never ghost ids); the settings page keeps historical selected ids visible as unavailable/unconfirmed so the user can first enable a real model and then remove history. Without a usable owner Remote the 8S read-only fallback remains.
+- **Model-switch semantics after 8R re-enables editing (retained controller design).** One switch per model; no All/Custom controls. `models: []` means unrestricted: every
   current model is on and models added later default on. A non-empty array is an explicit
   allowlist. Turning a model off from `[]` writes the complete available catalogue minus that
   id; turning a model on from an explicit set normally appends it. At least one confirmed
@@ -292,57 +314,8 @@ read-only states. The Profile switch, CLI input and model group carry per-instan
   bumps do not invalidate evidence. A failed read keeps the inventory and selection,
   invalidates confirmation, locks switches and shows a concise failure; it does not write
   `[]` or clear the user's selection.
-- **Fetch available models is verified, not just awaited.** Refresh first writes a recovery
-  marker, then lifts with `models: [] + new refreshToken` (only the token when already `[]`),
-  waits for the Host to really re-probe the CLI, restores the previous selection and clears
-  the marker. A full candidate is only committed after a fresh describe proves the Host was
-  still unrestricted with the same routes/token and the same revision as before the read;
-  a changed revision with a final `[]` (an external `[A,B] → []` ABA) triggers one bounded
-  reread, then partial evidence or failure. A candidate whose fresh describe fails or whose
-  token/context differs is reported as a failed catalogue, never as success. Suspicious
-  filtered results are at most partial evidence and never overwrite a trusted complete
-  inventory. Internal two-axis `RefreshOutcome` facts (`catalogue`, `selection`,
-  `recoveryRequired`, optional failure reason) remain for correctness, but normal outcomes
-  are not rendered as banners. The visible note shows one current fact: “新模型也会自动启用。”
-  for `[]`; “关闭的模型不会出现在对话的模型列表中。” for complete explicit evidence; “获取
-  可用模型，查看其他选项。” for partial evidence; route/read-only/failure instructions replace
-  the same fixed slot by priority. Success is silent visually and only announces the fixed
-  count from that active complete fetch (“模型列表已更新，共 {n} 个。”); a later filtered read
-  or token/selection change cannot recompute or resurrect that count.
-- **Errors are local, concise and executable.** The fixed model note distinguishes: unresolved
-  recovery (“模型设置尚未恢复，请重新获取。”); a fetch that never applied (“未能获取模型，请
-  重试。”, with lock/storage-specific wording when known); catalogue failure (“获取失败，请
-  检查 Codex CLI 后重试。”); explicit write rejection (“未能保存模型设置，请重试。”); conflict
-  or external context change (“模型设置已在别处修改，请重新选择。”); uncertain outcome (“暂时
-  无法确认模型设置，请稍后再试。”). Field-level inline Retry is shown only when the visible
-  error is a write error, a retry target exists, evidence is valid and the retry is currently
-  executable; fetch failures retry through Fetch available models. A newer write error clears
-  an older fetch failure; write errors/retries from an old CLI/route/token context are revoked,
-  while a context-conflict from the current write stays announced. The assertive alert merges
-  and de-duplicates the current model error with other field errors. Fetch available models and the Profile/CLI inline retry buttons reuse the native
-  outline-button recipe (28 px high, 12 px/18 px type, 8 px radius, transparent fill, inset
-  hairline from `--dsh-button-outline-color`, native hover/active fill, 0.4 disabled opacity);
-  model switches use the theme ON/OFF tokens. `aria-busy` is placed only on the
-  refresh button, never on the model group or note.
-- **Refresh is a cross-tab critical section.** Refresh requires Web Locks; without it the
-  button is disabled with the real reason and coordinator entry points write nothing. The
-  lock spans lift, probe and restore. While waiting/running, model editing is disabled,
-  Profile remains writable, CLI writes are deferred, and the busy button stays focusable with
-  `aria-busy`/`aria-disabled`. A passive tab protects a foreign lift, waits on the same lock
-  and, after the new token generation is restored, silently re-confirms before unlocking;
-  leftover markers are never allowed to override a non-empty explicit selection. Normalized
-  `[]` writes also require durable marker invalidation (`ensureExplicitAllSafe`) and are
-  refused until removal/tombstone succeeds.
-- **Interrupted or legacy refreshes recover safely.** On startup and when writable access
-  returns, the page checks a fresh snapshot against the local marker. Recovery restores only
-  when namespace, writable state, revision, full numeric token and explicit `modelsOrigin`
-  match; refresh recovery never overwrites foreign tokens, unset/dynamic (`__jsExpr`) model
-  config or non-empty foreign selections. When a restore resolves without a catalogue read,
-  the page keeps rows/selection, drops stale evidence and silently confirms once before
-  unlocking. v0.2.2 legacy markers (`dsh-codexcli.pending.<ns>`, including fractional tokens
-  and an All-mode empty array) are decoded conservatively; a well-formed marker for another
-  token is ignored. Completed markers that cannot be removed are replaced with a
-  non-recoverable tombstone; if storage refuses both, normalization to `[]` remains blocked.
+- **Fetch and model switches after 06c/8R-B.** With a trusted owner Remote, fetch re-reads only and model switches are allowed after live proof re-read; without it, the section remains read-only degraded with zero public fallback. Public listModels publishes only the real V∩E (no ghost rows); historical settings ids are marked unconfirmed/unavailable and removed only through explicit edits, never automatic `[]`.
+- **Legacy marker hint and explicit restore.** On snapshot admission (mount, pull, external event, reconnect, error finalization) the page only reads local markers and displays a non-blocking hint when the current effective settings are explicit `[]` and the matching marker records a non-empty prior scope. It never assumes an incident, never locks model editing, never removes/tombstones a marker and never writes settings automatically. Explicit restore binds revision, connection/session generation, namespace, token, marker content and target list; inside the controller's exclusive lane it re-describes and re-checks that the current value is still writable explicit `[]` and the marker is unchanged. Conflict, unknown ACK, disconnect or any change cancels that confirmation and only re-reads; the same confirmation is never migrated to a newer revision. A successful restore writes only `set models` once and leaves marker cleanup to a later design. Corrupt, completed, token-mismatched, empty-prior or unset/inherited/unknown-origin `[]` records offer no restore action.
 - **Unknown results and CLI changes.** Unknown transport results are reconciled by a fresh
   describe instead of blindly replaying a write. `codexBin` changes take effect immediately,
   restart the app-server and invalidate the old CLI's catalogue cache; a cold or corrected
@@ -350,6 +323,26 @@ read-only states. The Profile switch, CLI input and model group carry per-instan
   (6 s total by default). The 6 s bounds how long the settings read waits, not a guarantee
   that the CLI starts within 6 s; on timeout the read reports catalogue failure and a later
   call may retry.
+- **06c catalogue discovery without synthetic ghost rows.** A healthy CLI with no intersection between the real catalogue V and the enabled scope E now publishes `[]` rather than fabricating setting ids as available rows. Work exact resolution still accepts an allowed unknown id; Agent stays strict and its public catalogue stays empty. Settings keeps historical selected ids visible as unavailable/unconfirmed and lets the user enable a real confirmed model and then remove history; it never auto-normalizes to `[]` from history removal. 08b text-only capability declaration/host placeholder behavior is pending explicit product acceptance.
+- **8R-C cutover gate.** Real isolated Chrome (same-context tabs and independent contexts) and mixed-version tests are required before closing 06b/02; see `docs/CUTOVER-RUNBOOK.md`. Until browser evidence is executed, the controlled-cutover gate remains open.
+- **8R-A owner-only read-only catalogue Remote.** `codexCliCatalog.read` returns `{protocolVersion:1,snapshot}` from the current in-memory `CatalogSnapshot` only: it never spawns/refreshes/reads files and exposes no path, child, cursor, stderr or unknown fields. Authorization positively checks the actual call invocation (`this.ctx.invocation`), owner principal, service/namespace/method and empty arguments before any catalog getter; missing invocation, guests, malformed/extra arguments and cancellation are refused with zero snapshot reads. Duplicate active instances per context are rejected; disposed instances refuse reads. Service construction is independent of Agent routes/storage and of Typert availability; Gateway/resource policies remain host-owned.
+- **Pagination and V/E/C separation (Step 7 kernel).** Catalogue refresh keeps the fixed 20-page hard limit (30 s shared budget): only an explicit `nextCursor:null` on or before page 20 closes complete; a further cursor on page 20 leaves `partial` and page 21 is never requested; missing/blank/non-string/repeated cursors, bad rows, conflicts and legacy `models`-only pages never grant complete evidence. Empty middle pages with explicit cursors are followed. Pure helpers in the settings kernel separate V (complete visible rows, keyed by wire `model`), E (settings `[]` = all, explicit lists including historical ghost ids; invalid values never collapse to all) and C=V∩E; complete empty/all-hidden snapshots do not authorize range conversion. Enable/disable proofs bind action, target id, baseline, instance, routes, source epoch, snapshot generation and freshness, and are revalidated on first write, conflict retry and manual retry. Production 8S UI stays read-only; the actual settings-page bidirectional integration remains Step 8R.
+- **Catalogue identity and shared read-only snapshot.** The plugin activation owns one opaque
+  `instanceId`, a normalized `configuredBin` and a monotonic `sourceEpoch`; a settings source
+  change, child retirement/restart, transport close and unload invalidate old cache evidence
+  even before a new child is ready (same-path content changes are detected only via a new
+  child/source, not by path inspection). `ModelCatalog` binds every refresh task to source,
+  child reference and snapshot generation; `snapshotGeneration` advances when an attempt
+  starts or invalidates, same-source concurrent callers share one RPC sequence, caller wait
+  budgets do not cancel the shared task, and a late/old result or `finally` cannot publish or
+  clear a newer task. The shared `CatalogSnapshot` exposes routes from actual registered
+  profiles, status (`not-ready/refreshing/ready/empty/all-hidden/partial/failed/stale`),
+  `complete/fresh`, immutable visible rows (`id` is wire `model`, not a second alias) and fixed
+  failure codes, without binary paths/child/cursor/stderr. Step 6 only marks a single explicit
+  `nextCursor:null` page with valid full metadata complete; complex pagination stays partial for
+  Step 7. Adapter reads require a fresh complete snapshot for pending-refresh proof; Agent
+  unavailable/incomplete catalog returns a SERVER-style catalogue error instead of treating
+  the model as confirmed-absent, while an explicitly switched-off model stays `MODEL_UNSUPPORTED`.
 - **One DSH session stays one conversation.** The route keeps its thread binding after
   the conversation goes quiet: the next turn resumes that same codex thread instead of
   starting a second one, so the Codex app shows one conversation and the prompt prefix
@@ -376,9 +369,23 @@ read-only states. The Profile switch, CLI input and model group carry per-instan
   file leaks; a separate-secret HMAC is future work. A restored v2 binding is checked
   against the CLI's latest turn id/status before appending; a mismatch, unreadable
   thread or unverifiable answer starts a fresh thread from the full transcript and
-  leaves the old one alone. Legacy v1 records are ignored rather than migrated, and
-  legacy v2 bindings remain usable without being retroactively managed. Malformed or
-  unknown placement data is preserved read-only while management is disabled. The
+  leaves the old one alone. Legacy v2 bindings remain usable without being retroactively
+  managed. Strict legacy v1 files (`v:1`, four required fields plus an optional complete
+  `cwd`+`mode` pair per row, mixed forms allowed, expired rows still validated) load as
+  readable but empty: their old threads are never resumed, no digests/placement are
+  synthesized, and their rows are dropped from the active file after the first successful
+  replacement. Any malformed row, unknown version/shape, invalid UTF-8 or read failure
+  blocks the whole store with a sanitized diagnostic. Before the first write to a valid
+  v1 file the store creates `${bindingsPath}.legacy-v1.orig` exclusively (0600, trusted
+  regular file, `wx`, sync, byte readback) and rechecks source bytes immediately before
+  rename; an existing identical trusted backup is reused, while a different/untrusted
+  backup refuses without overwrite. Any first-migration failure (backup, temp write,
+  source change, clear rename failure, unknown outcome/timeout late failure) sets an
+  instance-permanent migration fence covering all queued sessions; `isReadable()` stays
+  false until writers stop and a fresh store reloads a verified file. The backup is
+  retained permanently and is never auto-restored over committed v2. External writes
+  during a live instance are outside this single-writer contract. Malformed or unknown
+  placement data is preserved read-only while management is disabled. The
   `maxThreads` memory cap only evicts local cache entries and never erases a committed
   stored record.
 - **A conversation already using a switched-off model fails its next turn**, with an
@@ -420,6 +427,9 @@ a thread.
   tell them apart from your own conversations — the CLI records the same client name for
   both — so legacy bindings are never retroactively managed or moved. Moving them is a
   manual drag in the app.
+  Two former maintenance batch tools (`scripts/purge-probe-threads.mjs` and
+  `scripts/file-existing-threads.mjs`) have been removed; users of older packages should
+  stop using them. Existing threads remain under manual user management.
 - Failed, cancelled or unverifiable candidates remain conservatively in the history
   group or unfiled; when a managed placement record exists they are reported as
   unresolved. Scope ambiguity or a renamed/moved group pauses actions instead of
@@ -520,10 +530,10 @@ Three layers, in precedence order:
    Every field here commits without a form-wide Save: Profile and model switches apply on click,
    while the CLI text commits on Enter or blur. Changing `codexBin` has one deliberate
    consequence: it stops the running `codex app-server`. A turn that is already running then
-   fails, saying the binary changed. For Work, DSH may retry according to its retry policy;
-   the new binary starts and the conversation continues in a thread rebuilt from its
-   history (see known limits). Agent has automatic retry disabled (zero), so an interrupted
-   Agent turn is not replayed automatically; a later explicit request uses the new binary.
+   fails, saying the binary changed. This plugin advertises automatic provider retry as zero
+   on every route (Work and Agent), so an interrupted turn is not replayed automatically;
+   a failure after `turn/start` may have executed native commands/file changes, so the error
+   asks the reader to check them before retrying. A later explicit request uses the new binary.
    A child that crashes is replaced the same way, on the next request.
 2. **The profile patch.** `~/.dsh/profiles/<profile>/cordis.patch.yml` under the
    `llm-codex-cli` row. Note the patch dialect replaces a row's whole `config`, so a
@@ -558,3 +568,23 @@ Configuration lives in its own Settings → Codex CLI section instead.
 This minimal configuration registers only Work. The shipped bundle patch additionally
 declares the default Agent route, preset and delegation tool; disable or remove those
 separate rows if they should not load.
+
+
+## CLI binary clearing and inheritance (05c)
+
+Clearing the CLI field or entering whitespace writes an explicit `codexBin: ""` override, which means use PATH. A separate “Restore inherited” action sends `unset codexBin` and restores the current inherited base value (or PATH when the base is missing); it does not promise to follow later base changes. The bridge exposes `baseCodexBin`, `userCodexBin` and `cliOrigin` to distinguish these semantics without losing field-level CAS.
+
+
+## Route defaults migration (Step 11 / raw-layer conservative)
+
+Automatic route-default migration now runs only through the raw-layer planner and a locked `configEditor.edit` attempt. Writes require a proven active profile target: non-empty absolute profile/home paths, matching document path, empty overlay paths, no home `cordis.patch.yml` (only `ENOENT` is accepted), unique entry/fiber/revision/configuration evidence, and raw/effective agreement. Any dynamic expression, shared-home/unknown target, inherited legacy Chat that `unset` would resurrect, invalid/unsupported marker, concurrent raw/inherited/override change, or identity replacement stays runtime-only with zero persistence. The pure planner may create only the missing `routes` object for approved `set` operations while preserving unrelated raw fields. After edit, full routes, disabled defaults, and target marker are re-read and compared; mismatches report failure without auto-rollback or overwrite. When the editor/profile proof services are unavailable, the plugin runs without persistence and never falls back to the old projected-settings migration.
+
+
+## Zero-route activation (Step 12 / R1)
+
+When no routes are active (`profiles.length === 0`, including explicit v3 `routes: {}` with defaults disabled), activation skips both the initial `ensureServer` prewarm and the 15-second catalogue refresh timer. No CLI version/spawn/model-list activity occurs; settings mounting and Remote reads return empty routes / `not-ready`. Fixed host tools remain visible and calling them returns `NO_ADAPTER` with no ordinary turn/start. This only stops automatic prewarm/refresh; it does not unload the plugin, hide fixed tools, or delete persisted bindings/flush. Routed profiles retain the original prewarm and TTL refresh behavior (verified at 0/15/75 seconds with TTL=1 minute).
+
+
+## Runtime registration metadata (Step 13 / 05d)
+
+`codexCliCatalog.read` optionally returns `routeState` alongside the unchanged protocol-version-1 snapshot: `registered[]` comes only from adapters that actually registered in this instance, and `rejected[]` carries fixed reasons (`reserved-agent-mode`, `legacy-route-conflict`). It is display evidence only and never participates in catalog identity, proof or authorization. The settings page compares effective configured routes with this runtime evidence, shows pending-reload / still-running / unregistered / unverifiable states, and never treats configured ids as proof of running routes. Help is based on effective mode: reserved Agent explains the fixed delegation default (when installed), while Work=agent or a custom agent route is delegation-only and does not claim fixed tools use it. Legacy Chat mapped to a running Work route is shown as a runtime alias rather than pending reload. Optional metadata is strictly validated (registered must match snapshot providers/modes; registered/rejected are disjoint; display-name whitespace does not invalidate the catalogue).

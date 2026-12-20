@@ -6,6 +6,8 @@
 
 ## 1. 核心不变量
 
+- **历史 v1 绑定只读兼容、首次写前原字节保全。** `BindingStore` 生产路径对 `v:1` 做严格校验：四必需字段（`lastUsed` 为 0..MAX_SAFE_INTEGER 安全整数，`sentUserMessages` 非负安全整数、`threadId` 非空、`awaitingFirstTurn` boolean）或完整 `cwd`+`mode`（`read-only|workspace-write|danger-full-access`）六字段，混合表/空表/过期行可接受；任何坏行/半套扩展/未知顶层或字段/v99/坏 UTF-8 整表 `storeReadable=false` 且给 sanitized diagnostic。合法 v1 以空绑定起步，不恢复旧线程、不推算摘要/placement；首次任意持久写（含 journal/其他会话排队）统一在 `writeDocument` 前独占创建 `${file}.legacy-v1.orig`（`wx` 0600、sync、逐字节读回；已存在须普通文件/私有权限/归属可信且字节相同才复用），temp 写后 rename 前复核源字节；成功后写 v2 且不带旧行。备份冲突/权限/符号链接、临时写失败、源变/消失、rename 失败或未知、超时后迟到失败都设 `migrationFailure` 实例永久围栏（`isReadable()=false`，覆盖所有排队会话含普通 write_failed），只能停写人工核查后新建 store 重载恢复；不自动用备份覆盖 v2。不要把备份检查移到 `commitBinding` 之外或删除统一写入口的校验；外部改动在单写者契约之外。
+
 - `codex-cli-work` 是**模型路由**，不转发 DSH 工具、skill loader、PTC、workflow 或 schedule 工具；
   Codex 原生命令工具仍运行在 Codex 自己的沙箱中，不经过 DSH 审批或会话工具日志。
 - `codex-cli-agent` 的保留 id 本身就是执行身份：schema 物化的默认 `mode:'chat'` 不能把它变成
@@ -111,19 +113,9 @@
   `aria-disabled` + title + `aria-describedby` 原因 + handler 守卫，不能用原生 disabled 让它
   从 Tab 顺序消失。`src/settings-controller.ts` 的 `clearFieldError` 用于成功获取或上下文切换
   后清旧模型错误/重试，但当前真实上下文冲突（`models-context-changed`）要保留。
-- Refresh 是**跨标签局部锁**：持 `dsh-codexcli-refresh:llm-codex-cli` Web Lock 才执行；等待/运行
-  期间只锁模型编辑，Profile 仍可写，CLI 提交延后到 restore。lift 原子写 `models: [] +
-  refreshToken`（本来 `[]` 只写 token）；Coordinator 在 lift 前写恢复 marker，token 绑定；
-  completed marker 尽量删除，删除失败写 tombstone；无法清除 invalidation 时归一 `[]` 写入被拒绝。
-  恢复只在不覆盖外部非空选择、未知 token 或来源不明/动态 `__jsExpr` 模型配置时进行；这不限制
-  用户主动编辑。刷新恢复（resolved）若未读目录，必须丢弃旧证据并静默确认一次后才解锁编辑。
-- 完整目录核验：`onCatalog` 必须再读一次 fresh describe，只有同一 context/token、final
-  `models: []` 且 revision 等于本轮 lift baseline 时才提交 full evidence；final 非空只 partial；
-  revision 变了（含外部 `[A,B] → []` ABA）最多从 fresh.revision 实际重读一次，再不稳则 failed，
-  不提交第三次过滤读。原 full 候选只在 fresh 证明失败时判失败，coordinator 仍需继续 restore。
-  主动 refresh 未应用（Host 拒绝/锁请求失败/marker 存储失败）在 `RefreshOutcome.failure` 区分
-  lock/storage/rejected，UI 必须给出简短失败反馈而不是正常说明；它不制造恢复义务、不锁有效
-  清单，且只能通过获取按钮重试，绝不能绑定到 `controller.retry('models')` 的写入重试。
+- **8S 当前契约：设置模型区临时只读。** `SettingsRefreshCoordinator.refresh()` 返回 `{catalogue:'not-read',selection:'not-applied',failure:'disabled'}`，`recover()` 返回 `undefined`；不取锁、不读目录、不读写/清理/tombstone marker，`ensureExplicitAllSafe` 保守返回 `false`。旧 lift/restore/cleanup 执行链已从源码与嵌入客户端移除，不要恢复；8R 用可信只读目录服务重新设计并重新通过 Step 7 正控。手写客户端中获取按钮与所有模型开关禁用，`validateModels:()=>false` 在 `host.mutate` 前拒绝任何排队/重试/陈旧模型意图；Profile/CLI 仍走原写入契约。模型展示取持久化 snapshot，不重绘 held/lifted/optimistic 模型。
+- **旧 marker 仅是历史提示。** 新旧 marker 只读解码（旧 token 可为小数；忽略 completed tombstone；损坏/冲突/来源不明无动作）。仅当当前 effective `models:[]`、`modelsOrigin==='explicit'` 且历史范围非空时显示提示：当前不限、记录中曾为 `[ids]`；明确说明是历史、不能证明当前不限是误操作。不要自动锁设置、恢复、删除/覆盖 marker 或无 marker 时把 `[]` 当事故。用户点“恢复为 `[ids]`”是唯一模型范围写例外：在 `controller.withExclusive` 内 fresh describe 并重新读 marker，要求 writable、revision===所见、token/连接/会话代次/namespace/目标列表完全一致且当前仍显式空；只写一次 `set models`，不写 token。冲突、未知回执、断线或任何变化取消此次确认并只重读，不自动重试、不迁移到新 revision；成功后也不自动清理 marker（非空范围自然隐藏提示）。
+- **混版风险未关闭。** 旧页面仍能调用通用 mutate/lift；8S 只代表新版止损。受控换版（停写→排空在途/迟到恢复→清退旧连接/资源→核验范围→开放）与真实旧页/双上下文验收属 8R 和发布门；不要声称仅靠新版 UI 已关闭混版，也不要修改宿主/旧页。
 - 模型错误呈现：`modelsErrorView.kind` 必须区分 recovery/fetch/write；只有可见错误是 write 且 retry
   目标当前可执行时才渲染 inline Retry。新模型写入失败清旧 fetchFailure；旧 CLI/route/token
   上下文的写入错误与 retry 要撤销，但当前写入真正触发的 context conflict 要继续在 assertive
@@ -149,10 +141,10 @@
   用原生 disabled。常驻 sr-only polite status 只在主动成功获取后播报固定数量；assertive alert
   承载合并错误。长列表 >12 先显示 8 项，展开后切换开关不收起；固定说明位 min-height 不裁切，
   英文/中文状态句切换不得移动模型行（真实坐标由 S5 Chromium 验收）。
-- `scripts/check-locale.mjs` 检查双语键集合、重复键及英文混入中文（当前 zh/en 各 69 键）。
+- `scripts/check-locale.mjs` 检查双语键集合、重复键及英文混入中文（当前 zh/en 各 75 键）。
   `d0-client-render-smoke.mjs` 与 `d0-inject-check.mjs` 是源级/反向注入守卫，**不运行 React**；
   真正挂载生产 slot 的语义与交互由 `v023-ui-react-check.mjs`（真实 ReactDOM + jsdom，假
-  Host/models/storage/Web Locks，当前 480 项）覆盖；真实浏览器与隔离 DSH 的验收脚本属于本地
+  Host/models/storage/Web Locks，当前 146 项）覆盖；真实浏览器与隔离 DSH 的验收脚本属于本地
   开发区证据，不是默认 verify 步骤。模型控件按 `role=switch` + `aria-label`（`启用模型 <id>`、
   `第三方 Profile 提示词注入`）或控件身份定位，不要依赖固定位置或 `checkboxes[0]`；新增文案
   不要硬编码布局顺序；`tests/v023-ui-react-check` 禁止 stderr 噪声。
@@ -183,8 +175,7 @@
 - 代码/包体守卫的坑：
   - `check-lib-current` 在提交前会因未提交的新 `lib/` 失败，这是预期的开发中状态；正式验收
     必须在干净提交上跑，不能宣称未提交状态“完整 verify 通过”。
-  - 完整 `npm run verify -- --quiet`（当前 38 步）包含真实 CLI/模型探针，可能消耗额度；
-    未获用户明确授权时只跑离线子集并如实说明未覆盖项。
+  - `npm run verify -- --offline` 只跑离线层（干净 Git 快照上验证；未提交 worktree 的 `check-lib-current` 预期失败是开发中状态）；`--host` 中 g0 --fake-path 假进程臂可运行，真实 g0 生命周期仍 BLOCKED；`--cli` 的 e0 仍 BLOCKED；`--live/--full` 需 `--authorized-by <id> --budget-turns <N>` 且仍预检 BLOCKED。未获授权不得把它们写成完整 verify 通过。
   - 真实模型 verify 在提交/授权后对干净候选提交跑一次；仅文档 follow-up 不必重复消耗额度。
 - 真实路径核对不可省：v012 的假服务断言要覆盖实际 `thread/start.baseInstructions` 与
   `turn/start.input`；涉及 provider 实际注入时检查 Codex rollout 的 base/messages/token_count。

@@ -2,6 +2,208 @@
 
 规则：每点实现 → `npm run verify` → 三位评审（Kimi / GLM / MiniMax）确认 → 记录 → 才做下一点。
 
+## Unreleased 审查修复
+
+### Step 28（已验收 ACCEPTED：28A/28B/28C/28D）— U1a/U1b/U2a/U2b
+
+- **28B（U1a）**：28B-1 ACCEPTED（consumed surface validator 11 PASS/legacy88）；28B-2 ACCEPTED（diff21 PASS + 真实 fake-generator audit base/description/review正控、forward/reverse/initialization/dup/v2 req/full req/client rename等FAIL、unknownbranch REVIEW；Astra独立复跑确认锚点无变化）。28C/28D待做。
+
+- 新 scripts/lib/upgrade-result.mjs + codex-upgrade-check child JSON协议（audit/b0写出）；REVIEW/FAIL/ERROR/NOT_RUN、fixture/real/unknown、identity/review resolution promotion规则；summary三行拒绝裸PASS；v024-upgrade-result-check 9 PASS。复核修：audit/b0来源默认unknown仅显式fixture才fixture；required强制最低L0/L1/L2、full40 SHA/full64 digest、review按stage+item且必须非空证据，空required/排除L2/短身份/缺证据/跨stage同名仅批一项均不promote；--live在启动任何child前明确拒exit2；子进程返回NOT_RUN/状态退出码矛盾转ERROR2；probe10 PASS。再修：review逐阶段判断，每PASS_WITH_REVIEW阶段必须非空有效reviewItems且全部按stage+item+evidence获批，否则blocking（空当前项+其他阶段已批假绿关闭），audit待审项涵盖method branch changed+definitions changed/added/removed；upgrade:check --help/CODEX-UPGRADE快速路径/L2表/入口说明同步--live前置拒绝；probe **11 PASS**；Astra独立复跑确认逐stage review阻断/missingReviewItemStages/帮助文档/L2拒绝/索引152通过，28A ACCEPTED。28B/C/D待实施。
+
+### Step 27（已验收 ACCEPTED）— U1c 反向RPC按方法合法化/明确不支持
+
+- appserver DECLINE旧对象错配改 VALID_REVERSE_RESULTS（4现有效+2旧approval denied对象）；4已知unsupported+unknown统一throw固定脱敏Error→SDK -32603；warnReverse安全optional catch，不依赖logger TypeError、不含请求值。新 reverse fake/probe7 PASS（合法rc.4 10 known ServerRequest schema通过；13=10 known+unknown/constructor/__proto__每ID一次/result-error互斥；4+2响应schema Ajv通过；7 errors JSONRPCError code-32603固定消息；无sentinel泄漏warnings7；后续model/list正常/无logger路径）。build/tsc。复核修：valid Object.hasOwn防proto；10合法rc.4请求+响应schema Ajv+严格六拒绝+7errors JSONRPCError；logger/no-logger同strict judge及8突变负控→reverse8 PASS；四臂真实CodexAppServer/Adapter cross matrix（beforeAckSuccess/afterAckFailed/beforeAckSilent+A已接纳B完成/afterAckEOF）4 PASS，单终态/派发数/绑定/隔离/关闭通知符合。index重生成，retire26/lastframe5回归。时序修：silent臂A/B不同threadId，B ACK后等release直至A onIsolated后释放；断言隔离时B尚未完成随后成功提交自身binding，A无binding，finishCount明确并同judge固定消息；reverse8/reverse8/cross4/index151，Astra独立复跑确认隔离时B仍执行后正常完成提交/固定消息/终态负控全通过，Step27 ACCEPTED。
+
+### Step 26（已验收 ACCEPTED：26A/26B）— F5a/F5b
+
+- verify-plan仍唯一源(41调度条目/38职责)；probe-index generator+marker只读检查(134 scripts/26 default files/v020 5/v023 8=3+5)列id/layer/deps；负控7 PASS；verify硬编码#38改final id；过期Step25 live阻断文案更新；新CONTRIBUTING依赖矩阵/无账号离线路径；README中英/docs README链接；空HOME fresh checkout离线cache npm ci 138包+typecheck+build+index通过。schedule65 PASS。复核修：索引递归147脚本（含lib8/handoff3/sh2）分类fixtures；逐step状态/args/deps（g0 fake-path可运行vs live BLOCKED分开）；check独立未接verify；去旧snapshot概括；CRLF规范化+write保留；负控8 PASS；CONTRIBUTING候选标计划中。文案修：CLI版本检查vs模型授权分离，CONTRIBUTING矩阵拆行，index checker独立未接verify；重生成147索引+8 PASS。26B待做。
+
+### Step 25（已验收 ACCEPTED）— F4b/F4c，25C→25B-1→25B-2→25B-3a→25B-3b
+
+- **25C已 ACCEPTED**（Astra独立两批三进程并发6个全0、各89 PASS、根互异清除、哨兵不变；SIGTERM143清理）。- 9d新增退出/异常/SIGINT/SIGTERM清理本mkdtemp根（幂等），test hook仅V024_9D_PRINT_ROOT/HOLD_MS；正常89PASS；共享TMPDIR三并发 rc000/三独立root/remain0/sentinel不变各89PASS；SIGTERM一进程143/root清理/两peer各89PASS。evidence step-25c-9d-isolation.log。25B-1实现：共享live-probe-contract.mjs（显式--live/--authorized-by/--budget-turns，9a显式--model/--effort，g0拒绝model；显式DSH_CODEXCLI_PROBE_SOURCE_HOME绝对可读目录无默认；CODEX_BIN绝对可执行文件无PATH旧变量fallback；which/tools明确PreflightError；9a/g0入口接preflight，合法preflight也仍fail-closed exit2不创建root/不启动CLI）；contract probe24 PASS（fakeBin/node symlink+完全同一entryEnv执行marker正控status0/wrote true后清除，隔离最小env）；entry guard probe49 PASS（隔离复制helper、拒绝文案同步、零路由零启动+routed exact fakeCLI/app-server正控）。真实live仍NOT RUN。
+
+### Step 24（已验收 ACCEPTED）— F2 检出/平台路径/安装说明
+
+- 24A新增根.gitattributes LF规则（ts/js/mjs/json/yml/yaml，README例外）；24B v020-integration/v024-host-smoke改basename(dirname())，v020-agent-integration 26 PASS。README双语增安装前分支/依赖透明/原生WinLinux NOT RUN/只读YAML非grep说明；probe README增默认5个v020+3个v023(8总数=3默认+5独立)索引；fresh checkout基本正控完成：isolated repo+candidate .gitattributes，autocrlf false/true+eol crlf重检package.json/ts/mjs均LF（step-24-fresh-checkout-lf.log）；仍缺锚/嵌入/build/lib守卫/真实内容变化/README原样/中文空格/DSH_INSTALL_DIR/缺工具负控与验收。
+
+### Step 23（已验收 ACCEPTED）— 08c 用量注释纠错与待授权取证
+
+- 仅 mapUsage 注释与 lib 构建同步：删除“无 cacheWrite counter”过时断言，明示 schema 可选 cacheWriteInputTokens、真实 last/total/cache/reasoning多轮口径待授权样本；数值零变化。独立 messages chat/agent usage 夹具均 total120/input60/output20/cacheRead40未重复；v020-agent-answer27 PASS；采集矩阵见 step-23-progress（未请求真实模型，不把待核当缺陷）。两路 chat/agent usage 完整值断言已固化（60/20/120/cacheRead40）；Step23 ACCEPTED（独立核对 mapUsage 与基线一致、单次usage、cacheWrite语义继续待授权取证）。
+
+### Step 22（已验收 ACCEPTED）— 10b 按会话读取屏障（默认不做索引）
+
+- 实现 sessionTails + captureReadBarrier(seal→capture current tail)；Remote.read改等会话tail不global flush，awaitCancellable处理调用/peer signal并清理，等待后复查cancel/store identity/remoteAccess.allows(denied remote-access/denied)；readSession仍O(N)扫描深拷贝。回归 activity30/answer27；新 barrier探针8 PASS（B held A立即、A own finish wait、captured batch seal 后A step独立批、fail不悬挂、turn排序deepcopy、Remote cancel写继续）。真实Gateway+RemoteAccess撤权探针5 PASS（guest正控/跨session deny/等待中removePolicy释放后denied/owner最新/unmount reading unavailable）；内存域读扫描测量完成（N1/201/2001 k1 read avg0.0015/0.0024/0.0296ms；N=k2001全读28.06ms；boot0.7-2.1ms；非真实JSON）；按计划不建索引待端到端测量；复核修：RemoteError宿主错误+sessionId冻结；barrier探针10 PASS（真封批A1/A2负控、request mutation）；Gateway revoke探针5 PASS remoteErrorOf code/details；真实JSON history0/200(A/B liveSessions2/202) B写held时新RemoteRead先resolved0.15/0.12ms见A completed，旧globalFlush before-release=false，场景puts仅B1次；N2001实域/heap NOT RUN；内存N=k2001是2001会话各读一次总28.06ms非单次全命中。Step22 ACCEPTED（Astra复跑barrier10/revoke5，确认session冻结、读取主动封批、后继尾保护、等待撤权取消；真实JSON B阻塞A先行旧flush等待；不建索引）。
+
+### Step 21（已验收 ACCEPTED）— 10a 活动摘要队列合并
+
+- Astra 批准队列批次设计；agent-activity-store 实现 openBatch 同身份追加、start/finish/flush/read seal、逐事件trial reduce/validated候选、整批一次put成功后才publish、失败按事件reject不毒化队列。既有activity 30 PASS；新增batch探针7 PASS（18 same-tick→真实put3且重开deepEqual基线；flush后新事件独立批；invalid单reject邻居保留；批put失败无部分发布finish后续可用其他session）。batch探针13 PASS，新增A→B→A身份不跨批、603 ID→50步/553 omitted、首写/终写失败与同ID重试、逐事件await对照put20状态deepEqual。新增前批put held→执行中批不可追加、后事件独立第二批（14 PASS）；规模metrics完成：candidate burst puts3 vs await20 vs baseline burst20(18 step+start/finish)；history0/200/2000 final4144/102728/993930B，burst耗时32.26/22.21/36.93ms vs await155.29/158.06/209.78ms；payloadSum3893 vs20138B；真实AgentActivityStore异步put reject联测：答案/唯一stop finish与禁用摘要一致、无summary发布，v020-agent-answer 27 PASS；既有绑定摘要/续聊回归保持。复核修：no-change先判断reduced===working避免zod clone误写（dup completed/late running/repeated omitted零写）；重开失败：首写无记录、step失败unknown零steps、finish失败unknown、omitted失败不污染seen重试计1，batch探针19 PASS；标准8步成对16事件+start+finish=18 calls candidate put3 vs baseline put18（耗时见最新 step-21-activity-batch-metrics.log）；异步sink真实store start成功/step批异步失败/finish成功，failedPuts1/putCalls3、child-session持久completed steps0，答案/唯一stop/binding digest与禁用一致，v020-answer27 PASS。Step21 ACCEPTED（Astra独立复验8步标准负载旧18→新3且深等、dup completed零写；batch19、async sink27、重开恢复与omitted去重通过；git diff check）。
+
+### Step 20（已验收 ACCEPTED）— 09c threadSection 回合内作用域契约
+
+- 用户授权默认推荐，Astra 批准：请求入口冻结 scope+代际上限，回合中只 shrink/撤销；关闭→开启不接管；已受管关闭/改名保持 suspended 原因；DSH→Other→DSH 视为已撤销；用 loader/volatile-update+规范化 getter 独立 sectionEpoch；请求独立 SectionGuard 贯穿 manager 创建/stage/move/commit 授权门；保留已发送 token 回读、业务提交照常、不新增schema恢复。初实现：index独立sectionEpoch+规范化getter+volatile-update监听、runtime threadSectionState；新增纯SectionGuard（入口快照/单向撤销/首因粘性/ABA复议）8 PASS；已接stream capture→runTurn→execute/persist→commitTurn context及commitTurn首道撤销门（已managed同thread真实suspend提交/否则binding-only；display143/guard8回归）；已接beforeTurn/stageCandidate入口/journal/发送前门及bindThread/openThread传guard（display143回归）；已接per-session authority map与sendMoveToken最终统一门（撤销→not_sent；display143）；已接ensureSection/create门：single-flight返回与内部创建前/journal后/list后/发送前按session authority拒发并清token（display143回归）；commitTurn新placement在verifyNewSource后二次核验撤销→binding-only；ACK后撤销跳过clean/reconcile返回真实成功（display143）；仍缺专项撤销矩阵/真实Loader。无专门撤销矩阵/真实Loader。
+
+### Step 19（已验收 ACCEPTED）— 09b 替代候选未确认持久说明（产品 S3）
+
+- 产品签字 S3：复用现有 placement unresolved+target_not_confirmed，不升级 schema，统一记录候选未确认不区分失败类别；Astra 同意，先旧版写入往返探针再接 adapter/manager 生产生命周期。已实现初版：placement-manager.recordUnconfirmedCandidate CAS+ACK回读+去重/身份校验；adapter runTurn finally 替代候选未确认诊断（原异常不覆盖，finish后return亦登记）；回归 lifecycle/9d89/store52通过；新增 unconfirmed-check 5 PASS（CAS记录/去重/stale/同线程拒绝；基线旧store无关提交保留B issue；候选重开）；复核收口：captureManagedTarget公开类型化快照、临时fence有界观察、ackUpdateMatches+完整回读；compat Buffer精确去重/revision不变/基线路径显式env/flush.ok；unconf5、9d89。真实adapter Work/Agent替代候选失败臂+early-return+finish后return（unconf 20 PASS，含正常B成功不误记、Work/Agent明确取消、reopen后C成功保留旧B、首次无A失败零新增、旧基线同受管session合法append保留B与target一致；C独立ID/A-B-C两两不同；early-return在text-delta即return非超时）；manager用单binding getter+显式isReadable/fence后readable。新增诊断写失败注入（unconf21 PASS，原SERVER/单turn/无推进）；增fence观察：永久unknown有界返回/不写/字节不变，temporary结算后记录B（unconf23 PASS）；finish-return显式reason stop/old handoff前candidate flush.ok+close已补；新增诊断CAS并发外部revision更新臂：外部turn-external保留、B不覆盖/不重试（unconf24 PASS）；新增真实受管stage H Work路径（display141 PASS）：A不变、B实际staged H后失败唯一unconfirmed、token清除、重开C独立thread-3成功、B仍H无提升/删除；Work/Agent真实受管stage H臂均通过（display143 PASS：FakeCodex完成事件补agentMessage completed final_answer；A保持、B staged H后失败唯一unconfirmed、token清、重开C独立thread-3成功、B仍H无提升/删除）；真实store timeout gate（v024-candidate-timeout-gate-check 2 PASS）：B提交timeout→bounded诊断unknown不写→late success成为target无false issue；timeout→io明确失败fence结算→A匹配记录唯一B；全部最小项齐备；Step19 ACCEPTED（unconf24、timeoutgate2、display143、9d89、store52；Work/Agent阶段H、迟到成功/失败、CAS竞争补验通过）。：A binding/target不变、B唯一未确认；仍待Agent/取消/正文后return/finish后return/迟到成功/写失败矩阵与旧版同受管append往返。
+
+### Step 18（已验收 ACCEPTED）— 09a 冷加载策略 A（产品签字）
+
+- 产品选择 A 空闲不淘汰；移除7d冷加载过滤/常量与 expired分支；保留lastUsed校验、历史inactive/binding_expired兼容、缺失/损坏仍安全处理。adapted lifecycle day7/+1ms/day8均原threadId（135 lines rc0）、9d88、store-contract48 PASS；helper量化100/1000/5000（27,490/277,690/1,401,690B；load0.62/1.01/4.39ms）；生产BindingStore.load(node v26.15.0)100/5000（27,571/1,401,771B；0.66/7.45ms；heap248,632B/~5.8MB）；历史inactive正控store-contract51 PASS；DETAIL/ARCHITECTURE/README双语/CHANGELOG已同步；生产路径补齐：100/5000双adapter import0.15/3.30ms、首次stateOf后cache均≤32(reclaim0.76/123.48ms)、unrelated commit ok0.85/3.84ms文件保留全部旧记录重开100→101/5000→5001。九日同实例八天resume/verify原thread无新thread/start（9d 89 PASS）；八天受管pending/placement/unrelated写入重开保留断言（store-contract52 PASS）。
+
+### Step 17（已验收 ACCEPTED）— 08a 共享 collector + 17B
+
+- 产品负责人选择 B（优先正文准确/严格隔离，接受首字延迟；单delta无completed legacy在成功终态发布；不自动重放）。agent-answer 增 noteStarted/completedText/empty区分/selectWorkAnswer；adapter两路共用collector，Work缓冲不确定内容并在terminal stop后发布最终选中文本，空completed权威、无正文不提交；旧早流断言按17B改post-terminal；v024-chat-retry 14 PASS（失败前partial/final文本按17B不显示为正文，故障注入与单派发断言保留）。v020-agent-answer 26 PASS（Work commentary/final、空completed EMPTY_RESPONSE、多final最后+foreign-turn忽略、body事件各一次）；collector11 PASS含commentary-only、late-started、unknown-phase升级commentary、无completed legacy排除负控；work collector消息表 11 PASS；Agent父通知哨兵 integration26；adapted handoff messages/lifecycle 通过（逐帧schema、真实store digest/冷恢复原threadId、finish后return不推进绑定、draft→Answer替换）；Step17 ACCEPTED。
+
+### Step 16（已验收 ACCEPTED）— 07e 可放弃读 pending
+
+- appserver 显式读白名单走 controller AbortSignal（ABORTED/TIMEOUT/PRE取消零发），写/回合/未知方法保留旧关联；adapter verify及catalog 多页传剩余预算。retire探针 24 PASS（5次model/list timeout后fresh成功/pre-abort ABORTED）。ModelCatalog 完成 consumer/background owner、最后owner取消、timeout映射、剩余预算透传；consumer8 PASS、retire/read-pending26 PASS、pagination44/source47/refresh17/cancel18/isolation10；Step16 ACCEPTED。
+
+### Step 15（已验收 ACCEPTED）— 15d/15c
+
+- 15d 第一阶段：appserver stdout end/close、stdin error、exit、stop 汇入幂等 retire；announce 一次、running/accepting 退役禁用、握手中退役拒绝、stop 共享 bounded Promise（不误 markTerminated）。15d 基础退休探针 12 PASS；adapter 最后完整帧探针 5 PASS（exit-before/after-ack 成功、缺终态/错turn失败）（detached fence 在 stop wait返回仍 pending，仅真实 exit 后 resolve）（stop reentrant共享Promise、EOF自动回收、exit drain100ms、stdout error）（含 exit→close 单通知/terminated true）（含可缩放 stop 超时不误标 terminated、超时补 SIGKILL 真实退出确认）（含 init EOF 快速失败/never alive、missing bin INVALID_CONFIG）（最后帧后exit仍送达、EOF→stop→exit closure恰一次）（EOF在途快速失败/仍活不误标终止/重复stop同Promise）；p0-lost-frame 20 PASS；index 改 per-instance stopNotice WeakMap 与 retiredInstances 跟踪/卸载回收；dispatch14 PASS；15c 产品签字后完成隔离/leases/cleanup/confirmed-stop/hard limit/terminal缓存；iso10/retire22/production13/p020 PASS；Step15 ACCEPTED。
+
+### Step 14（已验收 ACCEPTED）— 07a/07b 预检取消
+
+- adapter awaitWithSignal + resolveModel(signal?) 原生 AbortError 优先；stream bindingsReady/ensureServer 等待可取消 ABORTED 并由 finally 释放租约；late shared 结果消费。基础取消探针 18 PASS（旧 gate 迟到 reject 后新请求正常完成、第三并发仍拒）；Astra ACCEPTED Step 14。（timeout 后 listener 3 次均回基线 0）（timer 清理+迟到后第三并发保护）；真实 LlmRuntime host 探针 6 PASS（增 model/list gate 取消+survivor 恰1 RPC、隔离 CODEX_HOME）（含 chat/agent shared survivor）（prepareCall chat/agent AbortError、llm.stream finish aborted；step-14-host-cancellation.log）（含 beforeTurn 已进入后不提前解锁、返回后 ABORTED 且不进入线程 RPC）（含真 SessionCoordinator/BindingStore isBusy true→false）（含辅助请求启动取消 ABORTED）（含同会话重试新租约、第三并发拒绝、旧 gate 迟到不影响新 lease）（step-14-cancellation-basic.log）；完整 coordinator/重试/迟到/并发矩阵已补；Step14 ACCEPTED。
+
+### Step 13（进行中）— 05d 运行态元数据与帮助一致
+
+- catalog Remote 增可选 routeState：实际 registerAdapter 成功才记 registered；reserved-agent-mode / legacy-route-conflict 固定 rejected；保持 protocolVersion1 与 snapshot proof 语义不变。catalog Remote 探针 16 PASS（step-13-catalog-route-state.log）。客户端 parser 同步 settings-catalog-client 与 client.js：routeState 可选严格校验+运行态文案/待重载/拒绝/不可核验+有效 mode 帮助；UI 229 PASS（step-13-ui-route-state.log）；catalog Remote 19 PASS 断言 Work/Agent/零路由 routeState registered/rejected（step-13-catalog-route-state.log）。默认双启矩阵增至18 PASS，含 custom my-custom-route 真实注册/二启零写（step-13-default-custom-route-double-start.log）；Step11 兼容：旧 Chat 配置遇实际 Work 注册时显示运行时 Work 映射已注册并使用 Work 帮助，不误报待重载（UI 229 PASS）。已验运行存在但配置删除显示“当前仍运行，重载后移除”（UI 229 PASS）。复核修正帮助区分(保留 Agent vs Work=agent/custom agent)、reject优先/mapping不再误列 removed/模型区用实际 chat 注册、DTO registered↔snapshot 一致+互斥+displayName空白规则；UI 229 PASS/catalog 19 PASS；DETAIL 增 05d 运行态元数据与帮助说明；真实运行中改名联测 5 PASS（重启后 listModels/ready/visibleRows 目录恢复+零写）：settings.mutate 改 routes 后 effective 仅 new id、registered/routeState 仍 Work、读取展示零追加写；重启后仅新 ID 注册与目录恢复（step-13-live-rename-double-start.log）。
+
+### Step 12 — R1 零路由不自动预热（Astra ACCEPTED）
+
+- src/index.ts 将初始 ensureServer 与 15s interval 一起限定在 profiles.length>0；零路由不自动预热/建定时器。
+- 默认接线探针增 fake CLI invocation sentinel 硬断言：explicit-empty/disabled-defaults fakeCliCalls=0；有路由仍调用。6 PASS，evidence step-12-zero-route-silence.log；catalog remote wiring 零路由断言改为 before/after 均 0 且 not-ready，11 PASS（step-12-catalog-remote-zero-route.log）。默认接线探针增 15s interval 拦截断言：零路由 refreshTimers=0，有路由=1（6 PASS）；增 timer 回调级 tick 断言：有路由触发 CLI 调用增加、零路由 0→0（6 PASS）；假时钟 Gateway 16 PASS（TTL1min: model-list 1→15s仍1→75s为2；零路由双启 timer/calls=0、Remote not-ready）；integration 26 PASS（零路由固定工具可见、真实调用返回 NO_ADAPTER、普通 turn/start=0）。
+
+### Step 11（进行中）— 原始层路由迁移探针
+
+- 新增 opt-in `v024-route-raw-layer-probe.mjs` 真实 rc.4 Loader/ConfigEditor 原始层探针；四组 profile 观察见 implementation/step-11-progress.md 与 evidence/step-11-raw-layer-probe.log。已发现仅启动后 raw options 无法区分原省略 routes/显式空覆盖（当前迁移异步写回+schema 注入），下一步需迁移前基线记录；新增候选纯解析器 `planRawRouteMigration` 与 `v024-raw-route-plan-check.mjs` **39 PASS**（v3 显式 routes/{}零写、省略 routes 无 layer proof manual、禁项不写 marker、v2 静态旧 Chat 可表达 safe/继承 manual、动态零写运行有效 routes、非法/陈旧拒绝）；evidence step-11-pure-parser.log；复核修正 runtime/persistence 分离、动态配置仍运行迁移、严格三项证明+safe inherited 证据、null 行不抛错；复核：动态根仅用 effective 运行零写；safe 需有效配置、声明一致、有效 inherited 表与合法 mode；27 PASS。safe 一致性再补 marker/routes/disabled 与 effective 全比对；32 PASS。尚未接生产持久化。
+
+### Step 10 — 06d/06e/05c（Astra ACCEPTED）
+
+- 06d：失败页可聚焦原生重试按钮；`startSession` 以 `startPending` 合并并发、重试完整执行收尾；持续失败仅手动重试、事件风暴合并；重连新会话不被旧响应覆盖、单事件一次 pull；全程零写。UI 覆盖双击/持续失败/重连挂起迟包。
+- 06e：重复合法模型 ID 仅在主动编辑边界按首次出现顺序规范化（`[a,a]` 开 b→`[]`/`[a,b]`；`[a,b,a]` 关 b→`[a]`）；原始 snapshot/order/revision 供 CAS。`models:null`/非数组/非法或空白成员在编辑与 proof 前拒绝零写；marker 协议不变。
+- 05c：清空或空白 CLI 输入写显式 `codexBin=""`（PATH），独立“恢复继承”动作写 `unset`；桥暴露 `baseCodexBin/userCodexBin/cliOrigin`，controller 按来源判定成功：显式空、覆盖消失并恢复 base；无 base 时只接受有效 null，不放行任意路径。排队 CLI/恢复继承在自身 ACK 后推进基线；外部同值换层或回改时零追加写并报 external-edit；无关 Profile 事件不清 CLI 重试；IME/Enter/blur 不重复。
+- 验证：React UI **221 PASS**（evidence/step-10-ui-retry-duplicates.log）；controller 31 PASS（step-10-controller.log）；真实 rc.4 settings 服务 + 合成 profile 经候选 bridge/controller **6 PASS**（step-10-cli-real-host.log）；dispatch 14；build 同步 lib/嵌入；git diff --check；08b 仍待产品签字。
+
+### Step 9-06c — 公共 ghost 移除（Astra ACCEPTED）
+
+- `src/adapter.ts listModels`：真实 V∩E 为空返回 `[]`，不再由 enabled ids 合成 ghost；空 catalog 仍 SERVER；Agent 公共空与 strict 保持；Work 允许范围未知 exact resolve 兼容保持。
+- `client.js`：真实 live V 缺失的历史 selected id 标记 title/data described `当前不可用`，允许移除；last-model 保护仅对真实确认模型；历史项不触发自动 `[]`。
+- 验证：`v024-fixed-a-dispatch-check` **13 PASS**（V={a,b},E=[gone1,gone2]→[]；[a,gone]→仅a；Work unknown fallback 可用；Agent unknown 拒绝；catalog resolve 无 ghost）；React UI **190 PASS**（新增 E=[gone1,gone2] 历史行不可用标记，启用 a 后依次移除 gone1/gone2 最终 [a]，全程不归一 []；原 186 保持）；route48/answer23/integration23 保持 PASS；build 同步；未跑真实模型。
+- 复核修正：partial/failed 历史行标未确认、完整确认缺失才标当前不可用；空确认交集删除历史提示先启用真实模型；dispatch 14 PASS（Agent allowed gone 严格拒绝、Work gone 实际一次派发）；UI 192 PASS；DETAIL/README/README.en/CHANGELOG 已同步当前行为。文案修正：partial 历史行 title 优先未确认并精确断言；README/README.en/DETAIL 直接替换旧当前停用段落；08b 仍待产品负责人确认；真实 LlmRuntime isModelInCatalog 专项未接（已有 adapter listModels/catalog.resolve 覆盖）。
+
+### Step 8R-C（进行中）— 受控换版
+
+- 新增 `docs/CUTOVER-RUNBOOK.md` 隔离/停写/排空/清退旧连接/核验重连/保全范围/开放/回退清单与发布门证据表；DETAIL 标注真实 Chrome 混版证据未完成前门未关闭。
+- 已验证隔离临时 profile 的 `dsh --profile web --no-open --host 127.0.0.1 --port 0` 可启动并输出脱敏认证 URL（evidence/step-8r-c-host-boot.log）；opt-in `v024-browser-cdp-smoke-check.mjs` 扩展：真实临时 Web 宿主 + headless Chrome CDP 关闭 onboarding、展开侧边栏、点击账号菜单、打开设置页、点击 Codex CLI 分区，真实渲染候选插件版本 v0.2.3 / 路由配置 / 模型分区只读说明；修复 CATALOG_REMOTE package 与既有 AgentActivity 同包名冲突（改用 `${NS}-catalog`），真实 Chrome 设置的 Codex 分区进入 trusted ready：模型 a/b 行渲染且开关启用/ON；进一步在真实页面点击“启用模型 b”，经实时 Remote proof 复核后真实写入设置，页面更新为 a ON / b OFF（文本进入“关闭的模型不会出现在对话的模型列表”）；证据 evidence/step-8r-c-cdp-trusted.log、step-8r-c-cdp-switch.log；进一步核对隔离 profile 的 cordis.patch.yml，真实点击后持久化为 models: [a]（原 unrestricted []），无外部状态残留；真实同一 browser context 双标签页：A 从 [] 关 b 得 [a]（A 保护最后模型）；B 新开读持久化 [a]；B 开 b 写 []，A 通过共享设置事件更新为 a/b 均 ON；隔离 cordis.patch.yml 核对 models 清空（unrestricted）。独立 `browserContextId`（独立 cookie/storage）在 activateTarget 后走同一设置流程：B 读取同一宿主持久 [a]，B 开 b 写 []，A/B 同步 a/b ON，profile models 清空；证据 evidence/step-8r-c-cdp-independent-context.log。基线 HEAD 旧包（git archive HEAD 临时根 + host node_modules 链接）已能在隔离真实 Web 宿主 + Chrome 中加载并进入 Codex 分区、真实切换 b（a ON / b OFF），证据 evidence/step-8r-c-old-head-smoke.log；构建隔离快照跑真实混版：旧页+新服务成功加载并显示 rows a/b，旧页真实关闭 b 写入生效（TAB_AFTER A/B a ON b OFF；证明旧写者仍可写，混版风险未关闭）；新页+旧服务显示目录不可用、仅 Profile 开关、模型无行（只读降级，无公共回退）。证据 evidence/step-8r-c-mix-oldpage-newsvc.log、step-8r-c-mix-newpage-oldsvc.log（两进程以 timeout 终止清理，输出完成核心断言）。新增 step-8r-c-gate-report.md：新版独立止损通过（已测隔离新页场景）；混版风险 OPEN（旧页+新服务真实写入成功）；受控换版门 BLOCKED；重连/回退/完整时间线 NOT RUN。
+
+### Step 8R-B（进行中）— 客户端只读切换/模型开关
+
+- `src/settings-catalog-client.ts`：v1 DTO 严格解析、catalogIdentity/sameCatalogEvidence、有限 TTL CatalogViewGate（代次隔离/迟包丢弃/过期清除/revalidate）。
+- `settings-controller.ts`：可选 `validateModelsAsync` 在首次写、冲突重试、手动 retry 每次 mutate 前 await 外部复核；拒绝/抛错 fail-closed 零写。
+- `client.js` + 嵌入 runtime：设置页在具备真实 `ctx.inject`/remote.$mount 能力时挂载 `codexCliCatalog`，仅由有效 owner 快照展示并开放模型开关；获取按钮改为只读重读 Remote（零设置写）；`validateModelsAsync` 每次重读并要求同实例/epoch/generation/ready+complete+fresh；旧 8S 只读路径在无新 Remote 能力时保留。
+- 探针：client core 20 PASS、controller async 7 PASS、React UI **186 PASS**（Astra ACCEPTED；TTL 探针 4.6s 后挂起读再 650ms 跨 TTL）（新增真实 rc.4 descriptor 挂载/RemoteResult unwrap/旧公共目录与 localStorage 隔离/外部设置事件零旧调用/[a,ghost] 不归一/[] 关 b 写 [a]）；证据 evidence/step-8r-b-*.log。复核修正：catalog Remote descriptor/RemoteResult 解包、legacy loadCatalog 直达 live、2s 统一有界读取与失败/权限撤销清 gate/展示、TTL 主动过期刷新、writable 锁定、状态分文案、手动模型重试受实时 proof 守护、DTO failure 对齐及行名称/档位/默认档位校验、revalidate 抛错清旧快照。新增 `v024-client-gateway-remote-check.mjs` **4 PASS**：真实 rc.4 GatewayClient/TypertRegistry client 挂载 CATALOG_REMOTE descriptor，`rpc.call('/api',...)->Gateway.invoke->CatalogRemote.read` 解包 DTO；`$mount` dispose 后旧 face 不能调用 host getter；仍未验收：8R-C。
+### Step 8R-A — 02 只读目录 Remote 服务
+
+- 新增 `src/catalog-remote.ts`：`codexCliCatalog.read(signal?)`（零业务参数）返回 `{protocolVersion:1,snapshot}`；仅读当前内存 `catalog.snapshot()`，绝不 spawn/refresh/file；DTO 白名单 clone（无 configuredBin/server/cursor/stderr/额外字段）。
+- 权限正证：`this.ctx.invocation` 必须存在且 `peer.principal.kind==='owner'`、service/namespace=`codexCliCatalog`、method=`read`、args 空；无 invocation 直接调用/guest/额外参数/错方法/取消先拒绝且 getter 0；未用 principalOf undefined 推断 owner；Gateway 放行非 owner 时服务仍拒。重复活动实例同 context 拒绝；disposed 旧实例拒读；独立于 Agent/storage/Typert，无 Typert 最小 context 可构造。
+- `src/index.ts` 在 catalog 创建后直接 `new CatalogRemote(ctx, () => catalog.snapshot())`，不依赖 hasAgentRoute/storageDomain。
+- 新探针 `v024-catalog-remote-check.mjs` **28 PASS**（含真实 Gateway + 真实 ModelCatalog Work-only/Agent-only/零路由读取零额外 RPC/spawn）：真实 Gateway owner 读取/DTO 白名单与副本、guest 无策略拒绝、guest 有 global 权限 Gateway 放行但服务 forbidden、额外参数/错方法/错命名空间/取消拒绝 getter0、直接无 invocation 拒绝、7 状态透传、getter throw unavailable 无路径泄漏、重复实例拒绝、dispose 后旧实例拒读/新 context 注册、无 Typert 构造。
+- 回归：v020 agent integration 23、activity 30、package-gate 73（新编译件自动纳入）、source47、pagination44 均 PASS；build 同步 lib/嵌入；复核修正：最小宿主无 reflect.provide 时跳过 Remote 构造（不吞重复注册错误）；catalogSource 读失效与 settings 事件退役分离（read 不改 lastConfiguredBin，事件仍按实际 runningBin 退役，读不停止/启动 child）；实际 apply mock 回归 10/route48/integration23 通过。新增 `v024-catalog-remote-wiring-check.mjs` **11 PASS**：真实 Cordis Gateway + 生产 `apply` 包装插件 + 受控假 CLI；Work-only 预热后 Remote 读实际路由/行且零新增调用；同宿主 plugin fiber 卸载后旧 Remote 拒绝、再注册新 instance 不返回旧快照；Agent-only 公共 listModels 空、resolveModel 预热后 Remote 读 agent 路由/行且零新增；零路由独立宿主读 routes[]、扣除启动预热后零新增 version/spawn/model-list；回归 apply lifecycle 10/route48/integration23。未跑真实模型/完整 verify；8R-B/C 未开始。
+
+### Step 7 — 06b 分页完整性与 V/E/C 转换内核
+
+- `src/catalog.ts`：移除单页完整限制；保留 20 页硬上限/30s 共享预算，第20页显式 null 可完整，后继 cursor 留 partial 且不请求第21页；空中间页继续、缺失/空/空白/非字符串/重复游标、缺 data、坏行/冲突/旧 models 别名均不完整；每页/提交前仍校验来源/任务/预算。
+- `src/settings-controller.ts`：新增 `catalogSets(snapshot, models)`（V 仅完整可见行；E `all|list|invalid` 保留 ghost 且不把非法值折叠为 all；C=V∩E；complete 空/全 hidden 允许但 usableForConversion=false）；`catalogInfoFromSnapshot` 传 V 非 C 及 instance/routes/epoch/generation/freshness；`validateCatalogToggleProof` 绑定 action/id/baseline/instance/routes/epoch/generation/freshness，控制器首次写、冲突重试、手动 retry 均内部重校验；8S 生产 UI 只读与 validateModels:false 不变。
+- 新探针 `v024-catalog-pagination-check.mjs` **44 PASS**：20页完整恰20 RPC；21页 c 不可见/不读；截断 [a] 开 b 至多 [a,b] 不写 []；截断 [] 关 b 零写；完整 V={a,b} [a] 开 b 一次 []、[] 关 b 一次 [a]、[a,ghost] 开 b 不归一；环/空首中末/缺data/坏行/冲突；V/E/C 非法/空/全 hidden；排队/冲突/手动 retry 换代失效零写；纯 proof 负控。
+- 回归：source 47、v023 catalog 17、controller 31、events 19、integration 5、React 146、bridge 19、route 48、answer 23、agent integration 23 全 PASS；build/嵌入同步；未跑真实模型/完整 verify；旧红复用交接第21页错误归一实验并补候选内核负控。日志 evidence/step-7-*.log。
+
+### Step 6 — 06a 目录来源、代次与只读快照契约
+
+- `src/index.ts`：每激活实例 `randomUUID` instanceId、归一 configuredBin、单调 sourceEpoch；设置事件先比较来源再处理 token（无 child 也失效旧证据），bin 变化/child 死亡或 transport/closed/启动不匹配/卸载同步 `catalog.invalidate()`；`starting` 带 epoch/bin 身份，旧任务不发布旧 child、不清新任务、不阻塞新来源；`retire` 只清当前实例并 bump。
+- `src/catalog.ts`：新增 CatalogSource/CatalogSnapshot 类型与固定 failure/status；refresh 任务绑定 source/child/generation（snapshotGeneration 在新尝试开始与 invalidate 递增），同源同代在途合并、调用等待超时不清共享任务、共享总预算超时释放槽位且迟到结果不提交，旧 finally 仅清自身；invalid/冲突/缺 metadata/缺 nextCursor/多页保守 partial，完整单页 null 才 complete；empty/all-hidden/failed/stale/refreshing 区分；快照返回不可变副本，不含 configuredBin/child/cursor/stderr；旧来源不进入 current/resolve/snapshot。
+- `src/adapter.ts`：pendingSettingsRefresh 结果不能单独证明 fresh（需 snapshot fresh+complete，否则重新 ensure/refresh 并行 caller 预算）；resolveModel 冷启动有界等待；Agent catalog 不完整/不可用报 SERVER 非 MODEL_UNSUPPORTED，显式禁用仍 MODEL_UNSUPPORTED；Work 未知 exact 兼容保留。
+- 新探针 `v024-catalog-source-check.mjs` **48 PASS / 0 FAIL**；生产 `apply` 事件级探针 `v024-catalog-apply-lifecycle-check.mjs` **10 PASS**（普通 A→B 切源、同路径 token 不重启、坏路径拒绝旧证明、A→B→A 新 epoch、慢启动中切源丢弃 C 不服务、同路径 child 退出重启新 epoch、卸载后拒绝旧目录；使用生产 apply + 模拟设置事件 + 受控假 CLI）。：单页 ready/row 执行键 model!=id、防污染副本、不暴露内部字段；empty/all-hidden/缺 nextCursor/空 cursor/两页/缺 hidden/缺 model/冲突重复/同元数据去重/失败/TTL stale；generation 开始时递增、同源并发一次 RPC、短等待超时/长等待成功、共享超时迟到不提交、同源失败换代失效旧证明、A→B→A epoch 不复用、旧任务/迟到/旧 finally 不清新任务；adapter 冷 resolve Work fallback/Agent SERVER/禁用 MODEL_UNSUPPORTED/pending true 不足以绕过 fresh snapshot。
+- 复核修正：index 来源 getter 仅在 runningBin==配置 bin 时返回旧 child，并在热路径 ensureServer 检测配置变化退役旧 child；启动当前代错误（含 INVALID_CONFIG）原样抛出，仅换代重试；catalog 拒绝缺 data 数组、默认档位不在支持列表，snapshot 核验 child 存活且 routes 取当前实际注册路由，冷态/失效后仍正确；共享预算覆盖 readContextWindows 文件读取与整个刷新；Agent strict 必须先有当前可信 fresh+complete 快照（缺失 hidden/冲突/stopped child 均 SERVER，命中也不绕过，显式禁用 MODEL_UNSUPPORTED）。探针新增这些负控共 **48 PASS**。
+- 回归：v023 catalog 17、v020 route 48、answer 23、integration 23（真实安装 DSH + 假 CLI 生产 apply 冒烟）均 PASS；build 同步 lib；未跑完整 verify/真实模型。日志 evidence/step-6-*.log。补充：候选派生 projection.mjs（交接夹具复制到临时目录，补齐 real/other 的 model/id/hidden/efforts/defaultEffort 与 nextCursor:null，先断言 snapshot ready/complete 与 resolve real text-only，再运行原投影断言）通过，日志 evidence/step-6-projection-fixture.log；g0 离线 fixture 已补全，TTL/换源由 catalog-source 与 apply-lifecycle 正控覆盖，不开放真实入口。同一设置事件同时改路径+token、慢启动 C 切 D 不重复启动 D、旧任务 finally 不清在途新任务（第三等待者加入仍总 RPC=2）、缺 data 的 models:[] 不再完整；g0 fixture 已补完整 model/id/effort/nextCursor:null（projection 无目录 fixture 需沿用候选夹具）；旧 HEAD lib 红日志 evidence/step-6-old-red.log（慢启动切源出现 C app-server、同路径重启/卸载仍返回旧目录，7 PASS/3 FAIL）。
+
+### Step 4b — F4a verify 分层参数/离线与授权调度
+
+- `scripts/verify.mjs`：静态导入仅 Node 内置+纯模块；`--help/-h/--list` exit0 零子进程；裸/仅 `--quiet`/未知/重复/冲突/缺值/非法授权预算 exit2 零子进程；`--offline`/`--host`/`--cli` 分层；`--live/--full` 需 `--authorized-by`+正整数 `--budget-turns`（可选非空 reason），生产入口无条件 FULL BLOCKED 预检（不读取任何测试环境变量替换执行器或解除 blocked）；每步子进程独享临时 HOME/TMPDIR/DSH_HOME/CODEX_HOME/bindings/npm cache/空 user+global npmrc/`npm_config_offline=true`；package-shape 也在该隔离环境内执行（tsc/npm/tar env 显式传入）；最终 digest 成功/失败/quiet 均输出三行两端值。
+- `scripts/lib/verify-plan.mjs` 显式稳定 ID/层/requires/blocked 清单（38 项职责，version guard 三模，g0 host arm/e0/9a/g0 live BLOCKED）；`verify-schedule.mjs` `validatePlan` 拒绝未知层/重复 ID/缺失依赖、未知模式抛错、`beforeLayer` 每高风险层前 digest 复核、final digest 始终执行、`classifySpawnResult` PASS/FAIL/TIMEOUT/SIGNAL/ERROR。`scripts/check-versions.mjs` 支持 offline/host/cli 且 offline 不做宿主发现。
+- 探针 `v024-verify-schedule-check.mjs` **65 PASS / 0 FAIL**：参数/授权矩阵、环境残留授权无效、preload 拦截器验证 help/list/无效/full 预检零子进程、残留 `DSH_VERIFY_INTERNAL_TEST_RUNNER` 不能替换生产执行器/绕过预检（evil runner 未被调用、零子进程）、生产清单注入 runner 模拟 offline/host/cli/live 与失败/超时/信号/ERROR/缺前置/blocked、host/cli 失败传播、final digest always-run、fixture 漂移阻断 cli/live 且最终 FAIL、spawn 分类。模拟结果仅标记为 SIMULATED，不代表实际全量。
+- 隔离离线证据：干净 Git 候选快照（独立 `git init`+commit，复制本机 node_modules，非项目提交）在 `env -i` + 空 HOME/DSH_HOME/CODEX_HOME/TMPDIR + 受限 PATH（仅 node/npm 软链+/usr/bin:/bin，codex/dsh 哨兵）+ NODE_OPTIONS nested preload 下运行 `verify --offline --quiet`：**OFFLINE PASS**；哨兵 0 字节；嵌套记录 62 条，真实 codex/dsh 0，绝对假 CLI `v020-fake-codex.mjs` 12 条；quiet 日志含三行成功 digest `accecbce9c54 -> accecbce9c54` 等；未选 7 项 NOT_RUN；9d 固定 /tmp 迁 TMPDIR mkdtemp。日志 `evidence/step-4b-schedule.log`、`step-4b-offline-snapshot.log`、`step-4b-nested-children.log`。未跑真实 CLI/模型/完整 verify。
+
+### Step 2b — F3 独立编译期望集与真实 tgz 包门禁
+
+- 新增 `scripts/lib/package-shape.mjs`（无副作用函数）：独立空 outDir 编译（拒绝非空 outDir 且不删调用方内容）、冻结声明契约、全部 `lib/**/*.js` 完整相对路径双向比较、编译件非空、固定发布件/locale 双语 title/detail/版本/exports/patch/已撤命令/禁止开发文档与 stale、AST 精确定位 `client.js` `PLUGIN_VERSION` 声明（注释中假常量无效）、TypeScript AST 相对 import/export-from/字面量动态 import 闭包（首参数语义，允许额外参数）、真实 tgz 解包结构化检查。
+- `scripts/verify.mjs` package shape 原位复用 `packAndCheck`，不改步骤数/调度。`probe/scripts/v024-package-gate-check.mjs` 默认离线 **72 PASS / 0 FAIL**（不启动宿主）：最终冻结包 29 文件/19 编译 JS/160588 B/sha256 e58b678314e12b2a60575a7ae058472c6def3bc208486a5a0480bcbac5f4bbf1；循环逐个删除全部编译 lib 与全部固定发布件、runtime deps、逐语言缺 detail/空白 title/空白正文、额外嵌套 lib/stale/README.review/开发文档、错误 exports/patch、已撤命令、版本/client 版本漂移、入口及二跳的静态 import/export-from/动态 import 断链（含动态 import 额外参数）、注释 import 与注释假版本正控、合法增减精确差集、非空 outDir 保留 marker；10 个实际变体 tgz 经 `checkTarball` 负控（版本、exports、patch、入口断链、二跳断链、locale detail、client 版本、缺 appserver、注释假版本、dynamic import 额外参数）。
+- 宿主联测独立显式 `V024_HOST_SMOKE=1` opt-in（另含 **116 PASS / 0 FAIL**）：`probe/scripts/v024-package-host-smoke.mjs` 用隔离 HOME/DSH_HOME/CODEX_HOME/空 npm 配置/离线安装与假 CLI，真实执行 `dsh plugin --profile headless add <tgz> --offline`（无人工 `@deepseek-ai` 软链）；安装目录全部 29 个文件逐文件字节等于 tgz；结构化核对固定工具 `subagent_codex_local`→`codex-agent` preset→`codex-cli-agent` provider、双语 title/detail 非空；实际运行 Work 假 CLI `CHAT_OK`（helper+ordinary）、固定工具委派（父工具调用、子两次同线程回合、Catalog Agent 空/Work 模型、父会话 settlement notices）以及独立目录链接臂；记录宿主 realpath `/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh`、版本 0.3.0-rc.4、安装 profile/包 realpath 与来源。最终修订后两臂使用同一冻结 tgz 摘要（160588 B / e58b6783…），摘要仅记于此非随包账本与外部报告。未跑完整 verify/真实模型。
+
+### Step 8S — 02 新版紧急停写（混版风险未关闭）
+
+- `src/settings-refresh-coordinator.ts` 删除旧 lift/restore/tombstone/自动恢复执行链：
+  `refresh()` 返回 `{catalogue:'not-read',selection:'not-applied',failure:'disabled'}`，
+  `recover()` 返回 `undefined`，不取锁、不读目录、不读写/清理 marker；`ensureExplicitAllSafe`
+  返回 false，`hasPendingInvalidation`/`retryPendingInvalidation` 无 marker 操作。
+  `src/settings-refresh.ts` 保留纯解析/决策函数并给 outcome 加 `failure:'disabled'`。
+- `client.js`：获取按钮始终禁用并显示双语可访问停用说明；删除 startSession/pull/onStateChange/
+  reset/retry 中自动 recover/lift 路径；`validateModels:()=>false` 在 `host.mutate` 前拒绝
+  所有排队/重试/陈旧模型意图；模型开关全部禁用，展示只取持久化 snapshot，不再用 heldModels/
+  optimistic 覆盖；Profile/CLI 仍可写。旧 marker 仅只读提示当前“不限”和拟恢复列表（明确非事故
+  认定）；`withExclusive` 显式恢复绑定所见 revision/连接代次/namespace/token/marker 内容/目标，
+  仅写一次 `set models`，冲突/未知 ACK/断线/任何变化只重读不重试，不清 marker；无 marker 的 []
+  不推定事故、不提供恢复。混版旧页面仍可通用 mutate，受控换版留 8R/发布门。
+- lib 与嵌入 runtime 由 `npm run build` 同步；真实 `node_modules` 副本下：类型检查/build 通过，
+  `v023-settings-refresh-coordinator-check` 9 PASS、`v023-settings-integration-check` 5 PASS、
+  `v023-ui-react-check` 146 PASS/0 FAIL/无 act 警告（恢复原非 lift 回归：版本精确匹配、IME/失焦
+  去重、Profile/CLI 错误/重连/ACK 对账、组件降级、双语、样式引用计数、长列表/无障碍；按只读
+  契约调整模型预期）、`v023-catalog-refresh-check` 17 PASS、其余 settings/bridge/events/refresh
+  纯检查 13/19/31/19 PASS；固定 [a] 的 Work b 零派发与 Agent b 严格拒绝已断言。显式恢复冻结
+  marker 原始内容、拒绝新旧同 token 不同目标冲突、核对 started 变化/恢复途中断线重连/同值换层
+  零写；目标用 JSON 数组+替换回调展示；生产 getCatalogInfo 返回 full:false，公开目录仅展示缓存。
+
+### Step 1 — F1 锁文件 registry 主机归一
+
+- 仅将 `package-lock.json` 146 个 `resolved` 的 `registry.npmmirror.com` 主机改为
+  `registry.npmjs.org`；版本、integrity、optional/peer 与依赖路径不变（反向映射后全对象深等）。
+- 在 npm 12.2.3、隔离 HOME/npmrc、已有内容缓存的临时工程验证：旧锁默认源
+  `EALLOWREMOTE`（负控）；新锁默认源与单次 `--registry=https://registry.npmmirror.com`
+  均完成 `npm ci`、构建、目录链接与真实 tgz 假 CLI `CHAT_OK`；旧锁默认源加单次
+  `--replace-registry-host=registry.npmmirror.com` 可安装；空缓存旧锁 `EALLOWREMOTE`、
+  新锁 `ENOTCACHED` 仅作归因负控。未验证公网、其他 npm 版本或企业代理。
+
+### Step 2a — 04a/04b 撤下两条人工维护脚本
+
+- 删除 `scripts/purge-probe-threads.mjs`、`scripts/file-existing-threads.mjs`；从
+  `package.json` 的 `files`/`scripts` 与 `scripts/verify.mjs` 白名单移除两项；更新
+  `docs/ARCHITECTURE.md`（随包清单与 bindings 说明）和 `docs/DETAIL.md`（旧包用户停用提示）。
+- 实际 `npm pack --json` 文件数由 Step1 的 31 降为 29，差集恰为两个脚本；包内
+  `package.json` 不再含两项命令。隔离副本确认旧路径/命令不可用（旧路径不存在、npm 命令
+  明确失败，无危险实现可执行）；既有合成预览/旧 pack 记录作为旧缺陷红证据保留。
+- 正常分组行为回归：运行离线 `v011-display-lifecycle-check.mjs` 与
+  `v011-aux-ownership-check.mjs`（隔离 `/tmp` 自身 pid 目录），覆盖正常 S/H、历史绑定不
+  误移、禁用展示仍提交绑定、辅助请求不参与分组；未改 PlacementManager/正常分组 RPC/产品代码。
+
+### Step 3 — 01 关闭全部 chat/非 agent 路由自动重试
+
+- `src/adapter.ts` `providerRetryPolicy()` 将 `maxRetries` 统一设为 0（内置 Work、自定义 chat、
+  省略 mode；Agent 已 0），保留 `retryableCodes` 与 CLI `willRetry` 中间帧。以普通请求
+  `server.request('turn/start', …)` 为界：派发后异常（ACK 丢失/确认超时/断线/非重试 error）
+  与 `finish.reason.kind==='error'` 两条路径均保留原 code/failure 元数据并追加提示
+  “The previous turn may have made changes. Check them before retrying.”；两条路径都按
+  `dispatched` 判断，普通回合完成后无正文的 `EMPTY_RESPONSE` 也带提示，辅助失败终态不带；
+  `ABORTED` 不追加，派发前错误/模型禁用/辅助请求/正常成功不受影响。`lib/adapter.js` 由
+  `npm run build` 同步。
+- 扩展 `probe/scripts/v020-fake-codex.mjs`（仅 fixture）：区分普通线程与 ephemeral 标题请求，
+  故障只注入普通线程；普通模拟动作落盘独立 `.actions` 持久计数；支持
+  disconnect/disconnect-once/partial/failed/failed-after-text/interrupted/ack-loss/ack-stall/willRetry 模式。
+- 新增离线 `v024-chat-retry-check.mjs`：旧构建红证据（`step-3-old-matrix.log`/`step-3-old-integration.log`）显示持续断线 3 派发/3 动作/2 重试、首次断线恢复 2/2/1 且最终成功掩盖重复，partial/failed/custom/omitted 同为 3/3/2、ack-stall 为 3 派发/0 动作/2 重试，ACK 丢失无核对提示；旧版原本不重试的 interrupted 仍为 1 派发/1 动作/0 重试。新构建 12 个 headless 臂 + 直接辅助失败/成功臂共 **14 PASS / 0 FAIL / ALL PASS**：每操作普通派发 1 次、动作≤1（`.actions` 持久文件与 trace 交叉一致）、宿主会话实际 `turn/start` 存在且 `llm/retry`=0；TRANSPORT/SERVER/UNKNOWN/ABORTED/TIMEOUT 分类如预期；PARTIAL/正文后 failed 由宿主实际 `assistant/attempt` 文本块证明；失败无持久绑定推进，正常/willRetry 成功并提交绑定，宿主实际 `session/title` 事件为 `source.kind=provider,title=CHAT_OK` 且直接辅助成功测试收到流式正文 `AUX_OK`/stop 终态；普通失败含未知结果提示，辅助失败终态（SERVER）不带提示，interrupted 保持 ABORTED 无提示。`v020-agent-route-check.mjs` 48 PASS（omitted/chat/agent 均 0）；`f0-turn-input-check`
+  69 PASS（显式重试正控）、`v020-agent-answer-check` 23 PASS（`willRetry:true` 正控）；原
+  `v020-agent-integration-check.mjs` 未修改，真实依赖副本下 23 PASS/ALL PASS。
+- 文档同步 DETAIL/ARCHITECTURE/README 双语；不修改 07c/d 生命周期，仅记录为后续联测依赖。
+
 ## v0.2.3 Flat Ledger 设置页与目录刷新 —— 已通过阶段评审
 
 > 说明：下方原有条目保留第一轮 Flat Ledger 迭代证据（旧 All/Custom 范围 UI、radio 焦点救援等）。
@@ -2165,3 +2367,245 @@ Step 2A 还更新了 `README.md` 的 `verify` 步数（17→21）、`probe/READM
 - **Astra 评审**：方案评审 `PASS WITH NOTES`，确认仅 `package.json` 变化、固定集为 12 包
   （8 个 DSH tarball 更新）、4 个本地补丁 drift、选择上游哈希方案 A、并指出原集成探针实际
   使用 rc.3 的验证缺口。上述意见已全部采纳；提交前最终复核结果另记于 PR。
+
+- Step15d 修正：turn/start ACK 后不因 running=false 丢弃已缓冲完整终帧；index starting.instance 在启动中切 bin/卸载时纳入回收；H 半关闭夹具去掉自退出，仅 host stop/stdin close 才 exit（catalog lifecycle 11 PASS）；starting 替换前补 retireStarting；H exit argv 限定。hung-handshake 热路径→迟到 settings 事件负控通过：I app-server invoke/exit 在60s前回收，catalog lifecycle 12 PASS；Astra ACCEPTED 15d（07d）。15c 产品负责人已签字批准隔离+不可续期硬限+受控回收+允许其他请求失败不自动重放+未确认保留写围栏策略；待实现/验收。
+
+- Step15c（产品签字后初实现）：appserver isolate/execution leases/drain+nonrenewable hard；index 隔离实例摘除启动新实例；adapter admission lease+ordinary ACK timeout markDirty/isolate/单次late interrupt；retire 17 PASS。full slowWork/B/C 矩阵待补。
+
+- Step15c 复核修正：pending cleanup记录独立于lease；hard stop明确隔离失败原因；onIsolated同步摘来源/清目录；starting所有权转移+closed无条件回收+accepting复用检查；普通超时late interrupt cleanup finally。retire18 PASS/p0 20/dispatch14；slowWork B/C矩阵待补。
+
+- Step15c 联合场景通过 `v024-isolation-drain-check.mjs` 3 PASS（含非法迟到 id 无 interrupt/cleanup释放）（A TIMEOUT/isolate、B旧实例正常stop、C新实例stop、A迟到ACK仅旧实例interrupt1/无重放、cleanup后旧stop1）。其余 ACK永不/非法/中断失败、B跨硬限明确失败、cancelled/aux、生命周期联合待补。
+
+- Step15c slowWork 时序强化：B在A隔离后(150ms)完成、A迟到250ms仅一次interrupt、C新实例成功；isolation-drain 5 PASS（含 invalid id/interrupt reject/hang）。
+
+- Step15c hard+sustained: B持续输出不续期150ms hard，旧明确 isolation limit stop，B一次TRANSPORT失败，C新实例ok；isolation-drain 6 PASS。
+
+- Step15c cancelled ordinary A 与 slowAux：均不 isolate/kill shared，迟到 interrupt 仅一次，B正常完成；isolation-drain 8 PASS。
+
+- Step15c confirmed-stop策略修正：hard仅 unresolved cleanup>0强杀；matching terminal才release cleanup，失败/无回复/无id保持到hard明确失败。新增 confirmed B跨hard仍stop、cleanup0/old随意B完成回收；isolation-drain 9 PASS。生产apply生命周期两组联测待补。
+
+- Step15c Work+Agent组合：Work A timeout/late interrupt精确target，Agent B旧实例正常stop，C新实例stop；isolation-drain 9 PASS。生产apply生命周期联合仍待补。
+
+- Step15c production apply lifecycle 13 PASS（step-15-production-isolation-lifecycle.log）：真实插件/adapter J slow turn/start 10s TIMEOUT isolate；旧 J app-server EOF回收exit；新 J实例目录j-model可用；保留H/I。
+
+- Step15c 复核：pre-ACK终端缓冲valid id/status后匹配release；hardDeadline固定，hard后新增cleanup立即回收（retire22 PASS）；probe时间序修正+精确B TRANSPORT isolation limit消息（iso9 PASS）。
+
+- Step15c 最后：early buffer候选终态ID集合+late listener Set匹配；probe ACK delay/hard cleanup/B跨hard/warnings精确断言（iso10 PASS）；retire22、production13。
+
+- Step15c 及 Step 15 整体 Astra ACCEPTED：confirmed-stop不误杀B、hard只回收未决cleanup、early terminal集合+ACK匹配、hardDeadline过期立即回收；iso10/retire22/production13/p020 PASS。
+
+- Step16 ModelCatalog 消费者：consumer Set+background owners+最后取消abort task；index prewarm/token background；probe shared A cancel/B success1RPC、background保留、last cancel new task succeeding、invalidate新task隔离 4 PASS（step-16-catalog-consumers.log）。
+
+- Step16 复核：cancelled task同步摘除/不提交/failure不污染、pre-abort零污染、TIMEOUT→timeout；adapter ensureFilled余预算透传使pending返回前0；appserver user abort→ABORTED。probe 4 whitelist pending=0 + unknown/turn-start pending1→2→late drain0（26 PASS）与立即重试（4 PASS）。
+
+- Step16复核：bounded剩余预算显式传入、listModels预算透传、catalog deadline abort与timeout映射、refresh(0,{signal})取消竞争；consumer8 PASS（含 real adapter listModels短预算pending abort+failure timeout）（含正常延迟目录ready、两页budget到期第二页abort+failure timeout）、retire26 PASS。
+
+- Step16（07e）Astra ACCEPTED：白名单读SDK pending清理、预算透传/死线abort、共享consumer/background/最后owner取消、timeout映射、未知写回合保留关联；consumer8、readpending/retire26及全部目录/取消/隔离回归通过。
+
+- Step17：v020-agent-integration 26 PASS（假CLI注入独立commentary哨兵PROGRESS_SENTINEL_DO_NOT_LEAK，父settlement仅含最终CHILD_OK/CHILD_FOLLOWUP_OK不含哨兵）。
+
+- Step17受影响回归：f0 69、9d 88、p0 20、v011-aux 206 PASS；chat-retry real store work-normal digest exact match 14 PASS（触发时机按17B adjust，取消/interrupt/不提交/hint断言保留）。
+
+- Step17交接派生messages/lifecycle候选夹具通过（逐帧schema、Work/Agent completed-only/prefix/replace/commentary+final、真实store digest/冷恢复threadId/day7/resume）。
+
+- Step17最后持久生命周期：adapted handoff lifecycle 增 finish后立即return不推进原磁盘绑定、Work/Agent prefix补全真实落盘冷恢复原threadId、Work非前缀draft→Answer.替换正控；messages逐帧schema；源码仅留派生base/lifecycle/messages，tmpdir自动清理。
+
+- Step19 回归 display-lifecycle139 PASS；文档同步 S3：DETAIL/ARCHITECTURE/CHANGELOG 说明统一候选未确认分类、generation锚定A、不推进成功/不移动、未知不推定失败、旧版保持schema valid并保留issue。
+
+- Step24 仓库状态异常记录：临时git实验误在共享worktree实施分支创建提交 e9abc98（test，仅.gitattributes），HEAD偏离cef36e0；主checkout未变，其余修改仍未提交。未自行reset/改历史，待负责人决定处理。24C文档矛盾与完整24A/24B验证仍未完成，Step24未验收。
+
+- Step24 24C文档修正：README中英替换旧安装段（Bundle/手工Work分步、链接仅手工、去grep与错误双插泄漏断言、明确合法insert+override/shared adapter/YAML有效层/Agent空目录正常/零路由非CLI判）；probe README分层说明+准确5独立v023。24A/24B完整验证仍缺，HEAD e9abc98异常待负责人决定，未验收。
+
+- Step24 24A完整通过：isolated temp own git+autocrlf false/true+eol crlf，1342 snapshots LF=0、README保持CRLF、checks/version/client、build后lib-current真实matches、独立outDir diff0；schema/client区负控rc1。24B部分：win32/posix路径提取、中文空格路径build、DSH_INSTALL_DIR host valid rc0/invalid rc1明确提示、缺which/zstd明确tool/PATH提示；v020 integration symlink node_modules夹具出现24/2（realpath模块隔离），真实复制node_modules后26 PASS，关闭回归，Step24未验收。
+
+- Step24 24C最后：中英README删除残留双注册/泄漏/grep旧段，明确只读注册检查vs实际安装启用修改profile；24A/24B通过，集成26 PASS（复制node_modules夹具），24C文本核对通过；Step24 ACCEPTED（24A完整checkout门禁、24B平台/缺工具诊断/集成26、24C双语修正；原生Win/Linux NOT RUN；HEAD e9abc98异常仅流程记录不改历史不阻断技术验收）。
+
+- 25B-1 ACCEPTED（entry guard49/contract24独立复跑）。25B-2 ACCEPTED（最终7 PASS负控原B复用无spawn ABORTED/turn-interrupt、正常emit后INVALID_CONFIG delta[]；独立复跑通过）。25B-3进展：新增live-model-selection.mjs选型/预算helper（20页有界/显式null/环坏行hidden effort冲突拒绝/实际派发预算）15 PASS；9a live隔离主体仍待接入，NOT RUN。25B-2复核修：g0新增--fake-path离线host臂 production apply+记录fake CLIs，7 PASS（隔离PATH；累积log切片；invalid INVALID_CONFIG允许旧exit零新spawn/method；负控移至A→B后/正常invalid前，forced getter仍B→原adapter复用活B，delta仅method thread/start,turn/start,turn/interrupt无respwan，ABORTED1907ms红；随后关闭forcedReuse执行普通`emit()`事件触发B退役，normal invalid INVALID_CONFIG4ms delta[]有界；final normal22零violations；normal全程零dispatch；C慢启动切D旧迟到不服务）；verify-plan settings-live-host-arm实际接入，schedule probe65 PASS；--live仍disabled NOT RUN。
+
+- 25B-3初版：live-model-selection.mjs选型/预算helper15 PASS；9a live主体接preflight/独享mkdtemp+显式来源auth复制非链接、真实codexCliVersion、每新实例先分页选型再adapter、turn/start请求点预算硬限制、stop等child exit、SQL错误throw、cleanup/信号、budget<3入口拒。contract25/entry49/selection15回归通过。仍缺9a完整假进程入口测试与评审，真实live NOT RUN。
+
+- 25B-3复核修：生产9a恢复显式BLOCKED（requireAuth缺登录拒；budget<3拒2；合法也2 zero root/CLI），live提取内部module；隔离/清理前移+outer try/finally+立即断言throw+flush.ok+SQL路径/throw+CWD/logger；selection补shared deadline/每页remaining/displayName+default effort/metadata一致性/blank cursor，20 PASS；contract25 PASS。仍缺9a完整假CLI/真实sqlite矩阵与验收，live NOT RUN。
+
+- 25B-3再修：selection remainingMs透传；runner独立子进程最小env白名单+HOME独享+env完整恢复；activeServer统一有界stop/waitForTermination，外层finally/信号/异常均先停子进程再清根；auth missing/symlink/empty双拒。contract29 PASS；新isolation probe5 PASS（注入FAKE_API_KEY不入子进程，version/handshake失败清根恢复env）；selection20 PASS。完整假CLI+真SQLite矩阵留下一子项，live入口仍BLOCKED/NOT RUN。
+
+- 25B-3清理竞态修：stopActiveServer共享单Promise，信号/finally/adapter catch共等；仅processTerminated确认后才清activeServer/根，未确认设cleanupBlocked保留根且signal exit1；outer finally传播stopError。isolation probe增SIGTERM hung model/list：stdinClosed后450ms退出期间root仍存在，runner exit143且真实exit后才清根，**6 PASS**；contract29/selection20。完整假CLI+sqlite矩阵仍下一子项，live BLOCKED/NOT RUN。
+
+- 25B-3b：新增9a-fake-cli.mjs（真实node:sqlite临时DB+协议）与v024-9a-filing-entry-check 9 PASS：正常三回合3 distinct thread+3 turn/ALL PASS/隔离HOME；hidden/truncated page/effort mismatch exit1零thread/turn；首turn RPC失败≤1dispatch；DB错配exactly1dispatch；TurnBudget第四拒绝；A/B并发互斥homes/roots0/sentinel intact。复核修：fake CLI DB前强验control/fixture/CODEX_HOME/argv，缺失/错拒绝exit2无DB；记录initialize/thread/turn元数据+auth SHA256；normal空首页→次页，逐实例选型先于thread/turn，模型/effort/version/hash精确；effort负控改合法high/default high批准low；首RPC故障恰1派发命中error；共享guard请求包装第四次0传输；A/B验证实际hash/metadata；矩阵 **11 PASS**。README/probe README/DETAIL/CHANGELOG同步g0 fake-path开放但真实lifecycle/9a live仍BLOCKED/NOT RUN。Step25 ACCEPTED（隔离/假进程范围：矩阵11、isolation6、contract29、selection20、entryguard49、schedule65独立复跑；AGENTS/MAINTAINER GUIDE同步g0 fake-path可跑但真实生命周期/9a live仍BLOCKED/NOT RUN）。
+
+- Step26B candidate-evidence：新增 scripts/candidate-evidence.mjs + npm run candidate:check（strict --expected-sha full40/--output-dir absolute仓库外新目录；只读Git根/HEAD/status -uall/版本/client嵌入/tracked lib与独立编译集合字节；之后build/typecheck/probe-index/schedule/实际npm pack F3/保存tgz+manifest/末态复查；失败保留FAIL证据）。隔离temp repo正控PASS actual tgz sha256 matches/manifest32/offlinePASS others NOT_RUN；负控 wrongsha/dirtyhidden/clientdrift/libbyte/stalelib/delsrc均预构建或独立编译拒；legaladd添加src+lib提交通过。CONTRIBUTING/DETAIL/CHANGELOG更新实现状态。Step26 ACCEPTED（Astra复核候选11阶段/离线子集PASS四层NOT_RUN、实际tgz sha256/207013B/32文件、边界零落盘、临时清理/缺lib/构建漂移负控）。
+
+- Step26B复核修：output-dir canonicalize nearest existing parent realpath+tail，拒绝词法..internal与外部symlink父目录解析进repo，拒绝时零创建（rc2）；两处独立编译用mkdtempSync专属目录并在finally成功/失败清理（pack-lib-*此前泄漏修）；offline层诚实保持NOT_RUN，另列selectedChecks.offlineSubset=PASS；正控PASS；负控missing committed lib→independent-compile FAIL；干净提交构建脚本产生generated-extra.txt→end-state-recheck FAIL；boundary两者rc2 no writes。DETAIL/CONTRIBUTING更新。Step26 ACCEPTED（Astra复核候选11阶段/离线子集PASS四层NOT_RUN、实际tgz sha256/207013B/32文件、边界零落盘、临时清理/缺lib/构建漂移负控）。
+
+- 28B-1 consumed-surface：codex-schema新增REVERSE_RESPONSE_SCHEMAS十方法映射+REVERSE_METHODS派生；createConsumedSurfaceValidator绑定显式候选v2/full/v1Init/ServerRequest/10 reverseResponses/JSONRPCError（缺失即TypeError）；legacy请求/响应/通知validator保留independent88；validateInitializeResponse、validateServerRequest、validateJsonRpcError(full frame)、validateFullNamed、validateReverseResponse(ID/result-error互斥/六精确拒绝/schema校验/四unsupported固定JSONRPCError)；新 v024-consumed-surface-check **9 PASS**（legacy88、10请求schema、6 result精确+schema、4错误、错误ID/双字段/批准/伪造成功/凭据/非法fixed错误拒、v1 init optional/type/missing、JSONRPCError、candidate缺失绑定/unknown reverse）。复核修：constructor强验reverseResponses十项自有属性schem对象非null（漏/空/null拒）；validateReverseResponse用isDeepStrictEqual、frame顶层仅id/jsonrpc/result/error防accessToken夹带、error仅code/message防data.accessToken、requestId必须有效且存在；probe实际用CodexAppServer+Step27 fake采集10known请求/响应逐ID配对，经独立文件及完整聚合定义两路验证；unknown/constructor/proto仅JSONRPCError不计消费方法；负控data token/top token/missing id/缺空null schema；**11 PASS**。Astra独立复跑11 PASS/legacy88/B候选缺失/凭据夹带/缺ID/字段换序全通过，28B-1 ACCEPTED。28B-2待做。
+
+- 28B-2初版：新 consumed-surface-diff.mjs（canonical object-key/array-order保留；description-only strip仅注释不伤properties.description；JSON pointer resolve/local refs；forward13/12/6+full InitializeResponse/JSONRPCError/10 reverse branches/reverse responses单文件+full aggregate+transitive reachable局部引用；FAIL/REVIEW/description分类与stable ids；missing ref/forward type/enum removal/method rename/single+multi reverse break/init UA break/new unknown branch optional extension/description-only/business description/reference missing）。probe v024-consumed-surface-diff-check **13 PASS**（step-28b2-diff-check.log）。audit接线load候选+baseline surface、合并errors/review items输出status/fail/review/description。仍缺handoff fake-generator实际11变体两树运行/描述差异报告完善/评审。
+
+- 28B-2复核修：audit loadSurface补jsonRpcError/clientRequest/serverNotification；diff模块比较full roots ServerRequest/ClientRequest/ServerNotification/JSONRPCError及standalone JSONRPCError/ServerRequest；methodBranchList数组检测重复FAIL/移除改名FAIL(含ClientRequest expected)/新增REVIEW且不再Map折叠；跨文档forward/v2及transitive candidate-only refs解析；anyOf/oneOf按title/ref/type对齐递归（兼容optional REVIEW，真实破坏FAIL）；旧definition/schemaImpact/changedMethodBranches改canonical strip description比较避免描述假REVIEW；audit接入28B-1 validator+真实采集reverse-serialized-samples.json校验候选standalone/full aggregate合法帧及v1 init；diff probe增至 **21 PASS**（新增JSONRPCError required/full ServerRequest branch required/v2 desc-only/dup branch/independent unknown branch/ClientRequest rename/anyOf optional等）。实际handoff fake-generator端到端矩阵仍待运行。
+
+- 28B-2实际audit矩阵：修审核样本known membership代替ID、合法四字段init sample双路、v2/clientRequest/serverNotification reads actually classified、known请求/响应唯一配对独立+full aggregate逐项校验、braces显式。临时复制handoff fake-generator跑真实audit：base rc0 PASS 88/88 desc0；description v2 annotation rc0 PASS review0 desc2；review optional field rc0 PASS_WITH_REVIEW review3；forward/reverse/reverse-consistent/initialization/clientrename rc1 FAIL。未改handoff原件/基线。diff probe21 PASS。
+
+- 28B-2再修：forward separately比较v2定义与full嵌套v2定义（缺省两端缺失跳过但删除仍FAIL）；v2 ClientRequest/ServerNotification执行分支重复/已消费必填与方法校验；unknown合成样本不再被判ERROR，候选新增合法分支由分类器列REVIEW。真实audit复跑：base/description rc0 PASS；review rc0 REVIEW3；v2dupbranch/v2branchrequired/fullv2required rc1 FAIL；unknownbranch rc0 REVIEW2。diff probe21 PASS。
+
+- 28C（U1b）实现：src/appserver.ts可选onInitializeResponse(raw result)在alive前调用、observer throw走stop/startup失败；新 handshake-validation.mjs：v1 InitializeResponse+full aggregate双schema Ajv、四必填非空string、UA首产品token严格X.Y.Z等于binary version（拒rc后缀/前缀碰撞，允许正常平台后缀）；b0接observer真实capture raw并校验，日志仅字段名/productVersion不放home/raw；audit允许DSH_UPGRADE_CANDIDATE_ROOT使用orchestrator共享temp且只清自有workdir；upgrade:check建立candidateRoot L0生成保留至L1、digest比对、传DSH_UPGRADE_CANDIDATE_SCHEMA_DIR、结束清理；audit ownWorkdir scope修复。probe handshake **11 PASS**（valid+optional、四字段missing/type、rc/substr版碰撞、schema v1/full破坏、b0 valid/invalid/renamed、no observer生产UA回归）；full upgrade:check fake-generator base实际L0→L1同一candidate tree：initialize handshake ok product0.179.0/SMOKE PASS/L0=PASS(fixture) L1=PASS(fixture) L2/L3 NOT_RUN/promotionReadyfalse/CHECKS PASSED — PROMOTION NOT READY rc0。28D待做。
+
+- 28C复核修：handshake validation强制full aggregate存在（缺失schema-missing）；L0 audit阶段result携带candidateVersion，orchestrator读取并env DSH_UPGRADE_EXPECTED_VERSION传L1；b0校验binary version===expected env且raw UA版本===binary；L1 stage结果candidateVersion须与L0 exact一致；candidateDigest在L1前检查且L1结束后再次digestTree一致；audit DSH_UPGRADE_CANDIDATE_ROOT必须存在且空目录防覆盖；b0删原始UA输出/旧includes，仅running/字段/productVersion，安全错误category；probe增至 **15 PASS**（sentinel平台后缀不输出、expected版本不符拒、缺full拒、非空candidate根拒等）；e2e L0→L1仍rc0 CHECKS PASSED—PROMOTION NOT READY。
+
+- 28C再修：loadHandshakeSchemas在启动候选进程前冻结v1+full schema快照，validate observer只用内存snapshot（磁盘临时替换无效）；b0非Handshake错误仅输出固定safe category/name，不输出raw error.message/home；version-binding错误用HandshakeValidationError安全类别；orchestrator L0 readStageResult移入统一try/catch只读一次，missing/corrupt→ERROR2且后续NOT_RUN有summary。probe增至 **19 PASS**（snapshot authoritative mutation、RPC error HOME_SENTINEL no leak stdout/stderr/stage、missing/corrupt stage structured ERROR2）；e2e rc0仍L0/L1 PASS fixture/promotion false。
+
+- 28C最后时序：b0把loadHandshakeSchemas/snapshot移到codexCliVersion(--version启动候选进程)之前；fake在--version时同时放宽v1+full required strictFixtureField并在app-server启动前恢复，b0使用pre-version strict snapshot仍拒rc1（旧序会读widened snapshot假绿）。handshake probe **20 PASS**；Astra独立复测合法握手/版本阶段扩宽schema恢复仍rc1/RPC脱敏/缺损坏L0 ERROR，28C ACCEPTED。
+
+- 28D初版：新 protocol-adoption.mjs：manifest v1身份(baselineSha/candidateSha40)、candidateBinary realpath/version/source、generationArgs、trees(codex-schema/app-server-ts digestDirectory count/sha256算法)、baselineAnchor、candidateAnchor、stages/requiredStages/reviewResolutions、approval绑定fingerprint；computeAdoptionEligibility复用assembleUpgradeResult promotionReady+identity(SHA/tree digest)+审批逐字段绑定+anchor-tree匹配（不信任输入bool）；prepareStagedAdoption在tmp独立staging复制两树+候选anchor、逐树digest+checkCodexAnchor全过后返回STAGED/targetModified false，不改target/repo；第一树后/before-anchor可注入中断丢弃staging。probe v024-protocol-adoption-check **14 PASS**：positive/reuse identical、added/deleted/renamed/changed/residual、same version count diff content拒、unresolved REVIEW、missing/old-fp/empty-evidence approval、缺失L2/fixture/unknown不eligible、bad candidateAnchor拒、中断target旧树/旧anchor字节不变、repo baseline/anchor无变化。复核补：audit新增显式 `--evidence-dir`（仓库外新目录）留存实际生成两树+manifest.json（候选binary realpath/version/source、generationArgs、trees digest、baselineAnchor、candidateAnchor、L0 stage source/status、approval null adoptionEligible false；只清自有临时workdir）；实测temp fake-generator base rc0 evidence含app-server-ts/codex-schema/manifest：v1 version0.179.0 source fixture L0 PASS adoptionEligible false approval false。CODEX-UPGRADE处旧rm-rf/mv示例替换为证据留存→审核→prepareStagedAdoption→人工更新，禁止先删旧树。probe14 PASS；待评审。
+
+- 28D复核修：eligibility增binary.source必须real、candidateBinary.realpath非unknown absolute、baseline/candidate full40不能伪null、generationArgs两条有效、stages非NOT_RUN全部candidateVersion===binary.version、requiredStages含L3未跑拒绝；candidateFingerprint绑定stages/requiredStages/reviewResolutions；approval旧指纹失效；artifact tree assertRegularTree拒symlink/nonregular（digest/create/prepare）；audit evidence-dir用canonical realpath边界拒repo/..internal/外部symlink/父文件rc2零写；实际binary realpath经which+realpath、无Git identity null不写零；L0 manifest保留changedDefinitions；证据留存失败置ERROR2；probe增至16 PASS；边界负控rc2零落盘；此前实际retention base rc0仍通过。
+
+- 28D最后：createAdoptionManifest接受requiredStages默认L0-L2并union最低+存manifest，输入含L3未跑即不eligible/staged；validateGenerationArgs严格2命令各一职责：command===candidateBinary.realpath、json含app-server generate-json-schema --experimental --out path、ts含app-server generate-ts --out path、非空token；空args/重复JSON/错binary拒。probe增至18 PASS。
+
+- 28D最后生成参数：validateGenerationArgs匹配规范序列 exact JSON 5 tokens [app-server,generate-json-schema,--experimental,--out,value]，TS 4 tokens [...,generate-ts,--out,value]，--out唯一、值非空且不以连字符开头；新增负控 `--out --experimental` 与 `--out --out` 均ineligible；probe **19 PASS**。
+
+- Step28D ACCEPTED（Astra独立复测生成参数两反例拒/合法STAGED/L3/审批/来源/symlink；probe19 PASS/index157）。Step28整体通过，验收范围协议审计与采用机制非真实采用资格；真实CLI/模型/锚点未动。
+
+- Step29A初版：shared readCatalogPages + select refactor（20 PASS）；b0 capture actual catalog batch、replay独立终止/页数、raw row独立投影vs catalog.current/resolve、visible>0、完整/显式null；手handshake probe20 PASS。e0/29B、9b/i7/29C及正式分页变体矩阵待做；真实CLI/模型NOT RUN。
+
+- 29A补充实际b0 catalog-repro变体：known rc0 expected2/actual2；empty-first rc0 expected1/actual1（多页捕获终止独立投影）；other-models rc0 2/2；cycle rc1 MODEL_SELECTION；21 rc1 MODEL_SELECTION。handshake probe20/selection20保持。仍缺全hidden/空/缺cursor/重复冲突等定向矩阵与29B/29C。
+
+- 29A正式定向矩阵：handshake fake CLI支持controlled pages；新 v024-b0-catalog-pages-check **9 PASS**：hidden-then-visible rc0、all-hidden rc1、empty-complete rc1、RPC error rc1、missing cursor rc1、blank cursor rc1、duplicate conflict rc1、exact20 pages rc0、21 pages rc1；连同catalog-repro矩阵known/empty-first/other-models rc0/cycle/21 rc1及selection20/handshake20。待29A验收，29B/C待做。
+
+- 29A复核修：b0 raw row必须id/model trim非空、displayName trim、hidden bool、efforts array（允许空数组，无档位独立断言default无/reasoning缺省、不套live严格选择）；b0顺序消费capturedPages并逐页核对cursor（非find），校验replayIndex===captured count；exact20页要求captured RPC=20，21页readCatalogPages第21前抛page-limit且RPC≤20；新增CatalogSmokeError安全分类 catalog-empty/all-hidden/rpc-error/invalid-cursor/cursor-cycle/page-limit/malformed-row/duplicate-conflict/projection-mismatch/rpc-count-mismatch→failure=`catalog-failed[<category>]`同步StageResult。pages probe增至 **12 PASS**（含no-effort rc0、hidden/empty/RPC错/missing/blank/dup conflict/missing id/blank model/20/21、hidden-then-visible RPC count2）；handshake probe20保持。
+
+- 29A最后：新 b0-projection.mjs resolvedMatchesExpected显式核对id/name/efforts/defaultEffort（无档位必须reasoning缺省），b0使用并补low→high defaultEffort篡改反向负控；hidden filter改r?.hidden防null行TypeError；missing supportedReasoningEfforts在efforts.includes前判defined；null行/missing efforts均归类catalog-failed[malformed-row]。pages probe增至 **15 PASS**。
+
+- 29A ACCEPTED（Astra独立复测默认档位篡改/投影漏行拒projection-mismatch、null/missing efforts→malformed-row、empty-first RPC2、21页RPC20、无档位通过；pages15 PASS/index159）。29B待做。
+
+- 29B初版：e0去掉gpt-6.1-terra/low固定期望；codexCliVersion(bin)替代anchor版本；catalog entries第一条动态id/name/efforts/default；cold resolve断言动态+no-effort reasoning缺省；单模型用合成syntheticDisallowed并注明缺第二真实覆盖；多模型用all[1]反控；zero-visible明确FAIL exit1；新 e0-policy-comparator defaultPolicyMatches + reverse stub测错default/缺失expected/no-effort带reasoning拒；新 v024-e0-policy-fixtures-check：alternate rename/default high rc0 synthetic note、no-efforts rc0、zero visible rc1、multi m2第二真模型、comparator stubs。e0仍在verify-plan BLOCKED，未真实CLI/模型。
+
+- 29B复核修：e0从捕获原始model/list分页独立构造expected（readCatalogPages顺序replay，无captured RPC分类，malformed/conflict/partial nextCursor拒绝，zero visible显式按complete分类；visible raw rows对照catalog.current及resolvedMatchesExpected）；两次cold resolve均独立精确校验；禁用拒绝仅认error.code===MODEL_UNSUPPORTED；synthetic ID循环避让真实碰撞。入口mutant负控：resolve default high→low拒绝、second cold name/default错拒绝、SERVER+switched off message伪装被拒、ensureCalls=0漏热拒绝；fixture另测incomplete missing cursor rc1、原始model名等于旧synthetic时自动_x rc0。e0保持verify-plan BLOCKED。
+
+- 29B最后：e0对同model同签名重复行（同页/跨页）continue去重，不push independent visible；synthetic循环用seen.has避让；probe新增same-page/cross-page duplicate rc0 visible1正控。
+
+- 29B ACCEPTED（Astra复测同页/跨页相同模型去重visible1、冲突拒、synthetic避让hidden模型、错误投影/码伪装/漏热身负控/索引161通过；e0仍BLOCKED）。29C待做。
+
+- 29B ACCEPTED（Astra复测同页/跨页相同模型去重visible1、冲突拒、synthetic seen避让隐藏/真实模型、错误投影/码伪装/漏热身等入口mutant负控；e0继续BLOCKED）。29C待做。
+
+- 29C初版（部分）：live-model-selection增 selectFirstVisibleModel完整行校验/default一致/重复冲突/hidden跳过/全hidden拒/无effort缺省；selection probe24 PASS。i7改readCatalogPages完整分页+selectFirstVisibleModel first visible+TurnBudget2+guardTurnRequests；9b改readCatalogPages+selectFirstVisibleModel+TurnBudget1+guard；9b启动detail去raw UA。真实live仍NOT RUN。尚缺完整fake CLI/入口序列零派发矩阵与预算/失败控制验收。
+
+- 29C进展：compat-fake-cli派生（rollout_path列+文件、prompt COMPAT_OK/PONG1/PONG2、隔离校验放宽），9b --live在隔离fake env下11 PASS（COMPAT_OK、SQLite/DSH group/rollout）；i7 --live在显式fake env下12 PASS（完整 model/list→thread/start→turn/start→thread/resume→turns/list→turn/start、exact PONG1/PONG2、turn count2）。**事故记录**：同shell循环中环境变量只前置到9b命令，首次i7误用默认真实CLI/账号跑了两轮PONG（12 PASS）非本任务授权有效证据；已记录incident，不导auth/不再真实调用，有效fake证据为后续显式env run。selection24 PASS。29C负控fake矩阵/失败控制/段落未完成。
+
+- 29C负控补充：显式fake env下9b/i7 empty-visible与all-hidden均rc1且RPC trace仅initialize+model/list零thread/start/turn/start（step-29c-negative-catalog.log）。仍缺9b/i7入口授权/来源预检（当前仍createIsolatedCodexHome默认auth fallback）及更多分页/失败/预算入口负控，29C未验收。
+
+- 29C入口契约：createIsolatedCodexHome增explicit source override；9b/i7 --live改preflightLiveStart requireAuth（--authorized-by/--budget-turns, DSH_CODEXCLI_PROBE_SOURCE_HOME abs readable, auth regular nonempty, absolute CODEX_BIN executable, 9b tools sqlite3通过），错误rc2无启动；9b TurnBudget min(budget,1), i7 budget实际限制。compat fake修--version在CODEX_HOME guard前。显式fake env正控9b11 PASS/turn1、i7 12 PASS/turn2；budget1 i7 rc1 turn/start1；empty9b/allhidden i7 rc1仅init/modellist；缺authz/缺source auth rc2零启动。
+
+- 29C复核修：i7 budget<2 preflight rc2；expectedSequence动态`model/list × paged.pageCount`保留业务后缀；firstTurnVerified gate仅首轮stop+PONG1才发第二轮；pre-dispatch gate核对firstThreadId/firstTurnId/resume结果/latest completed匹配，second turn/start不满足直接throw不发RPC；首个thread创建后拒replacement thread/start绕过；9b answer必须精确COMPAT_OK。compat fake增syntheticSource marker+显式test root/CODEX_HOME前缀、failTurnsList/mismatchTurnLatest/control.answer/missingCursor。矩阵：9b wrong rc1 FAIL1 turn1；i7 empty-first rc0 PASS12 pages2 turn2；failTurn rc1 turn1；failTurnsList rc1 turn1；mismatch id/status rc1 turn1 gate1；cycle/missingcursor/baddefault rc1仅init/modellist；budget1 rc1 turn1。证据negative-catalog/9b-fake/i7-fake logs。
+
+- 29C最后两项：9b/i7在任何--version前创建隔离probeHome并保存/恢复原env，白名单仅PATH/HOME/USER/LOGNAME/SHELL/LANG/LC/TMPDIR/TEMP/TMP/V024_，设HOME/CODEX_HOME到probeHome后再codexCliVersion；app-server继承同隔离env；cleanup后恢复env。i7预算固定TurnBudget(2)（不随请求budget>2放大），budget<2 preflight rc2零子进程。新v024-live-entry-isolation-check显式逐子进程env夹具 **6 PASS**：9b/i7version+server HOME/CODEX_HOME均隔离、UNRELATED_SECRET未出现在child envKeys；i7 empty-first 2pages/2turns；budget1 rc2零invoke（旧rc1证据标注superseded）；budget3仍只2turn；TurnBudget2第三dispatch throw；failTurnsList仅1thread/1turn。
+
+- 29C收口：9b/i7 codexCliVersion移入try/catch，版本非零或非法版本时probeHome.cleanup()+恢复env再抛出；扩大隔离夹具覆盖四组合：9b/i7 × (versionFail/非法版本) rc1且临时codex-cli-9b-/i7-目录均无遗留；9b self-test旧标签改`the answer carried the exact requested text`并新增non-empty wrong answer self-test拒绝；CODEX-UPGRADE同步显式 --live --authorized-by/--budget-turns、source/abs CODEX_BIN、无默认auth回落、version前隔离环境。isolation fixture全部PASS。
+
+- 29C ACCEPTED / Step29整体验收通过（Astra复测version失败4场景无auth残留、9b self-test rc0空/错正文负控、i7预算不足rc2零启动/正常两轮、docs/index163/diff-check；事故两轮独立披露不计验收）。e0调度/upgrade:check --live仍BLOCKED。下一步Step30。
+
+- Step30A初版：共享dsh-runtime-source.mjs配对解析（realpath/安装归属/modules marker/版本exact）；check-versions --host与v020实际入口改调用并打印canonical身份；v024-dsh-source-check 12 PASS（A+A/仅bin/中文空格symlink通过，同版A+B/仅B根无自有bin/孤立D bin/错版本/缺入口拒，实际两入口A+B无headless/检查且A+A身份一致）。ASAR仍保留旧check-versions fallback待补；30B/30C待做。
+
+- 30A复核修：resolver不再以目录包含判同源，解析实际 wrapper entry（Desktop已知dsh-purge wrapper/resources/app[.asar]/app.asar.unpacked/app dsh；其它shell仅单一静态exec绝对target可递归；未知wrapper拒），从实际entry realpath/virtual nearestModules推导root，要求等于显式installRoot；modules symlink realpath归B拒A；require dsh+dsh-llm package versions全部与launcher exact一致；expected baseline check-versions传入；v020删resolver后重复--version spawn，统一使用resolver version/dsh/dsh-llm；check-versions去掉.asar旧fallback并支持virtual ASAR installed read。fixture18 PASS：nested nested/bin+outer拒、wrapper exec B拒、A modules→B拒、合法Desktop分离launcher app/dsh正控、ASAR虚拟正控+错根拒、原矩阵/A+B实际入口拒绝/A+A身份一致。
+
+- 30A复核2：wrapper不再凭marker/无exec shell当叶；Desktop必须known entry assignment + 唯一exec模板（executable/entry/$@，拒注释+exec B）；普通shell仅单一静态绝对exec可递归，未知无exec直接调用B拒unprovable-entry；ASAR组件匹配仅精确`.asar` segment，不把asar.unpacked当归档；packageInfo分别realpath dsh与dsh-llm package.json并要求各自在proved installRoot/node_modules/@deepseek-ai/<name>内，输出packageOrigins；两入口log补entryRealpath。probe21 PASS（新增shell无exec调B拒、仅dsh-llm symlink到B拒、marker伪注释exec B拒；Desktop/ASAR/unpacked兼容逻辑、原矩阵保持）。
+
+- 30A最后ASAR：check-versions不再indexOf .asar，直接复用resolver runtimeSource.asar{archive,inner}/PACKED；Desktop wrapper区分shell `[ -f "$entry" ]`模板（仅existsSync真实文件）与direct virtual模板（virtualExists）；ASAR+unpacked+app/dsh共存时shell选unpacked，fake executable实收entry与resolver一致且unpacked root接受、声明app.asar root拒；unpacked only由resolver/check-versions --host正常输出无ENOENT；direct虚拟ASAR正控保持。nested夹具改真实内嵌。probe24 PASS。
+
+- 30A最后direct模板：无-f known wrapper必须唯一静态entry=赋值，展开$resources后必须等于三个允许Desktop cli路径之一且virtualExists；不遍历布局；多/未知赋值拒。共存app.asar+unpacked+app/dsh且direct模板明确entry app/dsh：fake argv收到app/dsh cli.js与resolver entry/root一致，app/dsh root接受，声明app.asar root拒mixed-source；带-f模板仍按真实FS选unpacked。probe26 PASS。
+
+- 30A ACCEPTED（Astra核对26 PASS并独立复验三布局共存direct赋值app/dsh与fake argv一致、错ASAR根拒、unpacked正确；30B下步）。
+
+- 30B初版：tarballDeclarations扩展同一次解包输出declarations+required runtime原始字节SHA256；检查实际tar runtime每文件逐项等于verified-compat installedRuntimeFiles（不等/缺文件FAIL）；checkV020Dependencies在WANT_HOST非ASAR目标安装root实际dynamic import storage-domain、typert-protocol、zod，验证defineDomain/domainTable最小注册、Remote/RemoteError/TypertRemoteService导出及RemoteError构造、zod schema parse，并记录实际packageJson/entry来源；ASAR标记behavior NOT_RUN。真实离线check-versions --offline rc0 version guard ok（12包/25 paths runtime digest通过）；合成目标host复制all @deepseek-ai+zod+最小marker dsh packages，check-versions --host rc0 version guard ok，runtime dependencies behavior PASS记录三package/entry真实路径。尚未固化完整30B负控脚本（安装漂移/strict、同步篡改、metadata-only/缺导出/降版等）及文档，待评审。
+
+- 30B复核前夹具：新v024-runtime-guard-check **10 PASS**：base offline同tar声明+runtime digest通过；manifest runtime hash篡改但tar不变FAIL；合成完整目标host实际加载/使用三依赖PASS打印origins；installed单独drift默认rc0 informational/strict rc1；缺storage关键导出FAIL；storage metadata-only无entry FAIL；typert metadata-only FAIL；zod metadata-only FAIL；storage降版FAIL；缺必需cordis lib FAIL。真实host未启动（合成root从repo node_modules复制+最小marker）。
+
+- 30B复核修：runtime manifest完整性移出WANT_HOST（installedRuntimeFiles缺失/keyset不符/缺文件/额外键/摘要格式均FAIL）；依赖加载改目标cwd子进程真实ESM import.meta.resolve(package name)+dynamic import，各entry realpath必须位于target host install root内，真实exports解析，storage/zod/typert最小使用且调用Remote decorator；fixture依赖路径从createRequire当前项目解析不再硬编码；新增missing runtime record、删除storage exports根subpath保留其他、zod symlink回repo、Remote导出调用抛错四负控；probe14 PASS。
+
+- 30B最后：target子进程真实调用 Remote({resources:{session:reader}})，手动以public instance method context(name=read/private=false/static=false/addInitializer)应用装饰器，执行initializer，然后 remoteMethods(instance)验证method=read且resources.session读取器生效；fixture负控改工厂返回function但应用时抛错，确被active apply捕获；更新check-versions头注释去掉rc.1/rc.2与直接运行即严格旧说法；probe14 PASS。
+
+- 30B ACCEPTED（Astra核对14 PASS并独立合成宿主依赖加载/Remote注册、装饰器应用抛错/exports/仓库串用/缺runtime清单拒绝；头部说明修正；ASAR行为NOT_RUN不计通过；30C下步）。
+
+- 30C初版（未验收）：check-versions/v020加--candidate-host/--expected-version/--install-dir显式解析与冲突/缺失/重复/相对路径/缺DSH_BIN预检rc2；候选走共享resolver expectedVersion显式并标CANDIDATE not formal approval；v020跳过正式baseline版本相等，check-versions跳过harness baseline断言并输出candidate separation；四项参数预检已实测rc2。尚未C+C非基线合成正控/formal隔离/不变断言/fixture/评审。
+
+- 30C进展：合成C+C host（复制@deepseek-ai+zod，dsh/dsh-llm/agent-preset/base/headless版本改0.3.0-rc.5，launcher rc.5）v020 --candidate-host --expected-version 0.3.0-rc.5 --install-dir合成root，显式unset继承DSH_INSTALL_DIR：输出CANDIDATE source version rc.5并继续进入现有合成setup（fake dsh runner exit0；后续真实子agent断言因合成无真实运行FAIL/rc1，未当正式通过）；证明候选非基线能过同源/版本门进入setup，fixture结果不批准采用。未真实host/CLI/model。仍缺formal C+C拒绝、check-versions候选正控、immutable snapshot断言、可执行夹具/评审。
+
+- 30C进展：runtime-guard portable fixture增3 candidate assertions（总18项）：合成C+C版本改rc.5/launcher rc.5，v020 --candidate-host --expected-version rc.5 --install-dir host → 输出CANDIDATE source version rc.5+CANDIDATE runtime并实际进入合成setup（fake isolated runtime status0）；formal v020同host rc.5在resolver版本绑定前拒version-mismatch且无setup；候选运行前后 verified-compat.json/probe anchor/package.json bytes不变。v020日志candidate basename not baseline。未真实host/CLI/model。
+
+- 30C评审：CHANGES REQUESTED（Astra复验check-versions rc.4候选rc0、rc.5候选rc1、rc.5 formal rc1；候选差异须分级而非直接沿用正式相等：dsh-llm installedVersion、tarball spec仍对照清单该not候选、engines下界差异等PASS_WITH_REVIEW逐项记录/adoptionEligible=false；实际runtime drift候选逐项REVIEW strict仍FAIL；缺必需包/入口/导出/加载关键行为必须FAIL；现有候选夹具日志含22 FAILED仅证进入setup不证集成成功，应核验明确PASS行+假launcher headless记录及模拟业务失败非零；结果source来自实际证据fixture/real/unknown；最小矩阵及文档识别→比较→评审→联测→采用）。未完成，30C不ACCEPTED。
+
+- 30C部分修：check-versions候选差异分级candidateDifferences（harness/pkg installed版本与baseline差、runtime字节drift、engines lower bound差）→ rc0仅输出`CANDIDATE REVIEW {source,expected,actual,differences,formalCompatibility:false,adoptionEligible:false}`；reviewedTarball.spec固定entry.installedVersion不用候选；硬失败仍problems。fixture新增check-versions候选C rc.5输出CANDIDATE REVIEW/source fixture/differences dsh-llm+engines/adoption false正控；修复fixture shallow clone损坏storage exports；v020 candidate明确PASS行核验；总19项PASS（内嵌v020后续业务FAIL仍存在，不当作集成成功）。仍缺headless实际调用trace、结构化StageResult、docs、错误/混源零headless全矩阵待评审。
+
+- 30C证据修：v020 candidate输出CANDIDATE EVIDENCE JSON（source由DSH_UPGRADE_FIXTURE决定fixture/unknown、expected/actual、root、differences、formalCompatibility:false、adoptionEligible:false），不再固定自评evaluation fixture；fake launcher记录每次args/pid到trace，fixture核验13次实际headless调用args（--profile headless --patch），均version rc.5；模拟host业务失败flag让launcher exit7，candidate v020子进程非零/FAIL且无ALL PASS，不采用；check-versions candidate REVIEW输出differences包含dsh/dsh-llm/engines且adoptionEligiblefalse/source fixture。top fixture全PASS（内嵌v020后续真实断言仍FAIL为fixture预期，候选集成成功未宣称）。
+
+- 30C最后：checkV020Dependencies候选模式installed > local且合法parse→candidateDifferences REVIEW（同步升级storage-domain/typert rc5经behavior PASS后记REVIEW），降版/非法/缺件/加载失败仍problems；v020最终新增`CANDIDATE FINAL` JSON status PASS_WITH_REVIEW/FAIL、source actual、expected/actual、failures、formalCompatibility:false/adoptionEligible:false；fixture fake launcher改为--version始终成功，failFlag仅headless exit7，失败负控断言新增headless13、明确FAIL isolated行、FINAL status FAIL、非零无ALL PASS；docs/CODEX-UPGRADE新增识别→比较→评审→联测→采用。fixture candidate含storage/typert rc5升级REVIEW断言top PASS。
+
+- 30C最后原12包版本分级：installed vs entry.installedVersion不等时须candidate且installed/baseline均合法parse且installed>baseline才REVIEW，否则hard problem；新增fixture负控dsh-settings缺version FAIL、dsh-session降rc.3 FAIL；候选storage/typert合法升级REVIEW正控保持；top fixture PASS。
+
+- 30C ACCEPTED / Step30整体通过（Astra独立合成rc.5：dsh-settings缺version rc1硬失败、降rc3 rc1硬失败、升rc5 rc0 REVIEW；核对业务失败/13 headless调用/正式拒绝/docs；验收仅门禁机制不代表批准采用；真实host/model/ASAR behavior NOT_RUN）。下一步Step31只读设计原型。
+
+- Step31 R2只读原型：新 v024-r2-readonly-prototype.mjs（不接生产/无写接口）四纯函数inspectFixedTool/eligibleModels/inspectSelection/previewSelection+ownerReadOnlyView；文档勘误运行时有效行/auto受父档继承不保证目录默认/未来并发proof绑定身份原配置层范围目录来源代次/当前协议DTO拒空efforts记录未来差距。probe **17 PASS**：实际patch固定行契约、缺/重复/身份/注册/动态配置拒；models scope交集/hidden/synthetic/empty/partial/stale/failed/source变化；auto键不存在合法/非法档/disabled、无档位纯策略auto且标协议gap；preview保留兼容显式/不兼容不改并提示确认auto/auto删键/哨兵保留；owner3读，nonowner/缺身份0调用；初读重复读深等零写。无生产改动，版本仍0.2.3/engines rc4，真实模型NOT RUN。
+
+- Step31 R2原型复核修：inspectFixedTool要求registration.registeredRoutes含{provider codex-cli-agent,mode agent}（Agento-only/dual正控、空/Work-only/未重载/未注册拒）；eligibleModels要求status===ready+fresh+complete+同source/generation，并仅纳入非空efforts且defaultEffort声明合法行（空effort/缺default不再可信候选），未来无档位仅auto改由独立纯策略候选输入验证；ownerReadOnlyView改接收loaders函数，先owner后调用（拒绝时真实计数器零），补forged owner零读；增加runtime用户覆盖行正控返回effective override非模板。prototype **19 PASS**。
+
+- Step31 R2最后范围透传：ownerReadOnlyView直接传loaders.models不再`??[]`；undefined缺省合法/[]不限/null invalid-model-scope；入口负控owner models:null拒且snapshot只读1次；probe20 PASS。
+
+- Step31 ACCEPTED（Astra复验只读原型20 PASS、models null/undefined/[]、Agent/dual/Work/zero与零读取/矛盾状态/空档位拒；验收仅设计与只读原型不批准写功能/升级，8R-C2/02独立）。进入最终Step32。
+
+- Step32 R3文档最终化（仅docs）：ROADMAP重写当前能力(0.2.3)/0.2.4规划未实施/探索(路由开关、任务查找继续、Fast待核不等同effort、显式派发不伪造/越权/改送、会话页展示先于修改不公开Agent/不反写、归档清理独立)；历史指向CHANGELOG。KNOWN-ISSUES核对三类对象；README中英/DETAIL无0.2.4已实现宣称、live/full BLOCKED边界仍准确；CHANGELOG不虚构版本；CODEX-UPGRADE 28-30边界一致。主checkout用户ROADMAP草稿未覆盖，仅worktree变更由维护者决定。本地链接missing[]，git diff --check通过；无生产/版本/引擎/兼容/锚点/lib改动。Step32待最终评审核对；整体收尾仍列8R-C2/02 OPEN、08b待产品、R2仅设计只读、真实采用/验证NOT RUN、事故和异常提交保留。
+
+- Step32文案修：DETAIL去掉reply token-by-token改成功终态后发布正文/Work缓冲进度/Agent等终态选final；ROADMAP Work改“普通对话（成功终态后发布正文）”、设置页改“管理模型范围，查看路由配置及实际注册状态”；KNOWN-ISSUES KI-001删除v0.2.0 Phase0需明确策略/当前决定限v0.1.x的过期未来时态，改当前维持分组不自动归档删除不伪造原生身份，历史观察保留。
+
+- Step32/R3 ACCEPTED（Astra独立复核三处文案、41本地链接、diff-check；版本0.2.3/engines^0.3.0-rc.4不变，主checkout三行草稿保留）。计划内设计与文档审阅收尾完成；整体边界：8R-C2/02 OPEN/BLOCKED、08b待产品、R2仅设计只读、正式升级采用/完整发布验证/人工走查NOT RUN、i7误调用及e9abc98保留披露不计验收。
+
+- 33A 8R-C2离线证据判定器：新 probe/scripts/lib/cutover-evidence.mjs associateCdpWrites(context/session+requestId防碰撞；无上下文/无receipt/payload不明→UNKNOWN不当零写) + assessCutoverEvidence（包digests/timeline/config/markers完整性；new zero-write containment与显式edit分离；旧写/重认证/internal widen-restore即使final同→MIXED_VERSION_RISK OPEN/gate BLOCKED；external身份独立归因；retirement+drain+reject+scope+explicit confirmed edit才PASS；rollback无重新确认write policy BLOCKED）。新 v024-cutover-evidence-check 13 PASS合成历史回放；CUTOVER-RUNBOOK补字段/规则/UNKNOWN与机制边界。仅判定器有效，不证明宿主清退机制/不关闭33B。无浏览器/真实host/model。
+
+- 33A补：browser-cdp-smoke内联timeline解析器同步key=`${sessionId/contextId}:${requestId}`、response同key、保存requestId用于getResponseBody；无context/id写入/无receipt或payload不能归因写进入unknownWrites，assertTimeline遇unknownWrites即throw不当零写。未运行浏览器（仍NOT RUN）。
+
+- 33A复核修：digest 64hex/markers/config完整；zeroWrite flags+containment PASS列入PASS；retirement时间先于new edit；config/token变化须对应edit回执；成功write缺generation/unknownWrites/unreceipted/missing markers/digest UNKNOWN；不从输入controlledCutoverGate决定输出；CDP missing requestId返回unknown、offline入口消费unknownWrites、无receipt UNKNOWN；old outcome rejected而config未变作为清退证据（ok→OPEN，不抹掉new containment PASS）；temp widen-restore只按有序普通new mutation responseModels [a]->[]->[a]识别，特殊kind或输入标记不再当真；external identity/from/to/operationId与final一致归因；browser restart检查unknownWrites===0。probe增至25 PASS；未运行浏览器/host/model。
+
+- 33A最后收口：所有mutate必须明确outcome ok/rejected否则UNKNOWN；new ok要求非空合法ops/path/value、requestModels与ops value及responseModels一致、confirmed布尔；refreshToken前后链须由newOk/external逐笔Before->After解释；retirement必须存在退役后old outcome rejected且configChanged!==true的实际记录（boolean不足）；external operationId唯一、previous.to===next.from、首from=initial、末to=final且refreshToken链一致；CDP重复同session+requestId不覆盖（记duplicate unknown），parseTimelineForOffline(null) UNKNOWN；任何risk（含external不一致）mixed OPEN。probe35 PASS（实际退役→old拒绝→新版[a]->[b]正控+结果/ops/请求回执/refreshToken/旧拒绝时序/重复关联/external断链负控）。
+
+- 33A最终修：old rejected必须configChanged===false否则UNKNOWN、有效时间且retired≤rejected≤new explicit edit；new edit仅接受数组ops中唯一明确set+精确models路径+数组值，与requestModels/responseModels一致，删除回退；非数组ops不TypeError归UNKNOWN（含broken op/仅refreshToken op负控）；token链从initial逐笔推进并总是核对提供的中间Before/After，initial/final均T1但回执T1→T2 UNKNOWN，T1→T2证据完整PASS；parseTimelineForOffline不再将收到响应推定new成功，缺可信身份/回执保持UNKNOWN。probe43 PASS。
+
+- 33A最后两假绿：new edit timestamp必须有效日期否则UNKNOWN；ops必须length===1且仅唯一set models数组操作，追加broken或未证明refreshToken op均UNKNOWN；probe46 PASS。
+
+- 33A ACCEPTED（Astra复跑46 PASS+三变异非法时间/broken追加/未证明refreshToken写入拒；仅离线证据判定器不证明实际换版安全）。下一步34A只读纯策略；33B清退机制继续审查发布门BLOCKED。
+
+- 34A初版：新增生产纯策略src/delegation-defaults-policy.ts（构建lib/delegation-defaults-policy.js）：inspectEffectiveFixedTool运行时行+registration(active/reloaded/toolRegistered/preset/agent route)/动态字段拒；deriveDelegationCandidates复用parseRemoteCatalogView/catalogSets真实DTO visibleRows/confirmedIds/sameCatalogEvidence，ready+complete+fresh无failure、非法/空efforts/default/重复ID拒；models undefined/[]/partial/empty/null/invalid区分；inspectSelection auto缺键/合法非法档/disabled/unconfigured；preview keep兼容不兼容提示auto不改输入/explicit/auto删key保留哨兵；combined read-only view；无Remote/UI/write/configEditor/index编辑。新probe38 PASS；tsc0；旧catalog client20 PASS；Step31原型20 PASS。
+
+- 34A复核修：inspectEffectiveFixedTool先按固定ID筛选唯一（无关工具共存、同ID重复拒）不再因无关行误报重复；options深拷贝；combination只读视图只用已核验tool.options不再接受独立agentOptions；deriveCandidates要求当前及previous DTO trusted（ready+complete+fresh无failure+真实routeState registered含codex-cli-agent/agent），previous failure即使同代也拒；preview changedKeys只比model/reasoningEffort键存在及值，同模型keep []、auto删除报reasoningEffort；probe负控默认完整合法DTO并分别命中route-registration/evidence change，有效route变化registered对齐；真实DTO/选择/预览/输入冻结保持。probe45 PASS；build/tsc rc0；settings catalog20/Step31 prototype20回归；无Remote/UI/write；33B BLOCKED。
+
+- 34B-1证据来源审查：记录公开接口（configEditor/Loader/Fiber/tools/subagents/preset/routeState/catalog）能证明configured/active却无公开API将具体ToolDefinition绑定到exact Loader entry+config generation；tools.get同名/active Fiber/effectiveConfig不足。新src/delegation-runtime-evidence.ts纯适配器（不加载服务/无宿主依赖）：唯一固定行身份、实际raw/effective业务字段、禁用/动态拒；lifecycle ACTIVE+raw/effective一致才active；tool/spawn/preset/route逐层验证；preset broken/error/missing拒；Agent/dual route facts通过但仍返回tool-registration-origin-unverified/registrationVerified:false；mid-read uid/fiberGeneration/catalog证据变化discard；重复读deep-equal零写。probe26 PASS；tsc0；34A45保持；仅静态/合成无宿主/CLI/model/browser；34B-2与写入口冻结，33B BLOCKED。
+
+- 34B-1复核修：normalizeRuntimeEntry映射Cordis数值FiberState0..5/uid number|null/inertia transitional；fiberGeneration非公开字段仅可 caller observation token；preset broken非空字符串按故障且不透传诊断；ACTIVE须无inertia且rawConfig/effectiveConfig完整深等（含maxTokens）才有效；repeated read必须uid+catalog证据存在并比较entry identity/disabled/lifecycle/raw+effective/tool/spawn/preset/route/catalog，缺身份不得两边undefined判稳定，before catalog证据当前缺discard。probe增至42 PASS；tsc0。
+
+- 34B-1复核修：normalizeRuntimeEntry映射Cordis数值FiberState0..5/uid number|null/inertia transitional；fiberGeneration非公开字段仅caller observation token；preset broken非空字符串按故障且不转发诊断；ACTIVE须无inertia且rawConfig/effectiveConfig完整深等（含maxTokens）才有效；repeated read必须uid+catalog证据存在并比较entry identity/disabled/lifecycle/raw+effective/tool/spawn/preset/route/catalog，缺身份不得两边undefined判稳定，before catalog证据当前缺discard。probe增至42 PASS；tsc0。
+
+- 34B-1最后：normalizeRuntimeEntry对rawConfig/effectiveConfig structuredClone独立快照（首读后原对象改m2不污染首读）；配置及repeated-read比较改node:util isDeepStrictEqual键序无关（reorder配置仍active）；beforeToken.uid支持number|string|null；审查记录补Cordis4.2.1/Loader1.2.1/DSH0.3.0-rc.4；probe44 PASS。
+
+- 34A ACCEPTED（生产纯策略45 PASS + Astra独立复跑；真实DTO routeState/tools源码/深拷贝/changedKeys全部关闭；仅只读无写）。34B-1 ACCEPTED（证据来源审查+纯适配器44 PASS、34A45保持；公开接口不足保持registrationVerified:false；无Remote/UI/write/host/model；下一步34B-2 owner-only只读Remote，33B仍BLOCKED）。
+
+- 34B-2初版：新src/delegation-defaults-remote.ts owner-only只读Remote codexCliDelegationDefaults read；constructor单实例/cleanup；authorize先于witness：正证明peer.principal.kind=owner+service/ns/method/read+args为空/未abort（含peer.signal）；await witness后复核同invocation/peerId/授权/abort；witness throw原始错误不泄露仅sanitized unavailable；DTO仅protocolVersion/availability unverified/reason/configured/active/registrationVerified:false/candidates[]，不转raw/effective config/tool origin/diagnostics/errors；沿用34B-1永registrationVerified:false。新probe14 PASS（真Gateway owner/invalid args/wrong method/guest/policy guest/direct无invocation/abort/getter secret错误脱敏/async中principal→guest拒/async abort拒/拒绝零读）。build+tsc0；无index.ts接线/UI/write/configEditor；无真实host/model；33B BLOCKED。
+
+- 34B-2复核修：Remote输出固定安全reason白名单safeReason（未知lifecycle/哨兵→runtime-evidence-unavailable，configured/active按安全分类）；整个evidence解析含runtime getter throw纳入try/catch→sanitized unavailable无RAW_CONFIG_SENTINEL；peerId必须非空trim string前后验证，missing/blank拒且zero witness read；await witness改cancellable同时监听调用signal/invocation.signal/peer.signal，取消立即以固定消息ABORT_ERR拒绝并清理监听、late结果消费不重试；新增duplicate同Context拒/fiber dispose后旧实例close不可服务/新context可注册。probe23 PASS；tsc0；未生产接线/UI/write；33B BLOCKED。
+
+- 34B-2最后竞态：cancellable改为接受factory，在安装abort监听并确认未abort后同步调用factory；read在factory内再次authorize校验同invocation/peerId后立即调用witness，移除Promise.resolve().then微任务窗口；async完成后复核/迟到结果消费/不重试保持。probe改真实peer AbortController.abort（非手dispatch），新增authorized read witness once与queueMicrotask abort racing安全拒，25 PASS；tsc0。
+
+- 34B-2 ACCEPTED（Astra复跑25 PASS并22组撤权/取消时序组合，其中6组在witness启动前零违规读取；下一步34B-3实际witness采集/生产只读接线，33B BLOCKED/UI/写冻结）。
+
+- 34B-3初版：新src/delegation-defaults-witness.ts公开服务只读采集（loader/configEditor地址唯一、normalizeRuntimeEntry深拷贝、tools.get/subagents.getProvider、catalog/route/models可信、授权guard后捕获、两次preset.resolve+超时、第二快照assertSame+models/catalog变化discard、late result abort）；Remote witness接受authorized guard透传，新增固定见证失败原因白名单；index.ts apply同能力注册处lazy闭包new DelegationDefaultsRemote(ctx,guard=>collect...)，不立即读取/不ensureServer/不refresh；注册能力缺失不影响原行为。新wiring probe12 PASS覆盖collector/Remote/降级/并发/取消/超时/零写；34B2 Remote25保持；tsc0。尚未真实production apply+Gateway运行夹具（当前仅源码接线断言+合成collector），待补/评审。
+
+- 34B-3复核修：entriesOf安全展开Generator/Iterable；capture保留entry/fiber对象身份、route深拷贝并校验visibleRows非空完整合法/routes/默认档/重复ID/models非空trim唯一；第二次preset前重取agentPresets服务并要求同对象；证据变化/服务变更返回空runtime+固定failureReason不再发布首次configured/active；waitPreset timer先声明防TDZ；Remote传组合AbortSignal给collector guard并监听调用/peer/invocation取消；runtime/failureReason读取与DTO投影全try/catch脱敏；failureReason固定枚举时configured/active=false。wiring probe增至18 PASS含generator、Entry替换、route原地变更、preset服务移除、blank models、撤销AbortError、failureReason getter SENSITIVE脱敏。仍待补真实production apply+Gateway运行夹具；34B2 25 PASS/tsc0。
+
+- 34B-3再修：service(ctx,name) prioritizes ctx.get公开接口（plain fixture fallback property）；preset通过ctx.inject(['agentPresets'])可选生命周期tracker维护active/generation（fallback get观察变化），二次resolve前后generation必须相同；capture改用deriveDelegationCandidates+parseRemoteCatalogView严格routes/routeState/visibleRows/models准入（routeState required displayName等真实DTO），stable missing/dup首读直接返回不调用preset（dup归一化同id由adapter拒绝）；Remote safeReason转发checked.configured/active不再从字符串表猜状态；数据变化返回空runtime failure。probe18 PASS（generator/identity/route mutation/preset service removal通过services.get/blank model/TDZ/failureReason getter脱敏），Remote25/tsc0。**尚未完成**真实production apply+Gateway+合成公开Service/假CLI运行夹具与卸载重apply/预热差值断言。
+
+- 34B-3再修tracker：export createPresetLifecycleTracker(ctx)可选ctx.inject一次（apply创建并ctx.effect cleanup，随插件卸载销毁；不阻塞激活、不每读新建）；collect接受外部tracker，在第二resolve前/final发布前均复核同generation且服务存在；waitPreset成功回调先if(done)再try读取id/broken，getter抛错固定降级零unhandledRejection。probe增至20 PASS（getter抛错unhandled0、第二resolve期间服务消失不发布）；Remote25 PASS/tsc0；index172。**仍未补完**真实production apply+Gateway运行夹具（Agent-only正控/Work-only+零路由降级/权限零见证/预热后零CLI增量/卸载重apply），当前仅源码接线+collector/Remote测试，不声称34B-3验收。
+
+- 34B-3生产夹具部分：扩展现有v024-catalog-remote-wiring-check（真实production apply/Gateway/fake CLI已有臂）：Work-only apply新DelegationDefaultsRemote lazy注册且可选服务缺失安全降级runtime-services-missing、读前后CLI零增量；零路由same降级且零CLI；插件卸载旧Remote不可服务（Gateway unavailable）；同宿主重挂新Remote恢复降级入口。probe24 PASS。**未完成**：Agent-only真实Cordis Service正控、guest/缺身份零见证读取、预热后新Remote重复读零增量、preset挂起取消/卸载迟到不发布。整体34B-3尚未验收；33B BLOCKED。
+
+- 34B-3生产接线夹具补齐：扩展真实v024-catalog-remote-wiring-check（生产apply+Gateway+隔离fake CLI）；合成真实Cordis Service子类Loader/Editor/Tools/Subagents/Presets（非plain provide）；Agent-only正控owner首读configured/active=true但registrationVerified:false无候选，真实两快照+两preset resolve计数；guest获显式delegation read policy仍服务内拒且全witness getter计数零；owner重复读CLI增量零；pending preset真实peer AbortController abort立即拒绝、late resolve不第二快照/不增resolve；fiber.dispose旧Remote不可服务、同宿主reload+warm新adapter后fresh Remote正常unverified恢复；Work-only/零路由降级与CLI零增量、Work卸载重挂、zero fake-clock等既有臂保持。production wiring probe **31 PASS**；collector wiring20 PASS/Remote25 PASS/34A policy45保持/tsc0；无真实host/model/browser/UI/write；version0.2.3/engines rc4；33B BLOCKED。
+
+- 34B-3 ACCEPTED（生产apply真实Cordis Service子类/Gateway owner只读正控、guest零读取、预热后重复读零CLI、pending preset取消late不发布、卸载重挂、Work/零路由降级；31 PASS+相关回归；registrationVerified:false/candidates[]；不改UI/写/版本/基线；33B继续BLOCKED）。下一步33B旧写者清退机制可行性审查。
+
+- 33B可行性审查完成（非解除发布门）：记录DSH0.3.0-rc.4静态证据链Gateway owner绕过non-owner政策/RemoteAccess仅限非owner/settings update-replace-mutate共用写且expectedRevision可选/commit无client generation/持久化锁只串行不证版本/client lifecycle与浏览器Desktop认证撤销重连不等价；结论插件自身无法证明旧owner页面重连重认证后不能generic mutate，宿主须提供停写屏障+排空证据+可信写者识别+提交前identity/generation复核+保留外部编辑/models[]/回滚重确认。CUTOVER-RUNBOOK补机制准入/阻断原因；33B审查完成但宿主机制未交付，8R-C2/02继续OPEN/BLOCKED，无生产代码/宿主/浏览器/写/模型操作。
+
+- 33B ACCEPTED（Astra核对审查记录/Runbook一致：审查完成不代表发布门解除；宿主清退机制NOT DELIVERED、混合版本风险OPEN、受控换版BLOCKED；34A/34B-1~3只读能力已验收；R2写/UI/版本冻结。下一授权范围收口）。

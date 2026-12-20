@@ -24,7 +24,7 @@
   schema 物化的 `mode` 决定：省略 mode 仍按 Agent 执行，显式解析为非 Agent 的冲突会告警拒绝。
 
 插件的公开/随包文件名包括 `cordis.patch.yml`、`locale/*.json`、`icon.svg`、
-`client.js`、`lib/`、`docs/DETAIL.md`、`docs/CHANGELOG.md`、两个维护脚本以及中英文 README。
+`client.js`、`lib/`、`docs/DETAIL.md`、`docs/CHANGELOG.md` 以及中英文 README。
 
 ## 2. 模块职责
 
@@ -39,7 +39,7 @@ src/request-projection.ts 无 RPC 的请求投影：system/route/subagent 契约
 src/route-migration.ts 版本化 built-in route defaults（Work v1 继承旧 Chat / agent v2，
                     v3 重命名迁移）、运行时规划、CAS 冲突重读与动态表达式保守跳过
 src/binding-store.ts 绑定+placement ledger 的原子存储、per-session CAS、journal/Durable ack、
-                    文件级只读保护与跨实例持久化
+                    文件级只读保护、严格 v1 兼容/首次写前 0600 原字节备份与实例级迁移围栏
 src/placement.ts    持久 placement/scope/pending/journal 类型与严格校验
 src/session-coordinator.ts 共享 session gate、server generation、attemptedDirty 与进程内 clean registry
 src/placement-manager.ts 展示生命周期：section 解析/屏障、候选 H staging、成功提交后 promote、
@@ -54,18 +54,19 @@ src/agent-activity-remote.ts TypertRemoteService `codexCliAgentActivity/read`：
                     resource 授权的只读 Remote；读取前 flush，无 store 返回 unavailable
 src/appserver.ts    单个长驻 codex app-server 子进程：启动参数、JSON-RPC 帧/请求关联、
                     反向请求默认拒绝、detached 请求终态观察、超时/退出清理
-src/catalog.ts      将 codex model/list + 本机 models_cache.json 映射为 DSH 模型/推理档位；
-                    refresh() 返回是否提交 fresh 快照，invalidate() 递增代际丢弃旧缓存/在途结果
-src/settings-controller.ts  纯设置状态机：单一串行写仲裁、意图 generation/baseline、乐观字段与
+src/catalog.ts      将 codex model/list + 本机 models_cache.json 映射为 DSH 模型/推理档位；source/
+                    sourceEpoch/snapshotGeneration 绑定、同源在途合并、只读 CatalogSnapshot
+                    （status/complete/fresh/routes/visibleRows/fixed failure，不暴露路径/游标）
+src/settings-controller.ts  纯设置状态机：单一串行写仲裁、意图 generation/baseline、乐观字段、catalogSets(V/E/C) 与 catalog proof 重校验、
                     回滚、CLI draft/base、独占 lease/draining、refresh window、模型上下文复验；
                     enable/disable proof 随意图及冲突/手动重试保持，证明失效零写
-src/settings-refresh.ts 严格/旧版刷新 marker 解码、lift/restore 决策、双轴结果与失败原因
-src/settings-refresh-coordinator.ts 跨标签 Web Locks、原子 lift、restore 重试、启动恢复、
-                    token 绑定刷新结果、completed tombstone 与 pending invalidation；
-                    主动获取未应用时返回 lock/storage/rejected 原因
+src/settings-refresh.ts 严格/旧版 marker 纯解码、兼容类型与双轴结果（decideRestore 仅保留纯函数）
+src/settings-refresh-coordinator.ts 8S 硬停写：refresh→{not-read,not-applied,disabled}、
+                    recover→undefined，不取锁/不读目录/不读写或清理 marker；旧 lift/restore/
+                    tombstone 执行链已移除，ensureExplicitAllSafe 保守返回 false
 src/settings-client-bridge.ts Remote settings/models 适配：精确 ns/revision/writable/user 来源、
                     gateway 载波错误归一、动态目录过滤
-src/bindings.ts     v2 绑定类型/规范历史指纹与旧文件兼容工具（探针与维护脚本仍用）；
+src/bindings.ts     v2 绑定类型/规范历史指纹与旧文件兼容工具（探针仍用）；
                     生产端持久化与 CAS 统一走 src/binding-store.ts
 client.js           v0.2.3 Flat Ledger 设置页（即时写、无 Save/Revert；每模型一开关、无 All/Custom
                     范围控件；稳定 inventory、固定说明位、证明校验与完整目录核验）+ conversation.chat.turnTail
@@ -96,9 +97,14 @@ DSH Agent loop
        ├─ turn/start：TurnEnvironment + 当轮动态 runtime/time + fresh/完整 projected transcript，
        │              model、cwd、sandboxPolicy、effort
        ├─ 消费 Codex 通知：agentMessage delta、token usage、turn completed 等
-       ├─ 流式交付正文；仅在 finish 完整交付成功后提交 binding+placement（durable ack）
-       ├─ 取消/错误/提前断开走 interrupt/清理，不提交成功
-       └─ 产出 DSH StreamChunk（text-delta、usage、finish）
+       ├─ Work/Agent 共用 AgentAnswerCollector（itemId/started phase/delta/completed/空completed）
+       ├─ 17B：Work 缓冲不确定内容，成功终态后一次发布选中正文；Agent 同样仅终态交付
+       ├─ 仅在 finish 完整交付成功后提交 binding+placement（durable ack）；失败/取消/提前断开不提交
+       ├─ 已有受管 A 的替代候选 B 未确认：只向现有 placement.unresolved 追加 target_not_confirmed（S3，无 schema 升级）
+       ├─ 09c：请求入口 SectionGuard 冻结规范化 threadSection+sectionEpoch，只可撤销；create/stage/promote/retire/commit 各门按原请求 authority 复核，已发送 token 原样回读但撤销不授 clean/active
+       ├─ 10a：activity step 队列按身份合批，逐事件 trial reduce/校验，整批一次 put 成功后发布 records/omittedSeen
+       ├─ 10b：每 session tail Promise，Remote.read seal+capture 该会话尾并仅等待它；取消/等待后复查授权与store；readSession O(N) 深拷贝，无索引
+       └─ 产出 DSH StreamChunk（block-start、text-delta、block-end、usage、finish）
 ```
 
 关键行为：
@@ -129,10 +135,12 @@ DSH Agent loop
   停止共享 child。辅助调用保留 producer system/messages，强制 read-only/no-network surface 和
   TurnEnvironment，不读取/修改 chat binding；sessionless 普通聊天也 ephemeral 且仍走 chat 路径
   （包括其取消/超时行为），不因无 `sessionId` 就当作辅助 purpose，但不持久绑定。
-- **Agent 专用答复与重试**：`mode:'agent'` 在普通请求上要求 `sessionRole==='subagent'`（含
+- **Agent 专用答复与全局零自动重试**：`mode:'agent'` 在普通请求上要求 `sessionRole==='subagent'`（含
   sessionless 拒绝），辅助 purpose 仍 ephemeral；`resolveModel()` 严格检查 Codex catalog 与启用
   模型。agent turn 不向 DSH 提前发文本，成功终态后按 `AgentAnswerCollector` 选唯一最终答案；自动
-  重试 `maxRetries:0`。agent-only `codex-cli-agent` capability base 进入 frontier digest，同
+  重试 `maxRetries:0`。所有 chat/agent 路由的 provider 自动重试均为零（原生工具可能已产生
+  副作用）；派发后失败提示先核对改动，保留取消分类与 CLI `willRetry` 中间帧。agent-only
+  `codex-cli-agent` capability base 进入 frontier digest，同
   Session 在 chat/agent route 切换时安全重建而不向旧 route 线程追加。
 - **公共目录边界**：Agent adapter 的 `listModels()` 返回空，普通选择器与 `/model` 只见 Work；
   `resolveModel()`、固定 `subagent_codex_local`、续聊/停止和活动摘要仍走真实 CLI 目录。
@@ -160,7 +168,7 @@ DSH Agent loop
 - CLI 协议不提供采样参数（`temperature`/`top_p`/`max_tokens`/`stop`）；推理内容不透传。
 - 原生工具执行不受 DSH 审批/日志管理；`danger-full-access` 包含 `~/.codex/auth.json`。
 - DSH 的 `options.tools` 当前不发送给 Codex，但 DSH UI/上下文估算仍会记录并统计这些工具定义。
-- 当前持久化容器仍是 **v2**（`PersistedBinding` 字段与顶层 placement ledger 不变）；前沿摘要使用
+- 当前持久化容器仍是 **v2**（`PersistedBinding` 字段与顶层 placement ledger 不变）；合法 v1 文件经严格校验后以空绑定起步，首次写前独占保存原字节至 `${file}.legacy-v1.orig`（0600、sync、读回比对、源字节复核），成功后仅写 v2；任何坏行/半套扩展/未知版本整表阻断，迁移失败或未知结果进入实例永久写围栏并需重启重载，备份不自动回滚；前沿摘要使用
   投影后的 `dsh-provider-codexcli:history:v3`（含 policyVersion、projected base/messages），
   assistant 摘要仍覆盖最终单文本回答。旧 v2-digest binding 仍可 load/resume/verify，摘要不匹配时
   经既有 placement 生命周期安全重建；文件损坏/未知 placement 保留原样并禁用管理。完整原子语义由
@@ -172,9 +180,7 @@ DSH Agent loop
 
 ## 5. 验证与证据
 
-`npm run verify` 是交付门禁（当前 **38 步**，以 `scripts/verify.mjs` 为准）。**完整 verify 包含
-真实 CLI/模型回合（例如 `9a-thread-filing-check`），会通过本机 Codex 登录态产生推理请求，
-可能消耗账户额度**；它不是完全离线/零模型测试：
+`scripts/verify.mjs` 是分层交付门禁，保留 38 项职责映射（35 子命令 + 3 尾检），其中 `version guard` 拆成 offline/host/cli、新增 host fake g0 责任。`--offline` 只跑离线层；`--host` 加隔离宿主/假 CLI；`--cli` 加可硬阻断推理的真实 CLI 检查（当前 e0 显式 BLOCKED）；`--live/--full` 需显式 `--authorized-by`/`--budget-turns`，真实 live/full 在 Step 29 共同选型门前仍明确 BLOCKED；裸/仅 quiet/未知/冲突参数退出 2 零子进程。脚本静态导入仅 Node 内置模块，重依赖执行时动态加载。当前不宣称完整 verify 通过：
 
 - 源码类型检查与构建、`lib/` 与源码一致性；
 - DSH 版本/声明/tarball 兼容基线（`compat/`、`verified-compat.json`）；
@@ -185,12 +191,14 @@ DSH Agent loop
 - v0.2 离线探针：agent route policy/最终答复聚合/答案与状态归约、真实 storageDomain + Gateway
   授权读、隔离 DSH 运行时 + fake Codex 的完整委派/续聊/停止/模型拒绝/断连不重放、客户端
   turnTail 渲染与真实 Cordis Client Gateway namespace 注入；
-- v0.2.3 设置页探针：controller（31）、controller events（19）、refresh 决策（13）、refresh
-  coordinator（68）、client bridge（19）为**独立离线探针**（共 150 项，不在 verify 默认步骤
-  中）；verify 直接调用真实 ReactDOM/jsdom Flat Ledger 生产交互（480）、双标签集成（21）、
-  catalogue refresh 代际与有界冷启动（13），共 514 项；离线合计 664 项。d0 源级烟测/反向注入；
+- v0.2.3 + 8S 设置页探针：controller（31）、controller events（19）、refresh 决策（13）、
+  refresh coordinator（9，停写零 IO）、client bridge（19）为独立离线探针（共 91 项）；
+  verify 直接调用真实 ReactDOM/jsdom Flat Ledger 生产交互（146，8S 保留非 lift 回归并改为
+  只读/显式恢复断言）、双标签集成（21）、catalogue refresh 代际与有界冷启动（17），共 184 项；
+  离线合计 275 项。d0 源级烟测/反向注入；
   v020 Agent UI/activity/integration 回归；
 - 假/真实 CLI 冒烟、模型策略、会话输入、绑定恢复/持久化、策略应用、RPC deadline；
+- 4b 调度探针 `v024-verify-schedule-check.mjs`：参数/授权矩阵、分层调度、注入 runner 模拟成功/失败/超时/信号/缺前置与 live 预检 BLOCKED（65 项）。
 - 客户端渲染烟测、设置页实时检查、安装包形态、fixture 摘要。
 
 测试证据分三层，不能混为一谈：
@@ -234,6 +242,7 @@ DSH Agent loop
 - `v0.2.2` 将 `codex-cli-chat` 重命名为 `codex-cli-work`（保留 chat 执行路径）、完成 v3
   配置迁移，并从公共模型目录隐藏 `codex-cli-agent` 保留固定委派。本开发态不兼容历史
   OpenAI 主/子会话旧模型选择；需要宿主菜单过滤的严格方案不在本版范围。
+- `v0.2.3 + 8S` 设置模型区临时只读：获取按钮与所有模型开关禁用（挂载/重连/外部编辑/重试/错误收尾均零模型与 marker 写），公开目录仅只读展示；旧 marker 仅提示当前与拟恢复值，显式恢复绑定所见 revision 且只写一次 `models`，不自动清理 marker。Profile/CLI 仍可写；混版风险未关闭，旧页仍能通用 mutate，受控换版属 8R/发布门。
 - `v0.2.3` 以 Flat Ledger 重写设置页并移除旧保存/撤销实现：四个纯 TS 设置模块构建期嵌入
   client.js；即时写、字段级错误/可执行重试、跨标签 Web Lock 刷新与恢复、completed tombstone
   与归一 [] 安全核对；模型区简化为每模型一开关（无 All/Custom radio），稳定 inventory 与确认
@@ -247,3 +256,13 @@ DSH Agent loop
   **95 项 PASS**；本地 flat demo 已重建为 [] 初态 + 新建模默认启用，demo 专用缓存前缀
   `dsh-codexcli-demo.catalogue.v2:` 经同源 jsdom 隔离反例 10 PASS（默认路径与清空 CLI 路径）验证不污染生产缓存。
 - 后续拆分适配器、整理文档/测试目录的候选项记录在本地开发清单，不构成本文承诺的接口。
+
+
+## Route migration runtime alignment
+
+Route activation and persistence now share `planRawRouteMigration`. Activation uses raw presence plus evaluated effective routes/marker/disabled with no persistence proof, preserving minimal host compatibility when no versioned marker exists, conflict filtering and Agent preservation. Dynamic roots/config expressions therefore follow effective tables instead of resurrecting defaults from omitted raw fields. Persistence remains a separate proof-gated locked edit; activation never writes.
+
+
+## Zero-route prewarm boundary (R1)
+
+The activation prewarm and fixed-beat catalogue refresh are guarded by `profiles.length > 0`; migration, binding load/flush and explicit diagnostics remain. Zero routes intentionally mean no adapter registry and no automatic CLI/server activity, not plugin unload.

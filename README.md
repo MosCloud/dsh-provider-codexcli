@@ -2,6 +2,8 @@
 
 # 通过 codex CLI 在 DeepSeek Harness 中使用 OpenAI 模型
 
+贡献与全新环境离线复现：[docs/CONTRIBUTING.md](docs/CONTRIBUTING.md)。
+
 这是 DeepSeek Harness 的一个模型路由，通过本地已登录的 `codex` CLI 提供 OpenAI 模型。
 它复用 CLI 已有的登录态：无需第二份凭证、OAuth 页面或 API key。
 
@@ -32,6 +34,15 @@ harness 审批；DSH 日志记录的是回答，而不是实际执行了什么�
 
 ## 安装
 
+### 先选安装路径与依赖
+
+- **Bundle（推荐，完整开箱）**：由 DSH 插件管理器启用包内 bundle，包含 Work、Agent、preset 与固定工具，无需手写 patch，也无需为插件手动创建检出目录符号链接。
+- **手工路径（仅 Work）**：需要 profile `node_modules` 符号链接与下方手写 patch；适合只启用 `codex-cli-work`、不启用 Agent／活动摘要／固定委派的部署。
+
+自检／开发依赖：Node.js 与 npm（构建、TypeScript 与离线探针）；`zstd`（部分 session／Agent 集成探针解压日志）；`sqlite3`（部分真实 CLI 探针只读核对线程数据库）；以及已安装且已登录的 Codex CLI 与可用账号（真实回合才需要）。DSH 由 `DSH_BIN` 或 `DSH_INSTALL_DIR` 指向；未提供这些工具／宿主集成探针会明确报错，不会伪装通过。原生 Windows 与 Linux 宿主支持 **NOT RUN（未验证）**；本仓库的离线 Node 门禁可在已安装平台运行，但不能据此宣称原生平台已获支持。
+
+下方**只读注册检查**不会自动修改配置或修复 profile；实际安装／启用插件（npm build、符号链接、启用 Bundle 或写 patch）会改变目标 profile 或其依赖。判断注册应读取 YAML 原始层、有效 provider 表、工具行与 preset，而不是统计 `grep` 次数。
+
 DSH 会直接按发布形态运行链接目录，因此 `lib/` 已被提交，并由门禁保证与源码一致——但全新检出后
 仍需要构建：
 
@@ -42,59 +53,44 @@ npm ci --include=peer --no-audit --no-fund
 npm run build
 ```
 
-Loader 会按 profile 解析 bundle 名称，所以该 profile 必须能找到检出目录：
+锁文件使用标准 npm registry。默认源直接按上面的命令安装；若通过 npmmirror 镜像安装，可保持锁文件不变，单次追加：
 
 ```bash
-mkdir -p ~/.dsh/profiles/<profile>/node_modules
-ln -sfn "$PWD" ~/.dsh/profiles/<profile>/node_modules/dsh-provider-codexcli
+npm ci --include=peer --no-audit --no-fund --registry=https://registry.npmmirror.com
 ```
 
-并非每个 profile 都已经有 `node_modules`；`-sfn` 让这一步在检出目录移动后仍可重复执行。
+仍在使用将 `resolved` 指向 `registry.npmmirror.com` 的旧锁文件时，可单次追加
+`--replace-registry-host=registry.npmmirror.com` 将这些镜像主机映射到当前默认源；不要为此修改全局 npm 配置。
 
-然后从下面两种方式中选一种启用——**不要两种都做**：
+**手工仅 Work 路径的步骤：**
 
-- **Bundle 路径。** 在 DSH 的插件管理器中启用 bundle。它会应用包自带的 patch，无需手写任何
-  内容；它还会自行链接检出目录，所以上面的符号链接不再需要（保留也无妨，只有手动路径需要它）。
-- **手动路径。** 向 `~/.dsh/profiles/<profile>/cordis.patch.yml` 添加这一项。**`id` 必须与下面
-  完全一致**：设置面板通过这个 id 查找命名空间；改了名字后插件仍会加载，但设置面板会显示
-  找不到命名空间。
+1. 让 profile 能找到检出目录：
 
-  ```yaml
-  - insert:
-      - id: llm-codex-cli
-        name: dsh-provider-codexcli
-        config:
-          routeDefaultsVersion: 3
-          disabledDefaultRoutes:
-            - codex-cli-agent
-          routes:
-            codex-cli-work:
-              displayName: OpenAI (Codex CLI) · Work
-  ```
+   ```bash
+   mkdir -p ~/.dsh/profiles/<profile>/node_modules
+   ln -sfn "$PWD" ~/.dsh/profiles/<profile>/node_modules/dsh-provider-codexcli
+   ```
 
-  v0.2.2 对完全未声明 `routes` 的 profile 会先初始化 canonical 内置表（Work + Agent），
-  再应用 `disabledDefaultRoutes`；上例则用 marker 3 和禁用 Agent 明确选择仅启用
-  `codex-cli-work`，不初始化活动
-  存储/Remote；完整开箱（同时加入
-  `codex-cli-agent`、`codex-agent` preset 与 `subagent_codex_local` 工具行）推荐使用 Bundle
-  路径，或按包内 `cordis.patch.yml` 自行声明完整组合。当前版本显式空 `routes: {}` 保留为空
-  （legacy 仍按 v1/v2 规则），零路由配置可以加载。
+2. 向 `~/.dsh/profiles/<profile>/cordis.patch.yml` 添加这一项（`id` 必须保持 `llm-codex-cli`，设置面板按此查找命名空间）：
 
-包自身也会插入同一条记录。两种方式同时使用会重复注册路由，patch 文件本身已警告这会让一个路由
-的状态泄漏到另一个路由。创建符号链接后，如果 bundle 已显示为启用，说明走的是 bundle 路径——
-不要手动添加这一项。重启后，这一项应当恰好出现一次：
+   ```yaml
+   - insert:
+       - id: llm-codex-cli
+         name: dsh-provider-codexcli
+         config:
+           routeDefaultsVersion: 3
+           disabledDefaultRoutes:
+             - codex-cli-agent
+           routes:
+             codex-cli-work:
+               displayName: OpenAI (Codex CLI) · Work
+   ```
 
-```bash
-grep -c llm-codex-cli ~/.dsh/profiles/<profile>/cordis.patch.yml   # 手动路径为 1，bundle 路径为 0
-```
-
-（没有匹配时 `grep -c` 的退出码为 1，这正是 bundle 路径成功的情况——请读取数字，不要依赖退出码。）
+**Bundle 路径**不需要上面的手工链接或 patch；在 DSH 插件管理器中启用包自带 bundle，它会自行提供完整 Work＋Agent、preset 与固定工具组合。不要同时做手工 patch：真正危险的是两个条目共享同一个 adapter／运行时状态，而不是单纯文件里出现 ID 的次数。合法 `insert`＋`override` 可以出现两处同一 ID；不同 ID 若落到同一 provider 也会冲突；两次 `insert` 是否注册两个 provider 取决于有效加载结果。判断安装请解析 YAML 原始层、有效 provider 表、工具行和 preset，不统计 `grep` 次数，也不以 Agent 公共目录为空或 CLI 是否启动判断已正确加载。
 
 打开插件设置，应看到 **Codex CLI** 页的 Flat Ledger 布局。“路由配置”区会列出 profile 中配置的
 Work/Agent 行并标记“配置中”；这只表示设置快照中存在该配置，**不等同于运行时注册或健康**。
-实际目录读取结果看“模型”区：成功时显示模型行和一句状态说明；“获取可用模型”按钮在读取时显示
-“获取中…”，失败时固定说明位显示“获取失败，请检查 Codex CLI 后重试。”并锁定模型开关。若目录失败或
-公共模型选择器缺少 Work 模型，再检查 CLI。
+实际目录读取结果看“模型”区：真实可信 owner 目录可用时展示真实目录交集，允许显式开关并可通过“获取可用模型”重新读取；真实目录与允许范围交集为空时，普通模型选择器可能暂不显示 Work，可在设置页先启用一个真实可用模型再编辑。无受信目录时保持只读降级。旧版/混版未清退前仍不得视为安全切换。
 
 ## 首次运行
 
@@ -105,40 +101,14 @@ Work/Agent 行并标记“配置中”；这只表示设置快照中存在该配
 
 ## 设置面板中的选项
 
-`codexBin`、模型开关和**第三方 Profile 提示词注入**开关。工作目录、模型目录缓存、空闲重新
+`codexBin`、模型开关和**第三方 Profile 提示词注入**开关。 CLI 留空并按 Enter/失焦会写入显式 `codexBin=""`（使用 PATH）；“恢复继承”按钮单独写入 `unset codexBin`（恢复当前基础设置），两种动作语义不同。工作目录、模型目录缓存、空闲重新
 附着窗口和线程池上限保存在配置文件中，通常不需要修改。
 
-v0.2.3 使用单栏 Flat Ledger，**没有保存/撤销草稿**：Profile 与模型开关点击即写；CLI 文本在 Enter
-或失焦时提交，输入停顿不写。每个字段的本地化错误/重试独立显示；Profile 有写入中提示，模型开关采用乐观更新、拒绝时
-回滚到确认值（不渲染独立“写入中”），未知回执先重读核对。模型区只有一个稳定的模型列表，每行一个开关，不再有“全部/自选”按钮。
+**当前模型编辑（06c/8R-B）：** 有可信 owner 只读目录时，模型开关和“获取可用模型”可用；获取只重读 Remote，真实开关写入前重新读取并要求同实例/来源代次/快照代次。挂载、获取、重连、重启与外部事件零配置写。若真实目录与允许范围交集为空，公共目录不合成 ghost 行、该 provider 可能暂不显示；设置页保留历史 selected id 为未确认/不可用，先启用真实模型后可移除历史，不会自动归一 `[]`。无受信 Remote 时只读降级。Profile 与 CLI 按原契约可写。旧页仍可通用 mutate，受控换版发布门保持未关闭。
 
-- **`models: []` 表示不限制**：所有当前模型启用，今后新增的模型也自动启用；非空数组表示显式启用
-  的模型。开关状态只表达这一含义。
-- 从 `[]` 关闭任一模型会写成“完整可用清单 − 该模型”的显式列表；在已有可信完整目录、用户主动
-  重新打开最后一个缺失模型且集合恰好等于完整清单时，会归一写回 `[]`——因此重新打开所有模型后，
-  未来新增模型默认也会启用。只有部分目录、挂载、外部同步或缓存都不会触发归一。
-- 至少保留一个已确认可用模型：最后一项保持可聚焦但 `aria-disabled`，并说明“至少保留一个可用模型”。
-  显式配置中的历史 id 可以移除；在 `[]` 下不在完整目录中的历史行保持原位置 OFF 且不可操作
-  （“当前不可用”），不会再产生错误。显式模式中可以重新开启缓存里见过但本次尚未确认的模型，但它
-  不会因此升级为“已确认”。
-- 普通开关切换不重读目录、不重排、不插提示行、不丢焦点；关闭的模型留在原位 OFF。目录读取失败
-  保留已有行和选择并锁定开关；获取成功后清空旧模型写入错误和重试。
+浏览器里已有的旧版/新版刷新 marker 只读展示：仅当当前生效配置是显式 `[]`（不限）且记录的历史范围非空时，提示“当前不限，记录中曾为 `[ids]`”；文案明确这是历史记录、不能证明当前范围是误操作，也不自动恢复、不锁模型展示、不删除或覆盖 marker。明确点击“恢复为 `[ids]`”才会提交：恢复绑定当时所见 revision、连接/会话代次、token、marker 内容与目标列表，在独占写通道内重新读取并核对；设置仍为显式 `[]`、marker 未变化且可写才只写一次 `set models`，不写 `refreshToken`。冲突、未知回执、断线或任何变化都只重新读取并取消这次确认，绝不拿新 revision 自动重试。恢复成功后也不自动清理 marker；非空范围自然不再显示提示。未继承/来源不明（`modelsOrigin!=='explicit'`）的 `[]`、损坏/已完成 tombstone/token 不匹配/历史范围为空均不提供恢复按钮；没有 marker 的 `[]` 不会被推定为事故。
 
-“获取可用模型”先在浏览器记录恢复标记，再以 `models: [] + 新 refreshToken`（原本就是 `[]` 时
-只写 token）抬起限制，等待 Host 真正重新探测 CLI、核对本次结果确为完整目录后恢复原选择；读取
-期间的选择、token 与 revision 变化（包括外部 `[A,B] → []` ABA）不会被当完整目录，必要时限次
-重读，仍不能证明则只作为部分证据或如实报错。成功不显示可见横幅，仅在读屏状态区播报更新数量；
-失败在固定说明位显示一句可操作错误。真正的目录读取或完整目录核验失败才失效确认并锁定开关；
-获取未执行（Host 拒绝 lift、锁获取失败、marker 写入失败）只说明原因、不制造恢复义务，也不锁死
-已有有效清单。刷新需要浏览器 Web Locks：跨标签页互斥，期间模型编辑被阻止、
-Profile 仍可写、CLI 提交延后；其他已打开标签页会保护外来刷新、在相同 token 代际下静默重新确认
-并等待同一把锁。中断的刷新会在下次打开设置或恢复可写时核对并恢复；刷新恢复不会用旧模型集合覆盖
-外部非空选择、未知 token 或来源不明/动态 `__jsExpr` 的模型配置。这里的保护只针对刷新恢复，不限制
-用户主动编辑。没有 Web Locks 或浏览器存储不可用时刷新按钮禁用并显示真实原因并保持零写。
-
-模型区说明只显示一句当前事实：`[]` 时“新模型也会自动启用。”；完整目录 + 显式时“关闭的模型不会
-出现在对话的模型列表中。”；只有部分目录时“获取可用模型，查看其他选项。”；另有失败/恢复/路由
-专属说明按优先级替换同一固定位置，不挤压模型列表。
+旧版页面仍可直接调用通用 mutate/lift，因此**混版风险仍未关闭**；受控换版（停写→排空→清退旧连接→核验→开放）属于发布门（8R-C2，当前 OPEN/BLOCKED）。没有 Web Locks 或浏览器存储不可用时仍可只读降级且零写。
 
 设置页同时支持浅色/深色主题、键盘与读屏（开关为原生 button `role=switch`，常驻 polite/assertive
 公告）、长模型列表折叠（超过 12 项先显示 8 项，展开后切换不收起）以及 720/430 窄屏布局。
@@ -157,15 +127,19 @@ Codex CLI 的版本；版本值由 `package.json` 经 `npm run build` 同步到�
 失败、取消、外部改动或未知状态都保守保留，已有受管 placement 记录时按契约记为未决；首次失败/
 取消和旧版本绑定不创建管理记录，原样保留。辅助/无会话请求不占绑定、不参与分组；把
 `threadSection` 设为空字符串会关闭展示管理而保留普通续聊。
+旧版 v1 绑定文件只接受严格合法四字段（或完整 `cwd`+`mode` 六字段，可混排；过期行也须合法，`lastUsed=0` 合法），按可读但空表起步：不恢复旧线程、不推算摘要、不追溯分组。首次任何持久写前，先把原文件字节独占保存到同目录 `${文件}.legacy-v1.orig`（0600、sync、读回逐字节校验，已是可信同字节备份则复用），并在 rename 前复核源字节；成功后活动文件仅保留 v2 记录。任何非法行/未知版本/坏 UTF-8/读错整表阻断；首次迁移失败（备份冲突/权限/符号链接、临时写、源字节变化或消失、rename 或未知结果、超时后迟到失败）会进入本实例永久写围栏，覆盖其他会话已排队写；需停写、人工核查并重新加载新 store 才能恢复，不会自动用备份覆盖已提交 v2。备份默认永久保留；人工回退前必须停写并保留新旧两份。
 本版按**单插件实例、单写者**使用设计：热线程续聊不查询最新 turn，无法保证发现其他 Codex
 客户端对同一线程的并发推进；外部改动保护只在冷恢复/恢复校验或移组前实际回读并发现异常时生效。
+
+有效绑定不会因空闲时间被冷加载淘汰（09a 策略 A）：重启后仍校验并尝试续用原线程，旧 inactive 历史保持惰性不复活；持久元数据随会话数增长，显式清理另行设计。
 
 `codex-cli-agent` 的普通请求只接受 DSH subagent 会话（普通/sessionless 在 RPC 前拒绝），辅助
 调用仍走 ephemeral；模型必须在 Codex 目录中且未被禁用，工具默认 `gpt-6.3-astra` 可在 profile
 覆盖。Agent 模式按 itemId 聚合 agentMessage，只在成功终态交付确定的最终回答（优先
-`final_answer`，否则最后非 commentary；只有 commentary 会报错），并关闭 DSH 自动重试，避免
-已执行命令/文件变更被重复副作用重放。取消只尽力 interrupt，不回滚已执行改动。
-`codex-cli-work` route（原 `codex-cli-chat`）的投影、流式、重试与线程行为保持不变。
+`final_answer`，否则最后非 commentary；只有 commentary 会报错）。本插件所有路由（Work 与
+Agent）声明的 provider 自动重试均为零，避免已执行命令/文件变更被重复副作用重放；失败后
+错误会提示先核对已产生的改动，显式重试仍是一次新的用户操作，CLI 回合内重试帧不受影响。取消只尽力 interrupt，不回滚已执行改动。
+`codex-cli-work` route（原 `codex-cli-chat`）采用 17B 严格进度隔离：按 itemId/phase/completed 收集证据，成功终态后一次发布最终选中正文（首字可能延迟到回合完成），commentary 不混入正文，显式空 completed 不复活旧 delta，失败/取消不交付半截答案；仅无 completed 的单条纯 delta 旧协议在成功终态后兼容显示。自动重试同样为零。
 Agent 不发布公共模型目录，因此可续聊子 Agent 不能再从模型菜单重新选择模型；其当前模型标签
 可能显示为待选择，但固定委派、续聊、停止和活动摘要不依赖该菜单。
 
@@ -201,13 +175,16 @@ v0.2.2 的 v3 配置迁移把旧 `codex-cli-chat` 路由按重命名（不是新
 ## 开发
 
 ```bash
-npm run verify            # 38 步：typecheck、build、协议/生命周期与 v0.2 离线探针、上下文投影、门禁、升级工具自检、包形态、fixture 摘要
+npm run verify -- --offline # 离线层（不启动真实 DSH/CLI/模型）
+npm run verify -- --host    # 离线层 + 隔离宿主/假 CLI 层（g0 --fake-path 假进程臂可运行；真实生命周期/live 与 9a live 仍 BLOCKED）
+npm run verify -- --cli     # 离线层 + 真实 CLI 非推理检查（当前 e0 显式 BLOCKED）
+npm run verify -- --help    # 模式说明；--list 列出职责，二者零子进程
 npm run smoke             # 启动真实的 codex 子进程并读取模型目录（不调用模型）
 npm run upgrade:audit     # 候选 CLI 静态协议审计（不改仓库、不调用模型）
 npm run upgrade:check     # 静态审计 + 真实握手；加 -- --live 才跑一个真实隔离回合并消耗额度
 ```
 
-`npm run verify` 是验收标准。它运行 `probe/scripts/` 下的探针；覆盖不到的部分——真实渲染、真实
+`npm run verify -- --offline` 是离线验收入口；裸 `npm run verify`/仅 `--quiet` 会以退出码 2 拒绝并提示迁移。`--full/--live` 必须显式 `--authorized-by` 与 `--budget-turns`，且真实 live/full 在共同选型门与显式授权宿主/CLI 前置完成前仍明确 BLOCKED（Step 29），不代表实际全量通过。它运行 `probe/scripts/` 下的探针；覆盖不到的部分——真实渲染、真实
 DPR、打包安装——要在发布前按 [`docs/P2-7-MANUAL-WALK.md`](docs/P2-7-MANUAL-WALK.md) 做一次
 简短的手动走查。[`probe/README.md`](probe/README.md) 说明了哪些探针是门禁、哪些只是调查快照。
 Codex CLI 更新时先按 [`docs/CODEX-UPGRADE.md`](docs/CODEX-UPGRADE.md) 的 `audit → review →

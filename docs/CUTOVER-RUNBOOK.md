@@ -1,0 +1,65 @@
+# Controlled Cutover Runbook (8R-C)
+
+This runbook is for an isolated test deployment only. Do not use a real user profile or account.
+
+## Isolation
+
+- Dedicated fresh `HOME`, `DSH_HOME`, `CODEX_HOME`, `TMPDIR`, npm cache and config.
+- Absolute fake CLI and PATH sentinels; temporary bindings file; telemetry disabled.
+- Real Google Chrome headless with a fresh temporary `--user-data-dir`; never reuse the user's browser profile or session.
+- Allow only the isolated loopback origin; reject external network.
+- Do not log full authenticated URLs, cookies or auth headers.
+
+## Controlled cutover
+
+1. Stop settings writes.
+2. Drain in-flight requests, pending recovery and late replies.
+3. Retire old connections, tabs and resources.
+4. Verify a frozen old page cannot reconnect and write.
+5. Verify and preserve the current model scope/configuration.
+6. Open the new version and run zero-write + explicit-edit smoke tests.
+
+Closing a tab, changing a port, or a transient failed request alone does **not** prove old writers are isolated.
+
+## Rollback
+
+1. Stop settings writes first.
+2. Preserve the current state.
+3. Replace the package with the previous tarball.
+4. Reload only after confirming the old write path is intentionally accepted/rejected for the deployment.
+5. Run explicit smoke checks and record every mutate attempt.
+
+## Release gate evidence table
+
+| Field | Required |
+|---|---|
+| Package identities | candidate/old tgz SHA-256, loaded `client.js` digest, server build identity |
+| Browser contexts | same-context shared tabs and two independent contexts |
+| Every mutate | timestamp, context/tab, action, expected revision, result, actual config change |
+| State | `models`, `refreshToken`, markers, Web Locks, post-restart persistence |
+| CLI | fake CLI spawn/dispatch log; real CLI sentinels zero |
+| Scope checks | `[a]` fixed: a works; Work b dispatches zero; Agent b exact resolves zero; Agent public catalogue empty |
+| External arm | independent external `[b]` and `[b]→[]` writes only |
+| Verdict | new-version independent stop-loss, mixed-version risk state, controlled-cutover gate status |
+
+## Known risk boundary
+
+A version label alone cannot prove a cutover. If the evidence shows old pages can re-authenticate and mutate, record:
+
+- New version independent containment: PASS/FAIL
+- Mixed-version risk: OPEN
+- Controlled-cutover release gate: BLOCKED pending a verifiable retirement mechanism by the host owner.
+
+## Offline evidence verdict (33A)
+
+`probe/scripts/lib/cutover-evidence.mjs` classifies sanitized/offline timeline evidence; it never launches a browser or host. CDP write association keys by context/CDP session **plus** requestId; colliding IDs across sessions are not conflated, and a write that cannot be attributed or has no response receipt is `UNKNOWN` rather than zero-write.
+
+Required evidence includes old/new tgz, loaded client.js and server digests; context/mount/read/reconnect/restart timeline; initial/final config + markers; cutover retirement timestamp, in-flight drain, old request rejection and preserved scope; explicit new-version user edit and confirmation; independent external edit identities; rollback write-policy confirmation.
+
+Verdict classes: `PASS`, `MIXED_VERSION_RISK`, `BLOCKED`, `UNKNOWN`. Old successful writes, re-authenticated old writes, or a temporary internal widen/restore (even if final config matches) set mixed-version risk `OPEN` and controlled-cutover gate `BLOCKED`. External independent `[b]` / `[b] -> []` edits must be attributed separately. Missing digest/timeline/identity/receipt stays UNKNOWN. Rollback to the old package without reconfirming write policy remains BLOCKED. `PASS` requires proof of retirement/drain/rejection/scope plus an explicit confirmed new edit; it only validates the evidence, not the host's absent retirement mechanism.
+
+## 33B host retirement mechanism admission (feasibility review)
+
+Feasibility review is complete for installed DSH 0.3.0-rc.4, but the required host retirement mechanism is **not delivered**. Current host facts (Gateway owner path, non-owner RemoteAccess policies, optional expectedRevision, serialized config writes, peer disconnect/auth revocation) do not prove old owner pages cannot reconnect, re-authenticate and call generic settings mutate.
+
+Until the host provides a stop-write barrier over all equivalent commit paths, drain evidence for queued/in-flight/late writes, trusted writer identification independent of client claims, and pre-commit identity/cutover-generation recheck, keep mixed-version risk OPEN and controlled-cutover gate BLOCKED. Plugin-side hints/locks/tags/new Remote auth alone are insufficient. Host retirement mechanism remains an external dependency; Rollback still requires reconfirmed write policy. See implementation/step-33b-retirement-feasibility.md.
