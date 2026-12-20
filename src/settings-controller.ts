@@ -345,6 +345,7 @@ interface Intent {
   readonly target: unknown
   baseline: unknown
   readonly proof?: ModelToggleProof
+  attempted?: boolean
 }
 interface RetryRecord { readonly target: unknown; readonly baseline: unknown; readonly proof?: ModelToggleProof }
 
@@ -385,14 +386,16 @@ export function cliRestoreKind(snapshot: SettingsSnapshot): CliRestoreKind {
   }
   return origin === 'explicit' ? 'explicit' : 'unknown'
 }
-function targetMatches(snapshot: SettingsSnapshot, field: EditableField, target: unknown): boolean {
+function targetMatches(snapshot: SettingsSnapshot, field: EditableField, target: unknown, writeAttempted = false): boolean {
   if (field !== 'cli') return same(field, target, valueOf(snapshot, field))
   const effective = valueOf(snapshot, 'cli')
   const origin = snapshot.cliOrigin
   if (target === null) {
     if (origin === undefined) return effective === null
     const restore = cliRestoreKind(snapshot)
-    return restore === 'inherited' || restore === 'base-value'
+    // Pre-write idempotence skips only genuine inheritance. A value-level
+    // base-value result is accepted only after a write was actually issued.
+    return restore === 'inherited' || (writeAttempted && restore === 'base-value')
   }
   if (target === '') {
     if (origin === undefined) return effective === ''
@@ -504,7 +507,7 @@ export class SettingsController {
         // Event for our own in-flight write may precede its ACK. Keep newer final intent.
         if (field === 'cli' && this.cliDraftValue !== undefined) this.cliBase = cliStateKey(snapshot)
         this.clearError(field)
-      } else if (targetMatches(snapshot, field, target)) {
+      } else if (targetMatches(snapshot, field, target, this.activeIntent?.field === field && this.activeIntent.attempted === true)) {
         this.cancelDependents(field); this.clearError(field)
       } else {
         this.cancelDependents(field); this.setError(field, 'external-edit')
@@ -898,6 +901,7 @@ export class SettingsController {
     if (!baselineMatches && !targetMatches(reply.value, field, target)) {
       this.reject(field, intent, 'external-edit'); return
     }
+    intent.attempted = true
     let result: MutateResult
     try { result = await this.host.mutate(this.options.ns, opsOf(field, target), reply.value.revision) }
     catch { result = { ok: false, error: { code: 'transport/unknown' } } }
@@ -909,7 +913,7 @@ export class SettingsController {
       }
       this.snapshot = result.value
       this.invalidateStaleRetries(result.value)
-      if (!targetMatches(result.value, field, target)) {
+      if (!targetMatches(result.value, field, target, true)) {
         this.reject(field, intent, 'unexpected-response'); return
       }
       if (this.generation[field] === generation) this.settle(field, intent)
@@ -931,7 +935,7 @@ export class SettingsController {
       if (!check.ok || !this.admit(check.value)) { this.reject(field, intent, 'uncertain'); return }
       this.snapshot = check.value
       this.invalidateStaleRetries(check.value)
-      if (targetMatches(check.value, field, target)) { this.settle(field, intent); return }
+      if (targetMatches(check.value, field, target, true)) { this.settle(field, intent); return }
       if (code !== 'settings/conflict' || this.generation[field] !== generation
         || (field === 'cli' ? !same(field, base, cliStateKey(check.value)) : !same(field, base, valueOf(check.value, field))) || !check.value.writable || this.deferred.has(field)) {
         this.reject(field, intent, definiteReject ? (code as string) : code === 'settings/conflict' ? 'conflict' : 'uncertain'); return
@@ -957,7 +961,7 @@ export class SettingsController {
       try { retried = await this.host.mutate(this.options.ns, opsOf(field, target), check.value.revision) }
       catch { retried = { ok: false, error: { code: 'transport/unknown' } } }
       if (this.disposed || this.epochValue !== epoch) return
-      if (retried.ok && this.admit(retried.value) && targetMatches(retried.value, field, target)) {
+      if (retried.ok && this.admit(retried.value) && targetMatches(retried.value, field, target, true)) {
         this.snapshot = retried.value; this.invalidateStaleRetries(retried.value); this.settle(field, intent); return
       }
       // Every retry attempt shares the same unknown-outcome reconciliation path.
@@ -966,7 +970,7 @@ export class SettingsController {
       if (this.disposed || this.epochValue !== epoch) return
       if (finalCheck.ok && this.admit(finalCheck.value)) {
         this.snapshot = finalCheck.value; this.invalidateStaleRetries(finalCheck.value)
-        if (targetMatches(finalCheck.value, field, target)) { this.settle(field, intent); return }
+        if (targetMatches(finalCheck.value, field, target, true)) { this.settle(field, intent); return }
       }
       const retryCode = retried.ok ? 'uncertain' : ((retried as { readonly error?: { readonly code?: string } }).error?.code ?? 'uncertain')
       this.reject(field, intent, retryCode === 'settings/rejected' ? 'settings/rejected' : 'uncertain'); return
@@ -1008,7 +1012,7 @@ export class SettingsController {
     this.setError(field, code, detail)
     if (code === 'settings/rejected' && this.snapshot !== undefined
       && (field === 'cli' ? same('cli', intent.baseline, cliStateKey(this.snapshot)) : same(field, intent.baseline, valueOf(this.snapshot, field)))
-      && !targetMatches(this.snapshot, field, intent.target)) {
+      && !targetMatches(this.snapshot, field, intent.target, true)) {
       this.retryTargets[field] = { target: clone(intent.target), baseline: clone(intent.baseline), ...(intent.proof === undefined ? {} : { proof: clone(intent.proof) }) }
     }
     if (field === 'cli' && this.cliDraftValue !== undefined && this.cliDraftValue.trim() === (intent.target ?? '')) { this.cliDraftValue = undefined; this.cliBase = undefined }

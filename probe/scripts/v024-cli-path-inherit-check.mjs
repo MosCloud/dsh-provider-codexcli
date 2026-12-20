@@ -24,7 +24,11 @@ mkdirSync(join(dir, 'node_modules'), { recursive: true })
 symlinkSync(root, join(dir, 'node_modules/dsh-provider-codexcli'))
 writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'synthetic', private: true, dsh: { profile: { bundles: [] } } }))
 const patchPath = join(dir, 'cordis.patch.yml')
-writeFileSync(patchPath, stringify([{ insert: [{ id, name: 'dsh-provider-codexcli', config: { codexBin: bin, routes: { 'codex-cli-work': { displayName: 'Work', mode: 'chat' }, 'codex-cli-agent': { displayName: 'Agent', mode: 'agent' } }, routeDefaultsVersion: 3 } }] }]))
+// Explicit overlay equal to the base: active codexBin equals base, but the override is still explicit.
+writeFileSync(patchPath, stringify([
+  { insert: [{ id, name: 'dsh-provider-codexcli', config: { codexBin: bin, routes: {}, routeDefaultsVersion: 3 } }] },
+  { id, name: 'dsh-provider-codexcli', config: { codexBin: bin, routes: {}, routeDefaultsVersion: 3 } },
+]))
 const blank = join(dir, 'blank.yml'); writeFileSync(blank, '[]\n')
 const profileContext = { dir, home: join(T,'home'), patchPath, name: 'synthetic', cwd: dir, overlayPaths: [], startedBundles: [], installAnchor: '/Applications/DeepSeek Harness.app/Contents/Resources/app/dsh/node_modules/@deepseek-ai/dsh/package.json', telemetryDisabledEnv: '1' }
 process.env.DSH_HOME = profileContext.home; process.env.DSH_CODEXCLI_BINDINGS = join(T,'bindings.json'); process.env.DSH_TELEMETRY_MODE = 'DISABLED'; process.env.CODEX_HOME = join(T,'codex-home'); mkdirSync(profileContext.home,{recursive:true}); mkdirSync(process.env.CODEX_HOME,{recursive:true})
@@ -41,6 +45,32 @@ try {
   let r = await row()
   check(r !== undefined, 'real rc.4 settings namespace available')
   console.log('ROW0', JSON.stringify({ revision: r.revision, valueBin: r.value?.codexBin, user: r.user, base: r.base, baseBin: r.base?.codexBin }))
+  // B5 primary regression: unique explicit codexBin equal to the base must still send unset
+  // and settle as genuine inheritance (not skip as an already-settled base-value).
+  {
+    const { createSettingsHost: createEqualHost } = await import('../../lib/settings-client-bridge.js')
+    const { SettingsController: EqualController, cliRestoreKind: restoreKind } = await import('../../lib/settings-controller.js')
+    let equalMutates = 0
+    const equalFace = {
+      async describe() { const d = await reader.describe(); const view = Array.isArray(d) ? { writable: true, namespaces: d } : (d?.namespaces ? d : { writable: true, namespaces: d?.value?.namespaces ?? [] }); return { ok: true, value: view } },
+      async mutate(ns, ops, rev) { equalMutates += 1; const entry = await reader.mutate(ns, ops, rev); return { ok: true, value: entry } },
+    }
+    const equalHost = createEqualHost(equalFace, id)
+    const equalCtl = new EqualController(equalHost, { ns: id })
+    await equalCtl.start()
+    check(equalMutates === 0 && equalCtl.getState().errors.cli === undefined && equalCtl.getState().snapshot?.cliOrigin === 'explicit'
+      && equalCtl.getState().snapshot?.userCodexBin === bin && restoreKind(equalCtl.getState().snapshot) === 'base-value',
+      'B5 unique explicit base-equal profile starts as explicit base-value',
+      JSON.stringify({ err: equalCtl.getState().errors, snap: equalCtl.getState().snapshot }))
+    equalCtl.restoreCliInherited(); await equalCtl.whenIdle(); await new Promise(resolve => setTimeout(resolve, 20))
+    const equalAfter = await row()
+    check(equalMutates === 1 && equalCtl.getState().errors.cli === undefined && equalAfter.value?.codexBin === bin
+      && equalAfter.base?.codexBin === bin && (equalAfter.user === undefined || !Object.hasOwn(equalAfter.user, 'codexBin'))
+      && equalCtl.getState().snapshot?.cliOrigin === 'unset' && restoreKind(equalCtl.getState().snapshot) === 'inherited',
+      'B5 unique explicit base-equal restore sends one unset and reaches genuine inheritance',
+      JSON.stringify({ mutates: equalMutates, err: equalCtl.getState().errors, snap: equalCtl.getState().snapshot }))
+    equalCtl.dispose()
+  }
   // Explicit empty override => PATH semantics, distinct from unset.
   let res = await reader.mutate(id, [{ op: 'set', path: ['codexBin'], value: '' }], r.revision)
   r = await row()
@@ -54,9 +84,10 @@ try {
   // Candidate plugin controller + bridge over the real rc.4 host: no false unexpected-response/uncertain.
   const { createSettingsHost } = await import('../../lib/settings-client-bridge.js')
   const { SettingsController } = await import('../../lib/settings-controller.js')
+  let faceMutates = 0
   const face = {
     async describe() { const d = await reader.describe(); const view = Array.isArray(d) ? { writable: true, namespaces: d } : (d?.namespaces ? d : { writable: true, namespaces: d?.value?.namespaces ?? [] }); return { ok: true, value: view } },
-    async mutate(ns, ops, rev) { const entry = await reader.mutate(ns, ops, rev); return { ok: true, value: entry } },
+    async mutate(ns, ops, rev) { faceMutates += 1; const entry = await reader.mutate(ns, ops, rev); return { ok: true, value: entry } },
   }
   const host = createSettingsHost(face, id)
   const ctl = new SettingsController(host, { ns: id })
@@ -83,10 +114,12 @@ try {
     && restored.snapshot?.cliOrigin === 'explicit' && restored.snapshot?.baseCodexBin === bin && restored.snapshot?.userCodexBin === bin,
     'restore with sibling models override settles as explicit base-value with no unexpected-response and keeps sibling override',
     JSON.stringify({ err: restored.errors, origin: restored.snapshot?.cliOrigin, value: r.value?.codexBin, userBin: r.user?.codexBin, models: r.user?.models }))
+  const callsBeforeAgain = faceMutates
   ctl.restoreCliInherited(); await ctl.whenIdle(); await new Promise(resolve => setTimeout(resolve, 20))
-  const again = ctl.getState()
-  check(again.errors.cli === undefined && again.snapshot?.value?.codexBin === bin,
-    'restore clicked again while already base-value settles with no false error', JSON.stringify({ err: again.errors }))
+  const again = ctl.getState(); const afterAgain = await row()
+  check(faceMutates === callsBeforeAgain + 1 && again.errors.cli === undefined && again.snapshot?.value?.codexBin === bin
+    && afterAgain.user?.codexBin === bin && again.snapshot?.cliOrigin === 'explicit',
+    'restore clicked again while explicit base-value re-sends unset and still settles as base-value', JSON.stringify({ err: again.errors, mutates: [callsBeforeAgain, faceMutates] }))
   ctl.dispose()
 } finally { try { await ctx.fiber.dispose() } catch {} ; rmSync(T, { recursive: true, force: true }) }
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)

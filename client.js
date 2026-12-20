@@ -351,7 +351,7 @@ function cliRestoreKind(snapshot) {
     }
     return origin === 'explicit' ? 'explicit' : 'unknown';
 }
-function targetMatches(snapshot, field, target) {
+function targetMatches(snapshot, field, target, writeAttempted = false) {
     if (field !== 'cli')
         return same(field, target, valueOf(snapshot, field));
     const effective = valueOf(snapshot, 'cli');
@@ -360,7 +360,7 @@ function targetMatches(snapshot, field, target) {
         if (origin === undefined)
             return effective === null;
         const restore = cliRestoreKind(snapshot);
-        return restore === 'inherited' || restore === 'base-value';
+        return restore === 'inherited' || (writeAttempted && restore === 'base-value');
     }
     if (target === '') {
         if (origin === undefined)
@@ -484,7 +484,7 @@ class SettingsController {
                     this.cliBase = cliStateKey(snapshot);
                 this.clearError(field);
             }
-            else if (targetMatches(snapshot, field, target)) {
+            else if (targetMatches(snapshot, field, target, this.activeIntent?.field === field && this.activeIntent.attempted === true)) {
                 this.cancelDependents(field);
                 this.clearError(field);
             }
@@ -989,6 +989,7 @@ class SettingsController {
                 this.reject(field, intent, 'external-edit');
                 return;
             }
+            intent.attempted = true;
             let result;
             try {
                 result = await this.host.mutate(this.options.ns, opsOf(field, target), reply.value.revision);
@@ -1006,7 +1007,7 @@ class SettingsController {
                 }
                 this.snapshot = result.value;
                 this.invalidateStaleRetries(result.value);
-                if (!targetMatches(result.value, field, target)) {
+                if (!targetMatches(result.value, field, target, true)) {
                     this.reject(field, intent, 'unexpected-response');
                     return;
                 }
@@ -1040,7 +1041,7 @@ class SettingsController {
                 }
                 this.snapshot = check.value;
                 this.invalidateStaleRetries(check.value);
-                if (targetMatches(check.value, field, target)) {
+                if (targetMatches(check.value, field, target, true)) {
                     this.settle(field, intent);
                     return;
                 }
@@ -1087,7 +1088,7 @@ class SettingsController {
                 }
                 if (this.disposed || this.epochValue !== epoch)
                     return;
-                if (retried.ok && this.admit(retried.value) && targetMatches(retried.value, field, target)) {
+                if (retried.ok && this.admit(retried.value) && targetMatches(retried.value, field, target, true)) {
                     this.snapshot = retried.value;
                     this.invalidateStaleRetries(retried.value);
                     this.settle(field, intent);
@@ -1105,7 +1106,7 @@ class SettingsController {
                 if (finalCheck.ok && this.admit(finalCheck.value)) {
                     this.snapshot = finalCheck.value;
                     this.invalidateStaleRetries(finalCheck.value);
-                    if (targetMatches(finalCheck.value, field, target)) {
+                    if (targetMatches(finalCheck.value, field, target, true)) {
                         this.settle(field, intent);
                         return;
                     }
@@ -1169,7 +1170,7 @@ class SettingsController {
         this.setError(field, code, detail);
         if (code === 'settings/rejected' && this.snapshot !== undefined
             && (field === 'cli' ? same('cli', intent.baseline, cliStateKey(this.snapshot)) : same(field, intent.baseline, valueOf(this.snapshot, field)))
-            && !targetMatches(this.snapshot, field, intent.target)) {
+            && !targetMatches(this.snapshot, field, intent.target, true)) {
             this.retryTargets[field] = { target: clone(intent.target), baseline: clone(intent.baseline), ...(intent.proof === undefined ? {} : { proof: clone(intent.proof) }) };
         }
         if (field === 'cli' && this.cliDraftValue !== undefined && this.cliDraftValue.trim() === (intent.target ?? '')) {
@@ -1494,6 +1495,7 @@ class CatalogViewGate {
     get lifetimeMs() { return this.ttlMs; }
     get connectionGen() { return this.connection; }
     invalidate() { this.connection += 1; this.view = undefined; this.expiresAt = 0; }
+    expireProof() { this.view = undefined; this.expiresAt = 0; }
     accept(raw, connectionGen) {
         if (connectionGen !== this.connection)
             return undefined;
@@ -2288,7 +2290,7 @@ exports.CatalogViewGate = CatalogViewGate;
         }
         const expireLiveProof = () => {
           clearLiveExpiryTimer()
-          if (liveGate !== undefined) liveGate.invalidate()
+          if (liveGate !== undefined) liveGate.expireProof()
           eng.liveProofExpired = true
           eng.evidenceValid = false
           eng.confirmedFull = false
@@ -2306,6 +2308,7 @@ exports.CatalogViewGate = CatalogViewGate;
             // clears the live-derived display as well as the write proof.
             eng.liveDisplay = undefined; eng.liveProofExpired = false; eng.liveContextKey = undefined; eng.liveToken = undefined
             eng.catalogStatus = 'failed'; eng.catalogError = true; eng.evidenceValid = false; eng.confirmedFull = false; eng.confirmedIds = []; eng.knownIds = []; eng.liveUsable = false
+            eng.confirmedContextKey = undefined; eng.confirmedToken = undefined; eng.confirmedSelectionKey = undefined
             return
           }
           const snap = view.snapshot
@@ -2922,7 +2925,7 @@ exports.CatalogViewGate = CatalogViewGate;
               const latest = eng.controller?.getState().snapshot
               if (!liveContextMatches(latest)) return 'models-context-changed'
               const parsed = runtime.catalogClient.parseRemoteCatalogView(raw)
-              if (parsed === undefined) {
+              if (parsed === undefined || parsed.snapshot.status === 'failed') {
                 liveGate.invalidate(); liveEvidenceEpoch += 1; applyLiveView(undefined); force()
                 return 'models-context-changed'
               }
@@ -3063,7 +3066,7 @@ exports.CatalogViewGate = CatalogViewGate;
         }
         const actual = registeredRows.find(row => row.provider === id)
         if (actual !== undefined) {
-          const configuredMode = id === 'codex-cli-agent' ? 'agent' : (route?.mode ?? 'chat')
+          const configuredMode = route?.mode ?? (id === 'codex-cli-agent' ? 'agent' : 'chat')
           const same = actual.mode === configuredMode && actual.displayName === route?.displayName
           return same ? t('routeRuntimeRegistered') : `${t('routeRuntimePending')} · ${actual.displayName} / ${actual.mode}`
         }

@@ -45,8 +45,8 @@ src/placement.ts    持久 placement/scope/pending/journal 类型与严格校验
 src/session-coordinator.ts 共享 session gate、server generation、attemptedDirty 与进程内 clean registry
 src/placement-manager.ts 展示生命周期：section 解析/屏障、候选 H staging、成功提交后 promote、
                     旧受管线程 retire、不确定 RPC 回读与恢复隔离；不删除/归档
-src/agent-answer.ts Agent 专用最终答复选择：按 itemId 聚合、completed 文本优先、忽略重复/迟到，
-                    只在成功终态后交最后 final_answer 或兼容回退，commentary-only 失败
+src/agent-answer.ts  Work/Agent 共用最终答复收集/选择：按 itemId 聚合 started/completed/delta；
+                    相同重放幂等、可证明前缀扩展补齐、低优先级阶段不覆盖 final，非空前缀→空或不兼容文本记 MALFORMED_RESPONSE；仅 full 终态快照权威并按 itemId/phase 合并，summary/notLoaded 非权威；成功终态后选最后 final_answer 或兼容回退，commentary-only 失败
 src/agent-activity.ts 纯归一化：commandExecution/fileChange → 安全受限摘要与状态归约（有限
                     名称/数量、状态回退保护、未完成降级、50步/256字符/64KiB边界）
 src/agent-activity-store.ts storageDomain 插件自有 KV（zod schema、串行写、flush、按 session
@@ -136,9 +136,9 @@ DSH Agent loop
   停止共享 child。辅助调用保留 producer system/messages，强制 read-only/no-network surface 和
   TurnEnvironment，不读取/修改 chat binding；sessionless 普通聊天也 ephemeral 且仍走 chat 路径
   （包括其取消/超时行为），不因无 `sessionId` 就当作辅助 purpose，但不持久绑定。
-- **Agent 专用答复与全局零自动重试**：`mode:'agent'` 在普通请求上要求 `sessionRole==='subagent'`（含
+- **Agent 模式终态答复与全局零自动重试**：`mode:'agent'` 在普通请求上要求 `sessionRole==='subagent'`（含
   sessionless 拒绝），辅助 purpose 仍 ephemeral；`resolveModel()` 严格检查 Codex catalog 与启用
-  模型。agent turn 不向 DSH 提前发文本，成功终态后按 `AgentAnswerCollector` 选唯一最终答案；自动
+  模型。agent turn 不向 DSH 提前发文本，成功终态后按 Work/Agent 共用的 `AgentAnswerCollector` 选唯一最终答案；自动
   重试 `maxRetries:0`。所有 chat/agent 路由的 provider 自动重试均为零（原生工具可能已产生
   副作用）；派发后失败提示先核对改动，保留取消分类与 CLI `willRetry` 中间帧。agent-only
   `codex-cli-agent` capability base 进入 frontier digest，同

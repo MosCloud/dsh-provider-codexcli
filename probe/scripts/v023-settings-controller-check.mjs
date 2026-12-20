@@ -310,6 +310,7 @@ const proofValidator = (snapshot, target, baseline, proof, state) => {
     let state = structuredClone(initial.state)
     const host = {
       ns: 'llm-codex-cli', calls: [],
+      setState(next) { rev += 1; state = { ...state, ...structuredClone(next) } },
       snapshot() { return { ns: host.ns, revision: rev, writable: true, ...structuredClone(state), value: structuredClone(state.value) } },
       async describe() { return { ok: true, value: host.snapshot() } },
       async mutate(ns, ops, expected) {
@@ -338,9 +339,46 @@ const proofValidator = (snapshot, target, baseline, proof, state) => {
       && cliRestoreKind(ctl.getState().snapshot) === 'base-value',
       'B5 explicit base-valued rc.4 unset settles as base-value without unexpected-response', { err: ctl.getState().errors, snap: ctl.getState().snapshot })
     ctl.restoreCliInherited(); await ctl.whenIdle(); await new Promise(r => setTimeout(r, 10))
-    check(host.calls.length === 1 && ctl.getState().errors.cli === undefined && ctl.getState().snapshot?.value?.codexBin === '/base'
+    check(host.calls.length === 2 && host.calls[1].ops[0].op === 'unset' && ctl.getState().errors.cli === undefined && ctl.getState().snapshot?.value?.codexBin === '/base'
       && cliRestoreKind(ctl.getState().snapshot) === 'base-value',
-      'B5 restoring again while already base-value is an idempotent zero-write settle', { calls: host.calls.length, err: ctl.getState().errors })
+      'B5 restoring again while explicit base-value re-issues unset and settles base-value (only inherited is zero-write)', { calls: host.calls.length, err: ctl.getState().errors })
+    ctl.dispose()
+  }
+  {
+    // Primary regression: unique explicit value already equal to base must still issue unset and become inherited.
+    const initial = baseState('/base', '/base', '/base', 'explicit')
+    const host = cliHost({ state: initial }, { state: baseState('/base', undefined, '/base', 'unset') })
+    const ctl = new SettingsController(host, { ns: host.ns, getCatalog: () => ['a'] })
+    await ctl.start(); ctl.restoreCliInherited(); await ctl.whenIdle(); await new Promise(r => setTimeout(r, 10))
+    check(host.calls.length === 1 && host.calls[0].ops[0].op === 'unset' && ctl.getState().errors.cli === undefined
+      && ctl.getState().snapshot?.cliOrigin === 'unset' && cliRestoreKind(ctl.getState().snapshot) === 'inherited',
+      'B5 explicit value equal to base without sibling overrides still sends unset and reaches genuine inheritance', { calls: host.calls.length, err: ctl.getState().errors, snap: ctl.getState().snapshot })
+    ctl.restoreCliInherited(); await ctl.whenIdle(); await new Promise(r => setTimeout(r, 10))
+    check(host.calls.length === 1 && cliRestoreKind(ctl.getState().snapshot) === 'inherited',
+      'B5 restore clicked again while genuinely inherited is a zero-write idempotent settle', { calls: host.calls.length })
+    ctl.dispose()
+  }
+  {
+    // Concurrent external edit to an explicit base-valued path during the pre-write read is rejected, not overwritten.
+    const initial = baseState('/typed', '/typed', '/base', 'explicit')
+    let releaseDescribe; const gate = new Promise(r => { releaseDescribe = r })
+    let blockState = 'off'
+    const host = cliHost({ state: initial }, { state: baseState('/base', '/base', '/base', 'explicit') })
+    const originalDescribe = host.describe.bind(host)
+    host.describe = async () => {
+      if (blockState === 'armed') { blockState = 'waiting'; await gate; host.setState(baseState('/base', '/base', '/base', 'explicit')) }
+      return originalDescribe()
+    }
+    const ctl = new SettingsController(host, { ns: host.ns, getCatalog: () => ['a'] })
+    await ctl.start()
+    blockState = 'armed'
+    ctl.restoreCliInherited()
+    for (let i = 0; i < 50 && blockState !== 'waiting'; i += 1) await new Promise(r => setTimeout(r, 0))
+    releaseDescribe()
+    await ctl.whenIdle(); await new Promise(r => setTimeout(r, 10))
+    check(host.calls.length === 0 && ctl.getState().errors.cli?.code === 'external-edit'
+      && ctl.getState().snapshot?.value?.codexBin === '/base',
+      'B5 concurrent external edit to base-valued explicit path cancels restore with external-edit and zero write', { calls: host.calls.length, err: ctl.getState().errors, snap: ctl.getState().snapshot })
     ctl.dispose()
   }
   {

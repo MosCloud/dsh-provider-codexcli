@@ -118,6 +118,8 @@ export class CatalogViewGate {
   get lifetimeMs(): number { return this.ttlMs }
   get connectionGen(): number { return this.connection }
   invalidate(): void { this.connection += 1; this.view = undefined; this.expiresAt = 0 }
+  /** Revoke only the stored write proof; connection generation and in-flight reads stay valid. */
+  expireProof(): void { this.view = undefined; this.expiresAt = 0 }
   accept(raw: unknown, connectionGen: number): RemoteCatalogView | undefined {
     if (connectionGen !== this.connection) return undefined
     const parsed = parseRemoteCatalogView(raw)

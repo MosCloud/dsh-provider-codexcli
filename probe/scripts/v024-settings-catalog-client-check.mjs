@@ -30,6 +30,22 @@ gate.accept(snap(), gen); gate.invalidate(); now = 1000
 check(gate.current(gen) === undefined && gate.accept(snap(), gen) === undefined, 'invalidate drops view and rejects old connection replies')
 const gen2 = gate.connectionGen
 check(gate.accept(snap(), gen2) !== undefined, 'new connection accepts new reply')
+{
+  // B7: proof expiry revokes only the write proof; the connection generation stays
+  // valid so an in-flight same-context refresh can still be accepted.
+  const proofGate = new CatalogViewGate(() => now, 100)
+  const proofGen = proofGate.connectionGen
+  check(proofGate.accept(snap({ instanceId: 'expire-keep' }), proofGen) !== undefined, 'B7 proof gate accepts initial view')
+  proofGate.expireProof()
+  check(proofGate.current(proofGen) === undefined && proofGate.connectionGen === proofGen,
+    'B7 expireProof drops write proof without advancing connection generation')
+  const refreshed = proofGate.accept(snap({ instanceId: 'expire-keep', snapshotGeneration: 3 }), proofGen)
+  check(refreshed !== undefined && proofGate.current(proofGen)?.snapshot.snapshotGeneration === 3,
+    'B7 same-context reply is still accepted after expireProof')
+  proofGate.invalidate()
+  check(proofGate.connectionGen === proofGen + 1 && proofGate.accept(snap(), proofGen) === undefined,
+    'B7 invalidate still advances connection generation and rejects old replies')
+}
 let release; const p = new Promise(r => { release = r })
 const cap = gate.capture(async () => { await p; return snap({ instanceId: 'late' }) }); gate.invalidate(); const lateGen = gate.connectionGen; release(); const late = await cap
 check(late === undefined && gate.current(lateGen) === undefined, 'late capture after connection change is discarded')
