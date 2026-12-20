@@ -10,10 +10,11 @@ const e0 = { name: 'DSH', epoch: 0, usable: true }; const other = { name: 'Other
 }
 {
   let live = { name: '', epoch: 0, usable: true }; const g = SectionGuard.capture(() => live); live = { name: 'DSH', epoch: 1, usable: true }; const d = g.check(() => live); check(!d.allowed && d.reason === 'display_disabled', 'closed entry cannot expand to DSH mid-turn')
+  live = { name: 'DSH', epoch: 2, usable: true }; const e = g.check(() => live); check(!e.allowed && e.reason === 'display_disabled', 'closed entry keeps sticky display_disabled after later live recovery')
 }
 {
   let live = e0; const g = SectionGuard.capture(() => live); live = { name: 'DSH', epoch: 1, usable: true }; const d = g.check(() => live); check(!d.allowed, 'same-string but new epoch is not allowed (no ABA expansion)')
-  const bad = SectionGuard.capture(() => { throw new Error('getter failed') }); check(!bad.check(() => e0).allowed, 'capture exception yields unusable non-managed guard')
+  const bad = SectionGuard.capture(() => { throw new Error('getter failed') }); const badDecision = bad.check(() => e0); check(!badDecision.allowed && badDecision.reason === 'display_disabled', 'capture exception yields unusable non-managed guard with display_disabled reason')
   let use = e0; const g2 = SectionGuard.capture(() => use); live = { name: 'DSH', epoch: 0, usable: false }; check(!g2.check(() => live).allowed, 'live unusable getter conservatively revokes')
 }
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`); process.exitCode = failed === 0 ? 0 : 1

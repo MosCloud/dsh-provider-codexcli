@@ -3516,10 +3516,531 @@ for (const mode of ['chat', 'agent']) {
   const result = await pending; await sleep(20)
   const placement = placementOf(stack.store, 's-t2-ack'); const moves = movesOf(server)
   const reloaded = await makeStack({ name: 'step20-t2-ack-reloaded', filePath: stack.filePath, server }); const persisted = placementOf(reloaded.store, 's-t2-ack')
-  check(result.finish?.kind === 'stop' && result.text === 'a1' && moves.length === 2 && stack.store.getInFlight().length === 0
-    && placement?.status === 'suspended' && placement.suspendedReason === 'display_disabled' && placement.confirmedCurrent === null && placement.pendingPromotion === null
-    && persisted?.status === 'suspended' && persisted.suspendedReason === 'display_disabled' && persisted.confirmedCurrent === null && persisted.pendingPromotion === null,
-    'T2 ACK-window close keeps sent move/readback/token cleanup but compensation suspends display_disabled with confirmedCurrent cleared and no clean', JSON.stringify({ result, placement, persisted, moves, inflight: stack.store.getInFlight() }))
+check(result.finish?.kind === 'stop' && result.text === 'a1' && moves.length === 2 && stack.store.getInFlight().length === 0
+  && placement?.status === 'suspended' && placement.suspendedReason === 'display_disabled' && placement.confirmedCurrent === null && placement.pendingPromotion === null
+  && persisted?.status === 'suspended' && persisted.suspendedReason === 'display_disabled' && persisted.confirmedCurrent === null && persisted.pendingPromotion === null,
+  'T2 ACK-window close keeps sent move/readback/token cleanup but compensation suspends display_disabled with confirmedCurrent cleared and no clean', JSON.stringify({ result, placement, persisted, moves, inflight: stack.store.getInFlight() }))
+}
+
+// Step 20 B10: revocation during journal-to-send and sent readback windows
+// persists a conditional placement-only suspension; next cold/hot turns reuse
+// the binding without re-running stale display work.
+{
+  const sid = 's-b10-promote-journal'
+  const stack = await makeStack({ name: 'b10-promote-journal' })
+  const server = stack.env.current
+  const adapter = stack.makeAdapter()
+  const originalUpdateJournal = stack.store.updateJournal.bind(stack.store)
+  let enteredResolve
+  const entered = new Promise(resolve => { enteredResolve = resolve })
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  let armed = true
+  stack.store.updateJournal = async input => {
+    const ack = await originalUpdateJournal(input)
+    if (armed && input.journal?.add?.purpose === 'promote' && input.journal.add.sessionId === sid) {
+      armed = false
+      enteredResolve()
+      await gate
+    }
+    return ack
+  }
+  server.enqueueTurn({ kind: 'complete', text: 'a1' })
+  const pending = drive(adapter, { sessionId: sid, messages: [user('q1')] })
+  await entered
+  stack.env.scopeName = 'Other'; stack.env.sectionEpoch = 1
+  stack.env.scopeName = 'DSH'; stack.env.sectionEpoch = 2
+  release()
+  const result = await pending
+  const placement = placementOf(stack.store, sid)
+  const binding = bindingOf(adapter, sid)
+  const movesAfterFirst = movesOf(server)
+  const cleanAfterFirst = stack.coordinator.isClean(
+    stack.coordinator.serverGeneration(server), sid, 1, 'thread-1', 'turn-1',
+  )
+  const inflightAfterFirst = stack.store.getInFlight()
+  server.enqueueTurn({ kind: 'complete', text: 'a2' })
+  const hot = await drive(adapter, {
+    sessionId: sid, messages: [user('q1'), assistant('a1'), user('q2')],
+  })
+  const hotPlacement = placementOf(stack.store, sid)
+  const hotBinding = bindingOf(adapter, sid)
+  const hotMoves = movesOf(server)
+  const startsBeforeCold = callsOf(server, 'thread/start').length
+  const cleanAfterHot = stack.coordinator.isClean(
+    stack.coordinator.serverGeneration(server), sid, 1, 'thread-1', 'turn-2',
+  )
+  const reloaded = await makeStack({ name: 'b10-promote-journal-reloaded', filePath: stack.filePath, server })
+  const persisted = placementOf(reloaded.store, sid)
+  const coldAdapter = reloaded.makeAdapter()
+  server.enqueueTurn({ kind: 'complete', text: 'a3' })
+  const cold = await drive(coldAdapter, {
+    sessionId: sid,
+    messages: [user('q1'), assistant('a1'), user('q2'), assistant('a2'), user('q3')],
+  })
+  const coldPlacement = placementOf(reloaded.store, sid)
+  const coldBinding = bindingOf(coldAdapter, sid)
+  const coldMoves = movesOf(server).slice(hotMoves.length)
+  check(result.finish?.kind === 'stop' && result.text === 'a1' && movesAfterFirst.length === 1
+    && movesAfterFirst[0].sectionId === 'sec-hist'
+    && placement?.status === 'suspended' && placement.suspendedReason === 'scope_changed'
+    && placement.pendingPromotion === null && placement.pendingRetirements.length === 0
+    && placement.confirmedCurrent === null && placement.generation === 1
+    && placement.target.threadId === 'thread-1' && placement.target.lastTurnId === 'turn-1'
+    && placement.unresolved.some(issue => issue.threadId === 'thread-1' && issue.generation === 1 && issue.reason === 'scope_changed')
+    && placement.unresolved.some(issue => issue.threadId === undefined && issue.reason === 'scope_changed')
+    && binding?.threadId === 'thread-1' && binding?.lastTurnId === 'turn-1'
+    && cleanAfterFirst === false && inflightAfterFirst.length === 0
+    && stack.store.getPlacementStatus() === 'valid',
+  'B10 promote journal ABA persists suspended scope_changed, clears pending/token and grants no clean', JSON.stringify({ result, placement, movesAfterFirst, cleanAfterFirst, inflightAfterFirst, binding }))
+  check(hot.finish?.kind === 'stop' && hot.text === 'a2' && hotMoves.length === 1
+    && hotPlacement?.status === 'suspended' && hotPlacement.pendingPromotion === null
+    && hotPlacement.target.threadId === 'thread-1' && hotPlacement.target.lastTurnId === 'turn-2'
+    && hotBinding?.threadId === 'thread-1' && hotBinding?.lastTurnId === 'turn-2'
+    && cleanAfterHot === false
+    && callsOf(server, 'thread/start').length === startsBeforeCold,
+  'B10 hot next turn reuses binding, never sends stale promotion and stays suspended', JSON.stringify({ hot, hotPlacement, hotBinding, hotMoves, cleanAfterHot }))
+  check(persisted?.status === 'suspended' && persisted.pendingPromotion === null
+    && persisted.pendingRetirements.length === 0 && cold.finish?.kind === 'stop' && cold.text === 'a3'
+    && coldMoves.length === 0 && coldPlacement?.status === 'suspended'
+    && coldPlacement.target.threadId === 'thread-1' && coldPlacement.target.lastTurnId === 'turn-3'
+    && coldBinding?.threadId === 'thread-1' && coldBinding?.lastTurnId === 'turn-3'
+    && callsOf(server, 'thread/start').length === startsBeforeCold,
+  'B10 cold reload keeps suspended placement, sends no stale promotion and reuses binding', JSON.stringify({ cold, persisted, coldPlacement, coldBinding, coldMoves }))
+}
+
+for (const retireMode of ['aba', 'off']) {
+  const sid = `s-b10-retire-journal-${retireMode}`
+  const stack = await makeStack({ name: `b10-retire-journal-${retireMode}`, callTimeoutMs: 2000 })
+  const server = stack.env.current
+  const adapter = stack.makeAdapter()
+  server.enqueueTurn({ kind: 'complete', text: 'a1' })
+  await drive(adapter, { sessionId: sid, messages: [user('q1')] })
+  const originalUpdateJournal = stack.store.updateJournal.bind(stack.store)
+  let enteredResolve
+  const entered = new Promise(resolve => { enteredResolve = resolve })
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  let armed = true
+  stack.store.updateJournal = async input => {
+    const ack = await originalUpdateJournal(input)
+    if (armed && input.journal?.add?.purpose === 'retire' && input.journal.add.sessionId === sid) {
+      armed = false
+      enteredResolve()
+      await gate
+    }
+    return ack
+  }
+  server.enqueueTurn({ kind: 'complete', text: 'a2' })
+  const pending = drive(adapter, {
+    sessionId: sid, system: 'replace-for-retire-journal',
+    messages: [user('q1'), assistant('a1'), user('q2')],
+  })
+  await entered
+  if (retireMode === 'aba') {
+    stack.env.scopeName = 'Other'; stack.env.sectionEpoch = 1
+    stack.env.scopeName = 'DSH'; stack.env.sectionEpoch = 2
+  } else {
+    stack.env.scopeName = ''; stack.env.sectionEpoch = 1
+  }
+  release()
+  const result = await pending
+  const reason = retireMode === 'aba' ? 'scope_changed' : 'display_disabled'
+  const placement = placementOf(stack.store, sid)
+  const binding = stack.store.getBindings()[sid]
+  const movesAfterSecond = movesOf(server)
+  if (retireMode === 'off') { stack.env.scopeName = 'DSH'; stack.env.sectionEpoch = 2 }
+  server.enqueueTurn({ kind: 'complete', text: 'a3' })
+  const hot = await drive(adapter, {
+    sessionId: sid, system: 'replace-for-retire-journal',
+    messages: [user('q1'), assistant('a1'), user('q2'), assistant('a2'), user('q3')],
+  })
+  const hotPlacement = placementOf(stack.store, sid)
+  const hotMoves = movesOf(server).slice(movesAfterSecond.length)
+  const reloaded = await makeStack({ name: `b10-retire-journal-${retireMode}-reloaded`, filePath: stack.filePath, server })
+  const persisted = placementOf(reloaded.store, sid)
+  const coldAdapter = reloaded.makeAdapter()
+  server.enqueueTurn({ kind: 'complete', text: 'a4' })
+  const cold = await drive(coldAdapter, {
+    sessionId: sid, system: 'replace-for-retire-journal',
+    messages: [user('q1'), assistant('a1'), user('q2'), assistant('a2'), user('q3'), assistant('a3'), user('q4')],
+  })
+  const coldPlacement = placementOf(reloaded.store, sid)
+  const coldMoves = movesOf(server).slice(movesAfterSecond.length + hotMoves.length)
+  check(result.finish?.kind === 'stop' && result.text === 'a2' && movesAfterSecond.length === 4
+    && movesAfterSecond.filter(move => move.threadId === 'thread-1' && move.sectionId === 'sec-hist').length === 1
+    && placement?.status === 'suspended' && placement.suspendedReason === reason
+    && placement.generation === 2 && placement.target.threadId === 'thread-2' && placement.target.lastTurnId === 'turn-2'
+    && placement.confirmedCurrent?.threadId === 'thread-2'
+    && placement.pendingPromotion === null && placement.pendingRetirements.length === 0
+    && placement.unresolved.some(issue => issue.threadId === 'thread-1' && issue.generation === 1 && issue.reason === reason)
+    && placement.unresolved.some(issue => issue.threadId === undefined && issue.reason === reason)
+    && binding?.threadId === 'thread-2' && binding?.lastTurnId === 'turn-2'
+    && stack.store.getInFlight().length === 0,
+  `B10 retire journal ${retireMode} persists suspended ${reason}, keeps B binding/confirmed and sends no retirement`, JSON.stringify({ result, placement, binding, movesAfterSecond, inflight: stack.store.getInFlight() }))
+  check(hot.finish?.kind === 'stop' && hot.text === 'a3' && hotMoves.length === 0
+    && hotPlacement?.status === 'suspended' && hotPlacement.pendingRetirements.length === 0
+    && hotPlacement.target.threadId === 'thread-2' && hotPlacement.target.lastTurnId === 'turn-3',
+  `B10 retire journal ${retireMode} hot next turn sends no old retirement and reuses B`, JSON.stringify({ hot, hotPlacement, hotMoves }))
+  check(persisted?.status === 'suspended' && persisted.pendingRetirements.length === 0
+    && cold.finish?.kind === 'stop' && cold.text === 'a4' && coldMoves.length === 0
+    && coldPlacement?.status === 'suspended' && coldPlacement.target.threadId === 'thread-2'
+    && coldPlacement.target.lastTurnId === 'turn-4',
+  `B10 retire journal ${retireMode} cold reload sends no old retirement and reuses B`, JSON.stringify({ cold, persisted, coldPlacement, coldMoves }))
+}
+
+for (const retireMode of ['aba', 'off']) {
+  const sid = `s-b10-sent-retire-${retireMode}`
+  const stack = await makeStack({ name: `b10-sent-retire-${retireMode}`, callTimeoutMs: 2000 })
+  const server = stack.env.current
+  const adapter = stack.makeAdapter()
+  server.enqueueTurn({ kind: 'complete', text: 'a1' })
+  await drive(adapter, { sessionId: sid, messages: [user('q1')] })
+  server.movePlans.push({ kind: 'normal' }, { kind: 'normal' }, { kind: 'hold' })
+  server.enqueueTurn({ kind: 'complete', text: 'a2' })
+  const pending = drive(adapter, {
+    sessionId: sid, system: 'replace-for-sent-retire',
+    messages: [user('q1'), assistant('a1'), user('q2')],
+  })
+  await waitFor(() => server.heldMutations.length === 1
+    && stack.store.getInFlight().some(op => op.purpose === 'retire'), 'sent retirement held')
+  if (retireMode === 'aba') {
+    stack.env.scopeName = 'Other'; stack.env.sectionEpoch = 1
+    stack.env.scopeName = 'DSH'; stack.env.sectionEpoch = 2
+  } else {
+    stack.env.scopeName = ''; stack.env.sectionEpoch = 1
+  }
+  const held = server.heldMutations[0]
+  held.apply(); held.resolveSuccess()
+  const result = await pending
+  const reason = retireMode === 'aba' ? 'scope_changed' : 'display_disabled'
+  const placement = placementOf(stack.store, sid)
+  const moves = movesOf(server)
+  const movesBeforeNext = moves.length
+  if (retireMode === 'off') { stack.env.scopeName = 'DSH'; stack.env.sectionEpoch = 2 }
+  server.enqueueTurn({ kind: 'complete', text: 'a3' })
+  const hot = await drive(adapter, {
+    sessionId: sid, system: 'replace-for-sent-retire',
+    messages: [user('q1'), assistant('a1'), user('q2'), assistant('a2'), user('q3')],
+  })
+  const hotPlacement = placementOf(stack.store, sid)
+  const hotMoves = movesOf(server).slice(movesBeforeNext)
+  const reloaded = await makeStack({ name: `b10-sent-retire-${retireMode}-reloaded`, filePath: stack.filePath, server })
+  const persisted = placementOf(reloaded.store, sid)
+  check(result.finish?.kind === 'stop' && result.text === 'a2' && moves.length === 5
+    && moves[4].threadId === 'thread-1' && moves[4].sectionId === 'sec-hist'
+    && placement?.status === 'suspended' && placement.suspendedReason === reason
+    && placement.generation === 2 && placement.confirmedCurrent?.threadId === 'thread-2'
+    && placement.pendingPromotion === null && placement.pendingRetirements.length === 0
+    && placement.unresolved.some(issue => issue.threadId === 'thread-1' && issue.generation === 1 && issue.reason === reason)
+    && placement.unresolved.some(issue => issue.threadId === undefined && issue.reason === reason)
+    && !placement.unresolved.some(issue => issue.reason === 'retirement_uncertain')
+    && stack.store.getInFlight().length === 0
+    && persisted?.status === 'suspended' && persisted.suspendedReason === reason
+    && persisted.pendingRetirements.length === 0,
+  `B10 sent retire ${retireMode} keeps actual move/readback but persists suspended ${reason}, no active/clean state`, JSON.stringify({ result, placement, moves, persisted, inflight: stack.store.getInFlight() }))
+  check(hot.finish?.kind === 'stop' && hot.text === 'a3' && hotMoves.length === 0
+    && hotPlacement?.status === 'suspended' && hotPlacement.pendingRetirements.length === 0
+    && hotPlacement.target.threadId === 'thread-2' && hotPlacement.target.lastTurnId === 'turn-3',
+  `B10 sent retire ${retireMode} next turn sends no duplicate retirement and stays suspended`, JSON.stringify({ hot, hotPlacement, hotMoves }))
+}
+
+for (const ackMode of ['aba', 'off']) {
+  const sid = `s-b10-retire-ack-${ackMode}`
+  const stack = await makeStack({ name: `b10-retire-ack-${ackMode}`, callTimeoutMs: 2000 })
+  const server = stack.env.current
+  const adapter = stack.makeAdapter()
+  server.enqueueTurn({ kind: 'complete', text: 'a1' })
+  await drive(adapter, { sessionId: sid, messages: [user('q1')] })
+  const originalUpdate = stack.store.updatePlacement.bind(stack.store)
+  let enteredResolve
+  const entered = new Promise(resolve => { enteredResolve = resolve })
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  let armed = true
+  stack.store.updatePlacement = async input => {
+    const ack = await originalUpdate(input)
+    if (armed && input.sessionId === sid && input.journal?.removeExpected?.purpose === 'retire') {
+      armed = false
+      enteredResolve()
+      await gate
+    }
+    return ack
+  }
+  server.enqueueTurn({ kind: 'complete', text: 'a2' })
+  const pending = drive(adapter, {
+    sessionId: sid, system: 'replace-for-retire-ack',
+    messages: [user('q1'), assistant('a1'), user('q2')],
+  })
+  await entered
+  if (ackMode === 'aba') {
+    stack.env.scopeName = 'Other'; stack.env.sectionEpoch = 1
+    stack.env.scopeName = 'DSH'; stack.env.sectionEpoch = 2
+  } else {
+    stack.env.scopeName = ''; stack.env.sectionEpoch = 1
+  }
+  release()
+  const result = await pending
+  const reason = ackMode === 'aba' ? 'scope_changed' : 'display_disabled'
+  const placement = placementOf(stack.store, sid)
+  const moves = movesOf(server)
+  const persistedRaw = JSON.parse((await import('node:fs')).readFileSync(stack.filePath, 'utf8')).placement.sessions[sid]
+  check(result.finish?.kind === 'stop' && result.text === 'a2' && moves.length === 5
+    && placement?.status === 'suspended' && placement.suspendedReason === reason
+    && placement.confirmedCurrent?.threadId === 'thread-2'
+    && placement.pendingPromotion === null && placement.pendingRetirements.length === 0
+    && placement.unresolved.some(issue => issue.threadId === 'thread-1' && issue.generation === 1 && issue.reason === reason)
+    && persistedRaw?.status === 'suspended' && persistedRaw.suspendedReason === reason
+    && persistedRaw.pendingRetirements.length === 0 && stack.store.getInFlight().length === 0
+    && stack.store.getPlacementStatus() === 'valid',
+  `B10 retire ACK-window ${ackMode} compensates durable active removal to suspended ${reason} without losing actual move`, JSON.stringify({ result, placement, moves, persistedRaw, inflight: stack.store.getInFlight() }))
+}
+
+{
+  const sid = 's-b10-t2-ack-aba'
+  const stack = await makeStack({ name: 'b10-t2-ack-aba', callTimeoutMs: 2000 })
+  const server = stack.env.current
+  const adapter = stack.makeAdapter()
+  const originalUpdate = stack.store.updatePlacement.bind(stack.store)
+  let enteredResolve
+  const entered = new Promise(resolve => { enteredResolve = resolve })
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  let armed = true
+  stack.store.updatePlacement = async input => {
+    const ack = await originalUpdate(input)
+    if (armed && input.sessionId === sid
+      && input.placement?.confirmedCurrent?.threadId === 'thread-1'
+      && input.journal?.removeToken !== undefined) {
+      armed = false
+      enteredResolve()
+      await gate
+    }
+    return ack
+  }
+  server.enqueueTurn({ kind: 'complete', text: 'a1' })
+  const pending = drive(adapter, { sessionId: sid, messages: [user('q1')] })
+  await entered
+  stack.env.scopeName = 'Other'; stack.env.sectionEpoch = 1
+  stack.env.scopeName = 'DSH'; stack.env.sectionEpoch = 2
+  release()
+  const result = await pending
+  const placement = placementOf(stack.store, sid)
+  const persisted = JSON.parse((await import('node:fs')).readFileSync(stack.filePath, 'utf8')).placement.sessions[sid]
+  const serverGen = stack.coordinator.serverGeneration(server)
+  check(result.finish?.kind === 'stop' && result.text === 'a1' && movesOf(server).length === 2
+    && placement?.status === 'suspended' && placement.suspendedReason === 'scope_changed'
+    && placement.confirmedCurrent === null && placement.pendingPromotion === null
+    && placement.pendingRetirements.length === 0
+    && persisted?.status === 'suspended' && persisted.suspendedReason === 'scope_changed'
+    && persisted.confirmedCurrent === null && stack.store.getInFlight().length === 0
+    && !stack.coordinator.isClean(serverGen, sid, 1, 'thread-1', 'turn-1'),
+  'B10 T2 ACK-window ABA keeps sent move/readback/token cleanup but suspends scope_changed with confirmedCurrent cleared and no clean', JSON.stringify({ result, placement, persisted, moves: movesOf(server) }))
+}
+
+{
+  const sid = 's-b10-cas-newer-promote'
+  const stack = await makeStack({ name: 'b10-cas-newer-promote' })
+  const server = stack.env.current
+  const adapter = stack.makeAdapter()
+  const originalUpdateJournal = stack.store.updateJournal.bind(stack.store)
+  let enteredResolve
+  const entered = new Promise(resolve => { enteredResolve = resolve })
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  let armed = true
+  let newerSaved = false
+  stack.store.updateJournal = async input => {
+    const ack = await originalUpdateJournal(input)
+    if (armed && input.journal?.add?.purpose === 'promote' && input.journal.add.sessionId === sid) {
+      armed = false
+      const external = new BindingStore({ filePath: stack.filePath })
+      await external.load()
+      const cur = external.getPlacement(sid)
+      const oldBinding = external.getBindings()[sid]
+      const next = JSON.parse(JSON.stringify(cur))
+      next.revision = cur.revision + 1
+      next.target.lastTurnId = 'turn-later'
+      const newerBinding = { ...oldBinding, lastTurnId: 'turn-later', lastUsed: oldBinding.lastUsed + 1 }
+      const saved = await external.commitBinding({
+        sessionId: sid, binding: newerBinding, placement: next,
+        expectedPlacement: { revision: cur.revision, generation: cur.generation },
+      })
+      await external.flush()
+      external.close?.()
+      if (saved.ok !== true) throw new Error(`external newer promote state failed: ${saved.code}`)
+      newerSaved = true
+      enteredResolve()
+      await gate
+    }
+    return ack
+  }
+  server.enqueueTurn({ kind: 'complete', text: 'a1' })
+  const pending = drive(adapter, { sessionId: sid, messages: [user('q1')] })
+  await entered
+  stack.env.scopeName = 'Other'; stack.env.sectionEpoch = 1
+  stack.env.scopeName = 'DSH'; stack.env.sectionEpoch = 2
+  release()
+  const result = await pending
+  const readBack = new BindingStore({ filePath: stack.filePath })
+  await readBack.load()
+  const persisted = placementOf(readBack, sid)
+  const persistedBinding = readBack.getBindings()[sid]
+  readBack.close?.()
+  check(result.finish?.kind === 'stop' && result.text === 'a1' && newerSaved
+    && persisted?.status === 'active' && persisted.revision === 2
+    && persisted.target.threadId === 'thread-1' && persisted.target.lastTurnId === 'turn-later'
+    && persisted.pendingPromotion?.threadId === 'thread-1'
+    && persistedBinding?.lastTurnId === 'turn-later',
+  'B10 old revoked promotion CAS failure preserves newer generation/revision/target/binding and its pending state', JSON.stringify({ result, persisted, persistedBinding }))
+}
+
+{
+  const sid = 's-b10-cas-newer-retire-ack'
+  const stack = await makeStack({ name: 'b10-cas-newer-retire-ack', callTimeoutMs: 2000 })
+  const server = stack.env.current
+  const adapter = stack.makeAdapter()
+  server.enqueueTurn({ kind: 'complete', text: 'a1' })
+  await drive(adapter, { sessionId: sid, messages: [user('q1')] })
+  const originalUpdate = stack.store.updatePlacement.bind(stack.store)
+  let enteredResolve
+  const entered = new Promise(resolve => { enteredResolve = resolve })
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  let armed = true
+  let newerSaved = false
+  stack.store.updatePlacement = async input => {
+    const ack = await originalUpdate(input)
+    if (armed && input.sessionId === sid && input.journal?.removeExpected?.purpose === 'retire') {
+      armed = false
+      const external = new BindingStore({ filePath: stack.filePath })
+      await external.load()
+      const cur = external.getPlacement(sid)
+      const oldBinding = external.getBindings()[sid]
+      const next = JSON.parse(JSON.stringify(cur))
+      next.revision = cur.revision + 1
+      next.target.lastTurnId = 'turn-later'
+      next.confirmedCurrent = null
+      const newerBinding = { ...oldBinding, lastTurnId: 'turn-later', lastUsed: oldBinding.lastUsed + 1 }
+      const saved = await external.commitBinding({
+        sessionId: sid, binding: newerBinding, placement: next,
+        expectedPlacement: { revision: cur.revision, generation: cur.generation },
+      })
+      await external.flush()
+      external.close?.()
+      if (saved.ok !== true) throw new Error(`external newer retire state failed: ${saved.code}`)
+      newerSaved = true
+      enteredResolve()
+      await gate
+    }
+    return ack
+  }
+  server.enqueueTurn({ kind: 'complete', text: 'a2' })
+  const pending = drive(adapter, {
+    sessionId: sid, system: 'replace-for-cas-retire-ack',
+    messages: [user('q1'), assistant('a1'), user('q2')],
+  })
+  await entered
+  stack.env.scopeName = 'DSH'; stack.env.sectionEpoch = 1
+  stack.env.scopeName = 'DSH'; stack.env.sectionEpoch = 2
+  release()
+  const result = await pending
+  const readBack = new BindingStore({ filePath: stack.filePath })
+  await readBack.load()
+  const persisted = placementOf(readBack, sid)
+  const persistedBinding = readBack.getBindings()[sid]
+  readBack.close?.()
+  check(result.finish?.kind === 'stop' && result.text === 'a2' && newerSaved
+    && persisted?.status === 'active' && persisted.revision === 6
+    && persisted.target.generation === 2 && persisted.target.threadId === 'thread-2'
+    && persisted.target.lastTurnId === 'turn-later'
+    && persisted.pendingRetirements.length === 0 && persisted.confirmedCurrent === null
+    && persistedBinding?.threadId === 'thread-2' && persistedBinding?.lastTurnId === 'turn-later',
+  'B10 late retirement compensation CAS failure preserves newer generation/revision/target/binding', JSON.stringify({ result, persisted, persistedBinding }))
+}
+
+{
+  const sid = 's-b10-promote-timeout-late'
+  const stack = await makeStack({ name: 'b10-promote-timeout-late', callTimeoutMs: 60, reconcileBudgetMs: 1200 })
+  const server = stack.env.current
+  const adapter = stack.makeAdapter()
+  server.movePlans.push({ kind: 'normal' }, { kind: 'hold' })
+  server.enqueueTurn({ kind: 'complete', text: 'a1' })
+  const pending = drive(adapter, { sessionId: sid, messages: [user('q1')] })
+  await waitFor(() => server.heldMutations.length === 1
+    && stack.store.getInFlight().some(op => op.purpose === 'promote'), 'timeout promotion held')
+  stack.env.scopeName = 'Other'; stack.env.sectionEpoch = 1
+  stack.env.scopeName = 'DSH'; stack.env.sectionEpoch = 2
+  const result = await pending
+  const afterTimeout = placementOf(stack.store, sid)
+  const tokenAfterTimeout = stack.store.getInFlight()
+  const cleanAfterTimeout = stack.coordinator.isClean(
+    stack.coordinator.serverGeneration(server), sid, 1, 'thread-1', 'turn-1',
+  )
+  check(result.finish?.kind === 'stop' && result.text === 'a1'
+    && afterTimeout?.status === 'suspended' && afterTimeout.suspendedReason === 'scope_changed'
+    && afterTimeout.pendingPromotion === null && afterTimeout.confirmedCurrent === null
+    && tokenAfterTimeout.length === 1 && tokenAfterTimeout[0].purpose === 'promote'
+    && cleanAfterTimeout === false,
+  'B10 timeout-pending promotion revocation suspends immediately, clears pending while retaining original journal token and grants no clean', JSON.stringify({ result, afterTimeout, tokenAfterTimeout, cleanAfterTimeout }))
+  const held = server.heldMutations[0]
+  held.apply(); held.resolveSuccess()
+  await sleep(20)
+  server.enqueueTurn({ kind: 'complete', text: 'a2' })
+  const hot = await drive(adapter, {
+    sessionId: sid, messages: [user('q1'), assistant('a1'), user('q2')],
+  })
+  const afterHot = placementOf(stack.store, sid)
+  const moves = movesOf(server)
+  check(hot.finish?.kind === 'stop' && hot.text === 'a2' && moves.length === 2
+    && moves[1].threadId === 'thread-1' && moves[1].sectionId === 'sec-dsh'
+    && afterHot?.status === 'suspended' && afterHot.pendingPromotion === null
+    && afterHot.target.threadId === 'thread-1' && afterHot.target.lastTurnId === 'turn-2'
+    && stack.store.getInFlight().length === 0,
+  'B10 late terminal after revoked timeout promotion only cleans original token, no resend/active, binding reused', JSON.stringify({ hot, afterHot, moves, inflight: stack.store.getInFlight() }))
+}
+
+{
+  const sid = 's-b10-retire-timeout-late'
+  const stack = await makeStack({ name: 'b10-retire-timeout-late', callTimeoutMs: 60, reconcileBudgetMs: 1200 })
+  const server = stack.env.current
+  const adapter = stack.makeAdapter()
+  server.enqueueTurn({ kind: 'complete', text: 'a1' })
+  await drive(adapter, { sessionId: sid, messages: [user('q1')] })
+  server.movePlans.push({ kind: 'normal' }, { kind: 'normal' }, { kind: 'hold' })
+  server.enqueueTurn({ kind: 'complete', text: 'a2' })
+  const pending = drive(adapter, {
+    sessionId: sid, system: 'replace-for-retire-timeout',
+    messages: [user('q1'), assistant('a1'), user('q2')],
+  })
+  await waitFor(() => server.heldMutations.length === 1
+    && stack.store.getInFlight().some(op => op.purpose === 'retire'), 'timeout retirement held')
+  stack.env.scopeName = 'Other'; stack.env.sectionEpoch = 1
+  stack.env.scopeName = 'DSH'; stack.env.sectionEpoch = 2
+  const result = await pending
+  const afterTimeout = placementOf(stack.store, sid)
+  const tokenAfterTimeout = stack.store.getInFlight()
+  check(result.finish?.kind === 'stop' && result.text === 'a2'
+    && afterTimeout?.status === 'suspended' && afterTimeout.suspendedReason === 'scope_changed'
+    && afterTimeout.pendingRetirements.length === 0
+    && tokenAfterTimeout.length === 1 && tokenAfterTimeout[0].purpose === 'retire',
+  'B10 timeout-pending retirement revocation suspends immediately, clears pending and retains original journal token', JSON.stringify({ result, afterTimeout, tokenAfterTimeout }))
+  const held = server.heldMutations[0]
+  held.apply(); held.resolveSuccess()
+  await sleep(20)
+  server.enqueueTurn({ kind: 'complete', text: 'a3' })
+  const hot = await drive(adapter, {
+    sessionId: sid, system: 'replace-for-retire-timeout',
+    messages: [user('q1'), assistant('a1'), user('q2'), assistant('a2'), user('q3')],
+  })
+  const afterHot = placementOf(stack.store, sid)
+  const moves = movesOf(server)
+  check(hot.finish?.kind === 'stop' && hot.text === 'a3' && moves.length === 5
+    && moves[4].threadId === 'thread-1' && moves[4].sectionId === 'sec-hist'
+    && afterHot?.status === 'suspended' && afterHot.pendingRetirements.length === 0
+    && afterHot.target.threadId === 'thread-2' && afterHot.target.lastTurnId === 'turn-3'
+    && stack.store.getInFlight().length === 0,
+  'B10 late terminal after revoked timeout retirement only cleans original token, no resend/active, binding reused', JSON.stringify({ hot, afterHot, moves, inflight: stack.store.getInFlight() }))
 }
 
 check(finishViolations.length === 0,
