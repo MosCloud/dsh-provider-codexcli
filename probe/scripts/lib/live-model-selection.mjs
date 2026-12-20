@@ -89,9 +89,35 @@ export class TurnBudget {
 /** Shared production-request wrapper used by the live runner and its transport-negative tests. */
 export function guardTurnRequests(server, budget) {
   const rawRequest = server.request.bind(server)
+  const rawDetached = typeof server.requestDetached === 'function' ? server.requestDetached.bind(server) : undefined
+  // Ordinary and detached turn/start share one pre-dispatch guard. A nested call
+  // made while an outer guarded dispatch is running belongs to that same dispatch
+  // and must not consume the budget twice.
+  let dispatching = 0
+  const beforeDispatch = method => {
+    if (method !== 'turn/start' || dispatching > 0) return false
+    budget.consumeDispatch()
+    return true
+  }
   server.request = async (method, params, signal, remaining) => {
-    if (method === 'turn/start') budget.consumeDispatch()
-    return await rawRequest(method, params, signal, remaining)
+    const owner = beforeDispatch(method)
+    if (owner) dispatching += 1
+    try {
+      return await rawRequest(method, params, signal, remaining)
+    } finally {
+      if (owner) dispatching -= 1
+    }
+  }
+  if (rawDetached !== undefined) {
+    server.requestDetached = (method, params, signal) => {
+      const owner = beforeDispatch(method)
+      if (owner) dispatching += 1
+      try {
+        return rawDetached(method, params, signal)
+      } finally {
+        if (owner) dispatching -= 1
+      }
+    }
   }
   return server
 }

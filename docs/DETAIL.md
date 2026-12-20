@@ -60,6 +60,19 @@ no OAuth window, no second credential store, no separate refresh cycle.
   Control RPCs keep shorter fixed ceilings (`thread/start` 60 s, `thread/resume` and
   `thread/turns/list` 30 s, ordinary `turn/start` confirmation 10 s); they are not user
   settings in this release.
+- **Late `turn/start` confirmation stays correlated.** The caller's 10 s confirmation
+  deadline no longer discards a `turn/start` response at the 60 s control-RPC ceiling:
+  the request is observed through the detached transport lifetime on its exact server
+  instance, thread and subsequent turn id. Ordinary timeout isolates the shared child
+  and keeps one cleanup lease until a matching terminal (including terminal-before-ACK),
+  positive termination, or the 90 s isolation hard stop; a valid late ACK sends at most
+  one `turn/interrupt`, a JSON-RPC error releases cleanup, and a malformed/no-id reply
+  stays conservative until the hard stop. Cancellation and auxiliary calls reuse the
+  same observer/interrupt path without isolating or acquiring the hard-stop cleanup
+  token, and abandon only their own waiter at the bounded limit. Timed-out/cancelled
+  turns never replay `turn/start` or commit a binding; the attempted thread stays dirty
+  and rebuilds. Ordinary and detached dispatch share the same pre-dispatch guard budget
+  exactly once per actual dispatch.
 - **An unreadable or invalid session surface fails that request.** If a session is named
   but the harness policy service or workspace directory is missing, unknown or invalid,
   no thread or turn request is sent and the previous turn's permission is not retained.

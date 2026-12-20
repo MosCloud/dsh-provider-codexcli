@@ -175,6 +175,48 @@ try {
     await srv.stop()
   }
   {
+    const srv = mk('write-hang'); await srv.start()
+    const detached = srv.requestDetached('turn/start', {})
+    const pendingBefore = srv.transport?.pending?.size ?? -1
+    const waitersBefore = srv.terminatedWaiters?.size ?? -1
+    let abandoned = typeof detached.abandon === 'function'
+    if (detached.state === 'sent') {
+      detached.abandon(); detached.abandon()
+    } else abandoned = false
+    const outcome = await Promise.race([
+      detached.state === 'sent' ? detached.terminal : Promise.resolve({ kind: 'not_sent' }),
+      new Promise(r => setTimeout(() => r({ kind: 'timeout' }), 200)),
+    ])
+    const pendingAfter = srv.transport?.pending?.size ?? -1
+    const waitersAfter = srv.terminatedWaiters?.size ?? -1
+    check(abandoned && pendingBefore === 1 && waitersBefore === 1 && outcome.kind === 'transport_error'
+      && pendingAfter === 0 && waitersAfter === 0 && srv.running === true,
+    'detached abandon is idempotent, aborts the pending transport waiter and cancels termination observation without killing the server',
+    JSON.stringify({ state: detached.state, pendingBefore, pendingAfter, waitersBefore, waitersAfter, outcome: outcome.kind, running: srv.running }))
+    const released = await srv.request('release', {}, undefined, 500).then(v => v?.ok, e => e?.code ?? e?.message)
+    check(released === true && (srv.transport?.pending?.size ?? -1) === 0, 'late response after detached abandon is ignored and server remains usable', JSON.stringify({ released, pending: srv.transport?.pending?.size }))
+    await srv.stop()
+  }
+  {
+    const srv = mk('write-hang'); await srv.start()
+    const ac = new AbortController(); ac.abort()
+    const detached = srv.requestDetached('turn/start', {}, ac.signal)
+    const outcome = detached.state === 'sent'
+      ? await Promise.race([detached.terminal, new Promise(r => setTimeout(() => r({ kind: 'timeout' }), 200))])
+      : { kind: 'not_sent' }
+    const pending = srv.transport?.pending?.size ?? -1
+    if (detached.state === 'sent') detached.abandon()
+    check(outcome.kind === 'transport_error' && pending === 0, 'pre-aborted external signal still rejects detached request without pending leak', JSON.stringify({ outcome: outcome.kind, pending }))
+    await srv.stop()
+  }
+  {
+    const quoted = { bin, cwd: T, logger: { warn() {}, debug() {} }, clientVersion: 'probe' }
+    const custom = new CodexAppServer({ ...quoted, isolationTimings: { hardLimitMs: 1234 } })
+    const defaults = new CodexAppServer(quoted)
+    check(custom.lateTurnBoundMs === 1234 && defaults.lateTurnBoundMs === 90_000,
+      'lateTurnBoundMs reports configured isolation hard limit and defaults to 90s', JSON.stringify({ custom: custom.lateTurnBoundMs, defaults: defaults.lateTurnBoundMs }))
+  }
+  {
     const srv = mk('hang'); await srv.start()
     const p1 = srv.stop(); const p2 = srv.stop()
     check(p1 === p2 && !srv.accepting && !srv.running, 'repeated stop returns same bounded promise and stops accepting immediately')

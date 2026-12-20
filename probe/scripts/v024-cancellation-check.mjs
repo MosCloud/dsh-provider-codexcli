@@ -12,13 +12,13 @@ const gate = () => { let resolve, reject; const promise = new Promise((res, rej)
 let unhandled = 0; process.on('unhandledRejection', () => { unhandled += 1 })
 const neverServer = new ModelCatalog(() => ({ instanceId: 'cx', configuredBin: 'fake', sourceEpoch: 1, server: undefined, routes: [{ provider: 'codex-cli-work', mode: 'chat' }] }), () => 60_000, { sharedBudgetMs: () => 5000, defaultWaitMs: () => 5000 })
 const fakeServer = { running: true, handlers: new Set(), onNotification() { return () => {} }, emit() {}, async stop() {}, async request() { throw new Error('RPC should not be sent after abort') } }
-const make = (mode, provider, overrides = {}) => {
+const make = (mode, provider, overrides = {}, idle = 2_000) => {
   const runtime = {
     cwd: () => '/tmp', idleRecycleMs: () => 600_000, maxThreads: () => 8, enabledModels: () => ['a'], ensureServer: async () => fakeServer,
     serverStopNotice: () => undefined, sessionRole: () => 'ordinary', sessionSurface: () => ({ mode: 'read-only', cwd: '/tmp' }), catalogWaitMs: () => 6000,
     ...overrides,
   }
-  return new CodexChatAdapter({ provider, displayName: mode, serviceTier: 'default', mode }, () => undefined, neverServer, runtime, 2_000, { warn() {} })
+  return new CodexChatAdapter({ provider, displayName: mode, serviceTier: 'default', mode }, () => undefined, neverServer, runtime, idle, { warn() {} })
 }
 const pull = async iterable => { const it = iterable[Symbol.asyncIterator](); const next = await it.next(); return next }
 try {
@@ -202,6 +202,77 @@ try {
     g2.resolve(doneServer); const p2result = await Promise.race([p2, new Promise(r => setTimeout(() => ({ timeout: true }), 500))])
     const finish = p2result.chunks?.find(c => c.type === 'finish')?.reason?.kind
     check(first?.code === 'ABORTED' && thirdDuring?.code === 'INVALID_REQUEST' && thirdAfterLateReject?.code === 'INVALID_REQUEST' && rpcBeforeNew === 0 && finish === 'stop', 'old gate late reject leaves new lease busy (third rejected after reject) and new request completes normally', JSON.stringify({ first: first?.code, thirdDuring: thirdDuring?.code, thirdAfterLateReject: thirdAfterLateReject?.code, rpcBeforeNew, finish, error: p2result.error?.message }))
+  }
+  {
+    let starts = 0, abandons = 0, stops = 0
+    const interrupts = []
+    const handlers = new Set()
+    let resolveTerminal
+    const server = {
+      running: true,
+      accepting: true,
+      lateTurnBoundMs: 90_000,
+      onNotification(fn) { handlers.add(fn); return () => handlers.delete(fn) },
+      emit(method, params) { for (const h of [...handlers]) h(method, params) },
+      async stop() { stops += 1; this.running = false },
+      async request(method, params) {
+        if (method === 'thread/start') return { thread: { id: 'thread-late' } }
+        if (method === 'turn/interrupt') {
+          interrupts.push({ threadId: params.threadId, turnId: params.turnId })
+          this.emit('turn/completed', { threadId: params.threadId, turn: { id: params.turnId, status: 'interrupted', items: [] } })
+          return {}
+        }
+        throw new Error('unexpected ' + method)
+      },
+      requestDetached(method) {
+        if (method !== 'turn/start' || !this.running) return { state: 'not_sent' }
+        starts += 1
+        let settled = false
+        const terminal = new Promise(resolve => { resolveTerminal = resolve })
+        setTimeout(() => {
+          if (settled) return
+          settled = true
+          resolveTerminal({ kind: 'response', value: { turn: { id: 'turn-late', status: 'inProgress', items: [] } } })
+        }, 350)
+        return {
+          state: 'sent',
+          terminal,
+          serverTerminated: new Promise(() => {}),
+          abandon: () => {
+            abandons += 1
+            if (settled) return
+            settled = true
+            resolveTerminal({ kind: 'transport_error', error: new Error('abandoned') })
+          },
+        }
+      },
+    }
+    const filePath = join(tmpdir(), `v024-cancel-late-bindings-${process.pid}.json`)
+    try { rmSync(filePath, { force: true }) } catch {}
+    const store = new BindingStore({ filePath, timeoutMs: 500 }); await store.load()
+    const coordinator = new SessionCoordinator(store)
+    const adapter = make('chat', 'codex-cli-work', { ensureServer: async () => server, sessionCoordinator: coordinator }, 100)
+    const ac = new AbortController()
+    const chunks = []
+    const pending = (async () => {
+      try {
+        for await (const chunk of adapter.stream({ sessionId: 'cancel-late', model: 'a', signal: ac.signal, messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] })) chunks.push(chunk)
+        return undefined
+      } catch (error) { return error }
+    })()
+    await new Promise(r => setTimeout(r, 10))
+    ac.abort()
+    const cancelled = await pending
+    await new Promise(r => setTimeout(r, 420))
+    const persisted = store.getBindings()['cancel-late']
+    const exported = adapter.exportBindings()['cancel-late']
+    store.close(); try { rmSync(filePath, { force: true }) } catch {}
+    check(cancelled?.code === 'ABORTED' && starts === 1 && interrupts.length === 1
+      && interrupts[0]?.threadId === 'thread-late' && interrupts[0]?.turnId === 'turn-late'
+      && abandons === 0 && stops === 0 && !chunks.some(c => c.type === 'finish' || c.type === 'block-end')
+      && persisted === undefined && exported === undefined,
+    'cancelled detached turn/start preserves late ACK, sends one exact interrupt, releases without isolating, emits no finish and commits no binding',
+    JSON.stringify({ code: cancelled?.code, starts, interrupts, abandons, stops, chunks: chunks.map(c => c.type), persisted, exported }))
   }
   check(unhandled === 0, 'late shared promise settlements produce no unhandled rejections', JSON.stringify({ unhandled }))
 } finally { console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`); process.exitCode = failed === 0 ? 0 : 1 }

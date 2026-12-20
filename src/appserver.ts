@@ -100,6 +100,13 @@ export type DetachedRpcRequest =
       readonly terminal: Promise<DetachedRpcTerminal>
       /** Resolves only after the child process is confirmed terminated/stopped. */
       readonly serverTerminated: Promise<void>
+      /**
+       * Idempotently stop observing this request: cancel the termination
+       * waiter and, while the request is still pending, abort its local
+       * signal so the transport removes the pending entry. Callers use this
+       * only after a bounded observation window expires.
+       */
+      readonly abandon: () => void
     }
 
 /** One live app-server child. */
@@ -454,6 +461,11 @@ export class CodexAppServer {
     return this.terminationWaiter().promise
   }
 
+  /** Bounded observation window for late turn-start correlations (hard stop limit). */
+  get lateTurnBoundMs(): number {
+    return this.options.isolationTimings?.hardLimitMs ?? 90_000
+  }
+
   /**
    * Send a request without coupling its transport lifetime to a local deadline.
    * Callers that impose a budget retain the returned terminal promise so a late
@@ -462,18 +474,41 @@ export class CodexAppServer {
   requestDetached(method: string, params: Record<string, unknown>, signal?: AbortSignal): DetachedRpcRequest {
     const transport = this.transport
     if (transport === undefined || this.disposed || !this.running) return { state: 'not_sent' }
+    const controller = new AbortController()
+    let detachExternal = (): void => {}
+    if (signal !== undefined) {
+      if (signal.aborted) controller.abort(signal.reason)
+      else {
+        const onAbort = (): void => { controller.abort(signal.reason) }
+        signal.addEventListener('abort', onAbort, { once: true })
+        detachExternal = () => { signal.removeEventListener('abort', onAbort) }
+      }
+    }
+    const termination = this.terminationWaiter()
+    let requestSettled = false
+    let terminationReleased = false
+    const cancelTermination = (): void => {
+      if (terminationReleased) return
+      terminationReleased = true
+      termination.cancel()
+    }
     let raw: Promise<unknown>
     try {
-      raw = transport.request(method, params, signal) as Promise<unknown>
+      raw = transport.request(method, params, controller.signal) as Promise<unknown>
     } catch (error) {
-      const termination = this.terminationWaiter()
+      requestSettled = true
+      detachExternal()
       return {
         state: 'sent',
         terminal: Promise.resolve({ kind: 'transport_error', error }),
         serverTerminated: termination.promise,
+        abandon: () => {
+          detachExternal()
+          cancelTermination()
+          controller.abort(error)
+        },
       }
     }
-    const termination = this.terminationWaiter()
     const terminal = raw.then(
       (value): DetachedRpcTerminal => ({ kind: 'response', value }),
       (error): DetachedRpcTerminal => error instanceof JsonRpcResponseError
@@ -483,9 +518,16 @@ export class CodexAppServer {
     // A definite response/server error no longer needs a child-exit watcher.
     // Transport failures (no terminal) keep it until termination is confirmed.
     void terminal.then((result) => {
-      if (result.kind !== 'transport_error') termination.cancel()
+      requestSettled = true
+      detachExternal()
+      if (result.kind !== 'transport_error') cancelTermination()
     })
-    return { state: 'sent', terminal, serverTerminated: termination.promise }
+    const abandon = (): void => {
+      detachExternal()
+      cancelTermination()
+      if (!requestSettled) controller.abort(new Error('codex-cli: detached request observation abandoned'))
+    }
+    return { state: 'sent', terminal, serverTerminated: termination.promise, abandon }
   }
 
   /** Send one request and await its result. */

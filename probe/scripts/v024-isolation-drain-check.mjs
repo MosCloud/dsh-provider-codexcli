@@ -6,6 +6,8 @@ const warnings = []
 let slowAckMode = 'ok'
 let ackDelay = 250
 let earlyTerminal = false
+let lateTerminalDelay = 0
+let boundMs = 0
 let interruptMode = 'ok'
 let hardMs = 0
 let sustained = false
@@ -30,10 +32,13 @@ class FakeServer {
     this.stops = 0
     this.threads = 0
     this.interruptCalls = []
+    this.abandons = 0
+    this.terminationPromise = new Promise(resolve => { this.resolveTermination = resolve })
   }
+  get lateTurnBoundMs() { return boundMs > 0 ? boundMs : 90_000 }
   onNotification(fn) { this.handlers.add(fn); return () => this.handlers.delete(fn) }
   emit(method, params) { for (const h of [...this.handlers]) h(method, params) }
-  async stop() { if (!this.running) return; if (this.sustainTimer) clearInterval(this.sustainTimer); this.stops += 1; this.running = false; this.accepting = false; this.emit('transport/closed', { reason: this.stopReason ?? 'stopped' }) }
+  async stop() { if (!this.running) return; if (this.sustainTimer) clearInterval(this.sustainTimer); this.stops += 1; this.running = false; this.accepting = false; this.resolveTermination?.(); this.emit('transport/closed', { reason: this.stopReason ?? 'stopped' }) }
   maybeStop() { if (this.isolated && this.running && this.leases.size === 0 && this.cleanups.size === 0) void this.stop() }
   tryAcquireExecution() {
     if (!this.accepting || !this.running) return undefined
@@ -53,6 +58,27 @@ class FakeServer {
     if (hardMs > 0) setTimeout(() => { if (this.running && this.cleanups.size > 0) { this.stopReason = 'The shared Codex process was retired after an unresolved turn exceeded the isolation limit. This turn was interrupted; check for changes before retrying.'; void this.stop() } }, hardMs)
     this.onIsolate(this)
   }
+  requestDetached(method, params) {
+    if (method !== 'turn/start' || !this.running) return { state: 'not_sent' }
+    let settled = false
+    let resolveTerminal
+    const terminal = new Promise(resolve => { resolveTerminal = resolve })
+    void this.request(method, params).then(
+      value => { if (settled) return; settled = true; resolveTerminal({ kind: 'response', value }) },
+      error => { if (settled) return; settled = true; resolveTerminal({ kind: error?.name === 'JsonRpcResponseError' ? 'server_error' : 'transport_error', error }) },
+    )
+    return {
+      state: 'sent',
+      terminal,
+      serverTerminated: this.terminationPromise,
+      abandon: () => {
+        this.abandons += 1
+        if (settled) return
+        settled = true
+        resolveTerminal({ kind: 'transport_error', error: new Error('detached observation abandoned') })
+      },
+    }
+  }
   async request(method, params) {
     if (method === 'model/list') return { data: [row], nextCursor: null }
     if (method === 'thread/start') { this.threads += 1; return { thread: { id: `th-${this.threads}` } } }
@@ -60,7 +86,9 @@ class FakeServer {
       this.turns += 1
       if (this.id === 'srv-1' && params.threadId === 'th-1') {
         if (slowAckMode === 'hang') return new Promise(() => {})
+        if (slowAckMode === 'server-error') return await new Promise((_, reject) => setTimeout(() => reject(Object.assign(new Error('injected turn/start refusal'), { name: 'JsonRpcResponseError' })), ackDelay))
         if (earlyTerminal) { setTimeout(() => this.emit('turn/completed', { threadId: params.threadId, turn: { id: 'turn-A', status: 'completed', items: [] } }), 50); setTimeout(() => this.emit('turn/completed', { threadId: params.threadId, turn: { id: 'other-turn', status: 'completed', items: [] } }), 60) }
+        if (lateTerminalDelay > 0) setTimeout(() => this.emit('turn/completed', { threadId: params.threadId, turn: { id: 'turn-A', status: 'completed', items: [] } }), lateTerminalDelay)
         return new Promise(resolve => setTimeout(() => resolve(slowAckMode === 'invalid' ? { turn: { id: '' } } : { turn: { id: 'turn-A' } }), ackDelay))
       }
       const turnId = `turn-${params.threadId}`
@@ -124,14 +152,14 @@ check(servers[0].interrupts === 1 && JSON.stringify(servers[0].interruptCalls) =
 servers.length = 0; current = undefined; slowAckMode = 'invalid'; ackDelay = 120; hardMs = 350
 const bad = collect('session-bad')
 await sleep(520); const badResult = await bad
-check(badResult.error === 'TIMEOUT' && warnings.some(w => w.includes('without a usable turn id')) && servers[0].interrupts === 0 && servers[0].stops === 1 && servers[0].cleanups.size === 1,
-  'late invalid turn id sends no interrupt, keeps cleanup unresolved, then hard reclaims old', JSON.stringify({ badResult, server: { stops: servers[0].stops, interrupts: servers[0].interrupts, cleanups: servers[0].cleanups.size } }))
+check(badResult.error === 'TIMEOUT' && warnings.some(w => w.includes('without a usable turn id')) && servers[0].interrupts === 0 && servers[0].stops === 1 && servers[0].cleanups.size === 0,
+  'late invalid turn id sends no interrupt, keeps cleanup unresolved, then hard reclaims old and releases on termination', JSON.stringify({ badResult, server: { stops: servers[0].stops, interrupts: servers[0].interrupts, cleanups: servers[0].cleanups.size } }))
 for (const mode of ['reject', 'hang']) {
   servers.length = 0; current = undefined; slowAckMode = 'ok'; interruptMode = mode; ackDelay = 120; hardMs = 350
   const pending = collect(`session-int-${mode}`)
   await sleep(520); const result = await pending
-  check(result.error === 'TIMEOUT' && warnings.some(w => w.includes('late turn/interrupt failed or received no response')) && servers[0].interrupts === 1 && servers[0].stops === 1 && servers[0].cleanups.size === 1 && String(servers[0].stopReason ?? '').includes('isolation limit'),
-    `late interrupt ${mode} occurs before hard, is bounded/warned, keeps cleanup until hard reclaims old`, JSON.stringify({ mode, result, server: { stops: servers[0].stops, interrupts: servers[0].interrupts, cleanups: servers[0].cleanups.size } }))
+  check(result.error === 'TIMEOUT' && warnings.some(w => w.includes('late turn/interrupt failed or received no response')) && servers[0].interrupts === 1 && servers[0].stops === 1 && servers[0].cleanups.size === 0 && String(servers[0].stopReason ?? '').includes('isolation limit'),
+    `late interrupt ${mode} occurs before hard, is bounded/warned, keeps cleanup until hard reclaims old then releases`, JSON.stringify({ mode, result, server: { stops: servers[0].stops, interrupts: servers[0].interrupts, cleanups: servers[0].cleanups.size } }))
 }
 {
   servers.length = 0; current = undefined; slowAckMode = 'hang'; interruptMode = 'ok'; hardMs = 150; sustained = true
@@ -177,6 +205,37 @@ for (const mode of ['reject', 'hang']) {
   check(result.error === 'TIMEOUT' && servers[0].interrupts === 0 && servers[0].stops === 1 && servers[0].cleanups.size === 0,
     'matching terminal buffered before timeout survives another turn terminal; late ACK confirms stop with no interrupt', JSON.stringify({ result, server: { stops: servers[0].stops, interrupts: servers[0].interrupts, cleanups: servers[0].cleanups.size } }))
   earlyTerminal = false
+}
+{
+  servers.length = 0; current = undefined; slowAckMode = 'ok'; interruptMode = 'ok'; ackDelay = 250; hardMs = 0; sustained = false; lateTerminalDelay = 150
+  const pending = collect('session-late-terminal-before-ack'); await sleep(330); const result = await pending
+  check(result.error === 'TIMEOUT' && warnings.some(w => w.includes('buffered matching terminal')) && servers[0].interrupts === 0 && servers[0].stops === 1 && servers[0].cleanups.size === 0,
+    'matching terminal after timeout and before ACK releases cleanup without sending interrupt', JSON.stringify({ result, server: { stops: servers[0].stops, interrupts: servers[0].interrupts, cleanups: servers[0].cleanups.size } }))
+  lateTerminalDelay = 0
+}
+{
+  servers.length = 0; current = undefined; slowAckMode = 'server-error'; interruptMode = 'ok'; ackDelay = 250; hardMs = 350; sustained = true; finishBAt = 500
+  const a = collect('session-server-error-a'); await sleep(5); const b = collect('session-server-error-b'); await sleep(620)
+  const [ra, rb] = await Promise.all([a, b])
+  check(ra.error === 'TIMEOUT' && rb.finish === 'stop' && rb.text === 'ok' && servers[0].interrupts === 0 && servers[0].cleanups.size === 0 && servers[0].stops === 1 && String(servers[0].stopReason ?? '') === '',
+    'late turn/start server_error definitively releases cleanup without interrupt and healthy B survives hard limit', JSON.stringify({ ra, rb, server: { stops: servers[0].stops, interrupts: servers[0].interrupts, cleanups: servers[0].cleanups.size, reason: servers[0].stopReason } }))
+  sustained = false; finishBAt = 0; hardMs = 0; slowAckMode = 'ok'
+}
+{
+  servers.length = 0; current = undefined; slowAckMode = 'ok'; interruptMode = 'confirm'; hardMs = 0; sustained = false; ackDelay = 700
+  const a = collect('session-late-beyond-legacy-a'); await sleep(5); const b = collect('session-late-beyond-legacy-b'); await sleep(820)
+  const [ra, rb] = await Promise.all([a, b])
+  check(ra.error === 'TIMEOUT' && rb.finish === 'stop' && rb.text === 'ok' && servers[0].interrupts === 1 && servers[0].cleanups.size === 0 && servers[0].stops === 1 && servers[0].stopReason === undefined,
+    'late ACK well past caller deadline reaches detached observer, interrupts once, releases cleanup and keeps B healthy', JSON.stringify({ ra, rb, server: { stops: servers[0].stops, interrupts: servers[0].interrupts, cleanups: servers[0].cleanups.size } }))
+  ackDelay = 250; interruptMode = 'ok'
+}
+{
+  servers.length = 0; current = undefined; slowAckMode = 'hang'; interruptMode = 'ok'; hardMs = 0; sustained = false; boundMs = 80
+  const ac = new AbortController(); const a = collect('session-cancel-bound-a', ac.signal); await sleep(5); const b = collect('session-cancel-bound-b'); ac.abort()
+  const ra = await a; await sleep(120); const rb = await b
+  check(ra.error === 'ABORTED' && rb.finish === 'stop' && rb.text === 'ok' && servers[0].stops === 0 && servers[0].interrupts === 0 && servers[0].abandons === 1 && servers[0].cleanups.size === 0 && warnings.some(w => w.includes('correlation bound expired')),
+    'cancelled no-ACK correlation abandons its own waiter at bound without isolating or stopping healthy shared B', JSON.stringify({ ra, rb, server: { stops: servers[0].stops, interrupts: servers[0].interrupts, abandons: servers[0].abandons, cleanups: servers[0].cleanups.size } }))
+  boundMs = 0; slowAckMode = 'ok'
 }
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)
 process.exitCode = failed === 0 ? 0 : 1

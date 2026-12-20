@@ -19,8 +19,8 @@ import type {
   RequestMessage, StreamChunk, TokenUsage,
 } from '@deepseek-ai/dsh-llm'
 import type { ResolvedRetryPolicy } from '@deepseek-ai/dsh-llm'
-import type { CodexAppServer } from './appserver.ts'
-import { rpcMessage } from './appserver.ts'
+import { CodexAppServer, rpcMessage } from './appserver.ts'
+import type { DetachedRpcTerminal } from './appserver.ts'
 import { AgentAnswerCollector, type AgentAnswerSnapshotItem, type AgentAnswerTerminalView, type AgentMessagePhase } from './agent-answer.ts'
 import { SectionGuard } from './section-guard.ts'
 import {
@@ -304,6 +304,20 @@ interface BoundThread {
   readonly state: ThreadState | undefined
   readonly opened: boolean
 }
+
+/** One turn/start dispatch whose response may outlive the caller's deadline. */
+type TurnStartDispatch =
+  | { readonly state: 'not_sent' }
+  | {
+      readonly state: 'sent'
+      readonly terminal: Promise<DetachedRpcTerminal>
+      readonly serverTerminated: Promise<void>
+      readonly abandon: () => void
+    }
+
+type TurnStartWait =
+  | { readonly kind: 'timeout' }
+  | { readonly kind: 'terminal'; readonly terminal: DetachedRpcTerminal }
 
 const BUILTIN_PERMISSION_PROFILE_IDS = new Set([
   ':read-only',
@@ -1962,7 +1976,7 @@ export class CodexChatAdapter extends LlmAdapter {
     }
     markDirty()
     signal?.throwIfAborted()
-    const started = server.request<{ turn?: { id?: unknown } }>('turn/start', {
+    const dispatched = this.dispatchTurnStart(server, {
       threadId,
       input: [{ type: 'text', text, text_elements: [] }],
       // Both of these are per-turn as well as per-thread: the protocol documents
@@ -1985,88 +1999,30 @@ export class CodexChatAdapter extends LlmAdapter {
       // RPC would remove its pending entry, and a late response could then describe
       // a turn whose id this adapter never learned — leaving an orphan running and
       // billing with no id to interrupt. Keep the response correlation; the
-      // deadline still bounds the wait, and once the id is known a cancelled signal
-      // interrupts this turn immediately.
-    }, undefined)
+      // deadline still bounds the caller's wait, and once the id is known a
+      // cancelled signal interrupts this turn immediately.
+    })
+    if (dispatched.state === 'not_sent') throw new Error('codex app-server: not running')
     onDispatched?.()
-    let result: { turn?: { id?: unknown } } | null | undefined
-    try {
-      result = await this.withDeadline(started, 'turn/start', this.rpcDeadlineMs(10_000))
-    } catch (error) {
-      if ((error as { code?: string }).code === 'TIMEOUT') {
-        if (signal?.aborted === true || !stopServerOnTimeout) {
-          // Cancelled, or an auxiliary call, before the turn id arrived. Stopping
-          // the shared child here would also kill every other session it serves.
-          // A chat binding stays dirty with its committed snapshot; an auxiliary
-          // call owns no binding. Cleanup attaches to the still-pending response:
-          // if the CLI accepted the turn within the app-server deadline, interrupt
-          // the id that arrives. Past that outer deadline the promise itself is
-          // rejected and no id can be recovered; the caller records that residual.
-          void started.then(late => {
-            const lateTurnId = late?.turn?.id
-            if (typeof lateTurnId !== 'string' || lateTurnId.length === 0) return
-            return server.request('turn/interrupt', { threadId, turnId: lateTurnId }, undefined)
-              .catch(() => { /* the turn may already be gone */ })
-          }).catch(() => { /* the request never became a turn */ })
-          if (signal?.aborted === true) {
-            throw new LlmError('codex-cli: request aborted before turn/start answered', 'ABORTED')
-          }
-          throw error
-        }
-        // Ordinary chat ACK timeout: isolate this shared instance without killing
-        // already-admitted work on it. A late correlation gets exactly one
-        // interrupt on that same (instance, threadId, turnId); this turn stays
-        // dirty/unknown and is never replayed.
-        markDirty()
-        const releaseCleanup = typeof (server as { retainLateCleanup?: unknown }).retainLateCleanup === 'function'
-          ? (server as unknown as { retainLateCleanup(): () => void }).retainLateCleanup()
-          : () => {}
-        let cleanupReleased = false
-        let lateCorrelationId: string | undefined
-        let pendingTerminalIds = new Set<string>()
-        let unsubscribeLate: (() => void) | undefined
-        const releaseOnce = (): void => {
-          if (cleanupReleased) return
-          cleanupReleased = true
-          unsubscribeLate?.()
-          releaseCleanup()
-        }
-        if (typeof (server as { onNotification?: unknown }).onNotification === 'function') {
-          unsubscribeLate = (server as unknown as { onNotification(fn: (method: string, params: Record<string, unknown>) => void): () => void }).onNotification((method, params) => {
-            if (method !== 'turn/completed' || params['threadId'] !== threadId) return
-            const turn = params['turn'] as { id?: unknown; status?: unknown } | undefined
-            const status = typeof turn?.status === 'string' ? turn.status : ''
-            if (typeof turn?.id !== 'string' || turn.id.length === 0 || (status !== 'completed' && status !== 'interrupted' && status !== 'failed')) return
-            if (lateCorrelationId === undefined) { pendingTerminalIds.add(turn.id); return }
-            if (turn.id !== lateCorrelationId) return
-            this.logger?.warn('codex-cli: timed-out turn was confirmed stopped by its matching terminal')
-            releaseOnce()
-          })
-        }
-        if (typeof (server as { isolate?: unknown }).isolate === 'function') (server as unknown as { isolate(reason: string): void }).isolate('turn/start acknowledgement timed out')
-        void started.then(async late => {
-          const lateTurnId = late?.turn?.id
-          if (typeof lateTurnId !== 'string' || lateTurnId.length === 0) {
-            this.logger?.warn('codex-cli: timed-out turn/start settled without a usable turn id; no interrupt sent')
-            return
-          }
-          lateCorrelationId = lateTurnId
-          if (pendingTerminalIds.has(lateTurnId) || earlyTerminalIds?.().includes(lateTurnId) === true) {
-            this.logger?.warn('codex-cli: timed-out turn was confirmed stopped by a buffered matching terminal')
-            releaseOnce()
-            return
-          }
-          try {
-            await this.withDeadline(
-              server.request('turn/interrupt', { threadId, turnId: lateTurnId }, undefined),
-              'turn/interrupt',
-              Math.min(5_000, Math.max(20, this.idleTimeoutMs)),
-            )
-          } catch { this.logger?.warn('codex-cli: late turn/interrupt failed or received no response') }
-        }).catch(() => { this.logger?.warn('codex-cli: timed-out turn/start never produced a correlated turn id') })
-      }
-      throw error
+    const deadlineMs = this.rpcDeadlineMs(10_000)
+    const waited = await this.waitTurnStart(dispatched.terminal, deadlineMs)
+    if (waited.kind === 'timeout') {
+      const limit = deadlineMs >= 1_000 ? `${Math.round(deadlineMs / 1_000)}s` : `${deadlineMs}ms`
+      const timeoutError = new LlmError(`codex-cli: turn/start did not answer within ${limit}`, 'TIMEOUT')
+      const cancelled = signal?.aborted === true
+      this.observeLateTurnStart(
+        server,
+        threadId,
+        dispatched,
+        !cancelled && stopServerOnTimeout,
+        earlyTerminalIds?.() ?? [],
+      )
+      if (cancelled) throw new LlmError('codex-cli: request aborted before turn/start answered', 'ABORTED')
+      throw timeoutError
     }
+    const terminal = waited.terminal
+    if (terminal.kind === 'server_error' || terminal.kind === 'transport_error') throw terminal.error
+    const result = terminal.value as { turn?: { id?: unknown } } | null | undefined
     // A valid ACK may be a final buffered frame delivered with transport closure; let executeTurn consume the correlated terminal instead of rejecting solely on running=false.
     const turnId = result?.turn?.id
     if (typeof turnId !== 'string' || turnId.length === 0) {
@@ -2078,6 +2034,207 @@ export class CodexChatAdapter extends LlmAdapter {
       throw new LlmError('codex-cli: turn/start returned no turn id', 'MALFORMED_RESPONSE')
     }
     return turnId
+  }
+
+  /**
+   * Send `turn/start` through the transport-detached primitive when available so
+   * the caller's 10s deadline never discards a late response. Legacy fake
+   * servers that only implement `request()` keep the same returned shape.
+   */
+  private dispatchTurnStart(server: CodexAppServer, params: Record<string, unknown>): TurnStartDispatch {
+    const raw = server as unknown as {
+      requestDetached?: (method: string, params: Record<string, unknown>, signal?: AbortSignal) => {
+        readonly state: 'not_sent'
+      } | {
+        readonly state: 'sent'
+        readonly terminal: Promise<DetachedRpcTerminal>
+        readonly serverTerminated: Promise<void>
+        readonly abandon?: () => void
+      }
+      request<T>(method: string, params: Record<string, unknown>, signal?: AbortSignal, timeoutMs?: number): Promise<T>
+    }
+    const detachedFn = raw.requestDetached
+    const detachedCapable = typeof detachedFn === 'function'
+      && (server instanceof CodexAppServer || typeof (server as unknown as { lateTurnBoundMs?: unknown }).lateTurnBoundMs === 'number')
+    if (detachedCapable && typeof detachedFn === 'function') {
+      const sent = detachedFn.call(server, 'turn/start', params, undefined)
+      if (sent.state === 'sent') {
+        return {
+          state: 'sent',
+          terminal: sent.terminal,
+          serverTerminated: sent.serverTerminated ?? new Promise<void>(() => {}),
+          abandon: typeof sent.abandon === 'function' ? sent.abandon.bind(sent) : () => {},
+        }
+      }
+      if (server instanceof CodexAppServer) throw new Error('codex app-server: not running')
+    }
+    let pending: Promise<unknown>
+    try {
+      pending = raw.request.call(server, 'turn/start', params, undefined) as Promise<unknown>
+    } catch (error) {
+      return {
+        state: 'sent',
+        terminal: Promise.resolve({ kind: 'transport_error', error }),
+        serverTerminated: new Promise<void>(() => {}),
+        abandon: () => {},
+      }
+    }
+    const terminal = pending.then(
+      (value): DetachedRpcTerminal => ({ kind: 'response', value }),
+      (error): DetachedRpcTerminal => error instanceof Error && error.name === 'JsonRpcResponseError'
+        ? { kind: 'server_error', error }
+        : { kind: 'transport_error', error },
+    )
+    return {
+      state: 'sent',
+      terminal,
+      serverTerminated: new Promise<void>(() => {}),
+      abandon: () => {},
+    }
+  }
+
+  /** Bound only the caller's wait; the detached terminal keeps observing the RPC. */
+  private async waitTurnStart(terminal: Promise<DetachedRpcTerminal>, ms: number): Promise<TurnStartWait> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      return await Promise.race([
+        terminal.then(
+          value => ({ kind: 'terminal' as const, terminal: value }),
+          error => ({ kind: 'terminal' as const, terminal: { kind: 'transport_error', error } as DetachedRpcTerminal }),
+        ),
+        new Promise<TurnStartWait>((resolve) => {
+          timer = setTimeout(() => resolve({ kind: 'timeout' }), ms)
+        }),
+      ])
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
+    }
+  }
+
+  /**
+   * Keep one late `turn/start` correlation on its exact server instance,
+   * threadId and eventual turnId. Ordinary timeout isolates the instance and
+   * holds a cleanup token until a matching terminal/termination; cancellation
+   * and auxiliary calls use the same observer/interrupt path without isolating
+   * or acquiring the hard-stop cleanup token.
+   */
+  private observeLateTurnStart(
+    server: CodexAppServer,
+    threadId: string,
+    detached: Extract<TurnStartDispatch, { state: 'sent' }>,
+    isolateOnTimeout: boolean,
+    earlyTerminalIds: readonly string[],
+  ): void {
+    let released = false
+    let cleanupRelease: (() => void) | undefined
+    let unsubscribe: (() => void) | undefined
+    let boundTimer: ReturnType<typeof setTimeout> | undefined
+    let interruptSent = false
+    let lateTurnId: string | undefined
+    const pendingTerminalIds = new Set<string>(earlyTerminalIds)
+
+    const release = (): void => {
+      if (released) return
+      released = true
+      if (boundTimer !== undefined) {
+        clearTimeout(boundTimer)
+        boundTimer = undefined
+      }
+      const stopListening = unsubscribe
+      unsubscribe = undefined
+      stopListening?.()
+      const cleanup = cleanupRelease
+      cleanupRelease = undefined
+      cleanup?.()
+    }
+    const noteTerminal = (turnId: string): void => {
+      if (lateTurnId !== undefined) {
+        if (turnId !== lateTurnId) return
+        this.logger?.warn('codex-cli: timed-out turn was confirmed stopped by its matching terminal')
+        release()
+        return
+      }
+      if (pendingTerminalIds.size < 64) pendingTerminalIds.add(turnId)
+    }
+    const sendInterrupt = (turnId: string): void => {
+      if (interruptSent) return
+      interruptSent = true
+      void this.withDeadline(
+        server.request('turn/interrupt', { threadId, turnId }, undefined),
+        'turn/interrupt',
+        Math.min(5_000, Math.max(20, this.idleTimeoutMs)),
+      ).catch(() => { this.logger?.warn('codex-cli: late turn/interrupt failed or received no response') })
+    }
+
+    if (typeof (server as { onNotification?: unknown }).onNotification === 'function') {
+      unsubscribe = (server as unknown as {
+        onNotification(fn: (method: string, params: Record<string, unknown>) => void): () => void
+      }).onNotification((method, params) => {
+        if (method === 'transport/closed') {
+          release()
+          return
+        }
+        if (method !== 'turn/completed' || params['threadId'] !== threadId) return
+        const turn = params['turn'] as { id?: unknown; status?: unknown } | undefined
+        const status = typeof turn?.status === 'string' ? turn.status : ''
+        if (typeof turn?.id !== 'string' || turn.id.length === 0
+          || (status !== 'completed' && status !== 'interrupted' && status !== 'failed')) return
+        noteTerminal(turn.id)
+      })
+    }
+
+    if (isolateOnTimeout) {
+      // Acquire the cleanup token before isolating so the hard timer sees an
+      // unresolved turn. A synchronous closure during retain/isolate may release
+      // before retainLateCleanup returns; release the returned token immediately.
+      if (typeof (server as { retainLateCleanup?: unknown }).retainLateCleanup === 'function') {
+        const token = (server as unknown as { retainLateCleanup(): () => void }).retainLateCleanup()
+        if (released) token()
+        else cleanupRelease = token
+      }
+      if (typeof (server as { isolate?: unknown }).isolate === 'function') {
+        (server as unknown as { isolate(reason: string): void }).isolate('turn/start acknowledgement timed out')
+      }
+    } else {
+      const boundSource = server as unknown as { lateTurnBoundMs?: unknown }
+      const configured = boundSource.lateTurnBoundMs
+      const boundMs = typeof configured === 'number' && Number.isFinite(configured)
+        ? Math.max(1, configured)
+        : 90_000
+      boundTimer = setTimeout(() => {
+        boundTimer = undefined
+        if (released) return
+        this.logger?.warn('codex-cli: late turn/start correlation bound expired; abandoning observation')
+        release()
+        detached.abandon()
+      }, boundMs)
+      boundTimer.unref?.()
+    }
+
+    void detached.terminal.then((terminal) => {
+      if (released) return
+      if (terminal.kind === 'server_error') {
+        // A JSON-RPC error response definitively starts no turn; drop the
+        // observer and ordinary isolation cleanup without sending an interrupt.
+        release()
+        return
+      }
+      if (terminal.kind === 'transport_error') return
+      const lateId = (terminal.value as { turn?: { id?: unknown } } | null | undefined)?.turn?.id
+      if (typeof lateId !== 'string' || lateId.length === 0) {
+        this.logger?.warn('codex-cli: timed-out turn/start settled without a usable turn id; no interrupt sent')
+        return
+      }
+      if (released) return
+      lateTurnId = lateId
+      if (pendingTerminalIds.has(lateId)) {
+        this.logger?.warn('codex-cli: timed-out turn was confirmed stopped by a buffered matching terminal')
+        release()
+        return
+      }
+      sendInterrupt(lateId)
+    }).catch(() => { /* detached terminal is classified and never rejects */ })
+    void detached.serverTerminated.then(() => { release() }).catch(() => { release() })
   }
 
   /**

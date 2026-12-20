@@ -208,6 +208,7 @@ a mixed tree would leave citations resolving against schema the reports never sa
 - `v024-section-guard-check.mjs`
 - `v024-settings-catalog-client-check.mjs`
 - `v024-threadsection-volatile-check.mjs`
+- `v024-turn-late-ack-matrix-check.mjs`
 - `v024-upgrade-result-check.mjs`
 - `v024-v1-bindings-compat-check.mjs`
 - `v024-verify-schedule-check.mjs`

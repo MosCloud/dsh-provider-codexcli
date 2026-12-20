@@ -76,7 +76,8 @@ async function live(args) {
     let appendStartedAfterListCompleted = false
     let gateThreadId; let gateTurnId; let firstResumeOk = false; let firstListMatches = false; let gateTurnVerified = false
     const originalRequest = server.request.bind(server)
-    server.request = async (method, params, signal, timeoutMs) => {
+    const originalDetached = typeof server.requestDetached === 'function' ? server.requestDetached.bind(server) : undefined
+    const preDispatch = (method, params) => {
       if (method === 'thread/start' && gateThreadId !== undefined) throw new Error('pre-dispatch gate refused a replacement thread/start after the first thread was created')
       if (method === 'turn/start') {
         if (turnStartDispatches >= 1) {
@@ -87,12 +88,37 @@ async function live(args) {
       }
       const call = { method, params, result: undefined }
       calls.push(call)
+      return call
+    }
+    const observeResult = (call, result) => {
+      call.result = result
+      const { method, params } = call
+      if (method === 'thread/start' && gateThreadId === undefined) gateThreadId = result?.thread?.id
+      if (method === 'turn/start' && gateTurnId === undefined) gateTurnId = result?.turn?.id
+      if (method === 'thread/resume') firstResumeOk = params?.threadId === gateThreadId && result?.thread?.id === gateThreadId
+      if (method === 'thread/turns/list') {
+        listSucceeded = true
+        const latest = Array.isArray(result?.data) ? result.data[0] : undefined
+        firstListMatches = params?.threadId === gateThreadId && typeof gateTurnId === 'string' && latest?.id === gateTurnId && latest?.status === 'completed'
+      }
+    }
+    server.request = async (method, params, signal, timeoutMs) => {
+      const call = preDispatch(method, params)
       call.result = await originalRequest(method, params, signal, timeoutMs)
-      if (method === 'thread/start' && gateThreadId === undefined) gateThreadId = call.result?.thread?.id
-      if (method === 'turn/start' && gateTurnId === undefined) gateTurnId = call.result?.turn?.id
-      if (method === 'thread/resume') firstResumeOk = call.params?.threadId === gateThreadId && call.result?.thread?.id === gateThreadId
-      if (method === 'thread/turns/list') { listSucceeded = true; const latest = Array.isArray(call.result?.data) ? call.result.data[0] : undefined; firstListMatches = call.params?.threadId === gateThreadId && typeof gateTurnId === 'string' && latest?.id === gateTurnId && latest?.status === 'completed' }
+      observeResult(call, call.result)
       return call.result
+    }
+    if (originalDetached !== undefined) {
+      server.requestDetached = (method, params, signal) => {
+        const call = preDispatch(method, params)
+        const handle = originalDetached(method, params, signal)
+        if (handle?.state !== 'sent') return handle
+        const terminal = handle.terminal.then(value => {
+          if (value?.kind === 'response') observeResult(call, value.value)
+          return value
+        })
+        return { ...handle, terminal }
+      }
     }
     await server.start()
     check(server.running === true, 'app-server started', 'fields=userAgent,codexHome,platformFamily,platformOs')

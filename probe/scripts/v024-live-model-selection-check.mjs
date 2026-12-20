@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { selectApprovedModel, selectFirstVisibleModel, TurnBudget, ModelSelectionError } from './lib/live-model-selection.mjs'
+import { selectApprovedModel, selectFirstVisibleModel, TurnBudget, guardTurnRequests, ModelSelectionError } from './lib/live-model-selection.mjs'
 let failed = 0; const check = (ok, label, detail = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}${detail === '' ? '' : `  ${detail}`}`); if (!ok) failed += 1 }
 const row = (model, extra = {}) => ({ id: model, model, displayName: `Model ${model}`, hidden: false, supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }], defaultReasoningEffort: 'low', ...extra })
 const err = async fn => { try { await fn(); return 'no-error' } catch (e) { return e instanceof ModelSelectionError ? e.message : `unexpected:${e}` } }
@@ -33,4 +33,57 @@ let badBudget = false; try { new TurnBudget(0) } catch { badBudget = true }; che
 check(/no visible model/.test(await err(async()=>selectFirstVisibleModel([row('h',{hidden:true})]))), 'auto selector refuses all-hidden complete catalogue')
 check(/defaultReasoningEffort/.test(await err(async()=>selectFirstVisibleModel([row('v',{defaultReasoningEffort:'bad'})]))), 'auto selector rejects inconsistent default effort')
 check(/malformed model/.test(await err(async()=>selectFirstVisibleModel([null]))), 'auto selector rejects malformed row')
+{
+  let rawRequest = 0, rawDetached = 0, rawOther = 0
+  const server = {
+    async request(method) {
+      if (method === 'turn/start') rawRequest += 1
+      else rawOther += 1
+      return { ok: true }
+    },
+    requestDetached(method) {
+      if (method === 'turn/start') rawDetached += 1
+      else rawOther += 1
+      return { state: 'sent', terminal: Promise.resolve({ kind: 'response', value: { ok: true } }), serverTerminated: new Promise(() => {}), abandon: () => {} }
+    },
+  }
+  const b = new TurnBudget(3)
+  guardTurnRequests(server, b)
+  await server.request('turn/start', {})
+  server.requestDetached('turn/start', {})
+  server.requestDetached('turn/start', {})
+  await server.request('model/list', {})
+  let refusedDetached = false
+  try { server.requestDetached('turn/start', {}) } catch (e) { refusedDetached = /exhausted/.test(e.message) }
+  let refusedRequest = false
+  try { await server.request('turn/start', {}) } catch (e) { refusedRequest = /exhausted/.test(e.message) }
+  check(b.dispatched === 3 && rawRequest === 1 && rawDetached === 2 && rawOther === 1 && refusedDetached && refusedRequest,
+    'shared request/detached turn-start guard consumes once per actual dispatch and refuses both over-budget paths before transport',
+    JSON.stringify({ dispatched: b.dispatched, rawRequest, rawDetached, rawOther, refusedDetached, refusedRequest }))
+}
+{
+  let rawDetached = 0, rawRequest = 0
+  const server = {
+    async request(method, params) {
+      rawRequest += 1
+      if (method !== 'turn/start') return {}
+      const handle = this.requestDetached(method, params)
+      const terminal = await handle.terminal
+      return terminal.value
+    },
+    requestDetached() {
+      rawDetached += 1
+      return { state: 'sent', terminal: Promise.resolve({ kind: 'response', value: { ok: true } }), serverTerminated: new Promise(() => {}), abandon: () => {} }
+    },
+  }
+  const b = new TurnBudget(2)
+  guardTurnRequests(server, b)
+  await server.request('turn/start', {})
+  await server.request('turn/start', {})
+  let third = false
+  try { await server.request('turn/start', {}) } catch (e) { third = /exhausted/.test(e.message) }
+  check(b.dispatched === 2 && rawRequest === 2 && rawDetached === 2 && third,
+    'ordinary request delegating to wrapped detached turn/start consumes budget once and over-budget refuses before transport',
+    JSON.stringify({ dispatched: b.dispatched, rawRequest, rawDetached, third }))
+}
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`); process.exitCode = failed === 0 ? 0 : 1

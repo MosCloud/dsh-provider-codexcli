@@ -7,6 +7,19 @@
 - **PR #23 复核设置/UI 修复（B1/B4/B5/B7/S7）。** 模型写入 pending 期间禁用开关，并新增按同次渲染目标幂等的 `setModelEnabled`（保留 `toggleModel` 兼容），连点/延迟回读不再把显示 ON 的开关误归一为 `[]`，看到 OFF 后主动启用最后缺失项的合法 `[]` 路径保留。live owner 目录读/证明按 routes+CLI+refreshToken 上下文单飞与撤销：context 变化在 early-return 前失效 gate 代次/读 seq/epoch/在途任务/定时器/库存，旧迟到回包不得解锁，新上下文读完可写；写前同步+异步 proof 绑定当前上下文，普通同上下文切换不额外读。CLI 恢复继承按 rc.4 区分真 `unset` 继承与同 namespace 其他覆盖时的值级 `base-value`，不再误报 `unexpected-response`，UI 明示仍显式覆盖不随上层变化；不同显式值/并发冲突仍拒绝。目录写证明 TTL 与 `CatalogViewGate` 共用 5 s 寿命，到期只清写证明、保留最近成功只读行与中性过期提示；真实读取失败/撤权/畸形来源/成功失败快照仍清空 live 行并报失败。同步 README 中英、DETAIL、MAINTAINER-GUIDE、ARCHITECTURE 条件表，明确 Web Locks/localStorage 不是模型编辑前提；扩展 controller/bridge/catalog-client/React UI/真实 rc.4 host 探针。
 - **PR #23 gate robustness (S1–S6, S8).** Candidate evidence now rejects hidden Git index flags and verifies worktree/package bytes against HEAD; DSH launcher templates prove actual entry/order/conditions and reject same-version A/B mixing; `check-versions` rejects conflicting layer/strict-runtime arguments with exit 2; stage results require non-empty candidate-bound evidence and consistent status/exitCode/error; audit/adoption require complete readable `.json`/`.ts` artifact trees; consumed-surface checks filter known forward/notification roots by actually consumed methods and record unused changes only; probes/docs updated. Offline synthetic tests only (no real model/CLI execution).
 
+- **Late `turn/start` ACK lifecycle (B9).** `turn/start` now uses the detached
+  transport observation so the 10 s caller deadline no longer drops a response at the
+  60 s `request()` ceiling or lets a healthy already-admitted session be hard-retired
+  with an unresolved cleanup. Ordinary timeouts isolate and retain one cleanup token
+  until a matching terminal/termination or the 90 s hard limit; cancellation and
+  auxiliary calls share the same observer/interrupt path without isolating or taking
+  the hidden kill token, with bounded abandonment of their own waiter. Valid late ACK
+  sends exactly one interrupt, matching terminal-before-ACK skips interrupt, JSON-RPC
+  error releases cleanup, malformed ids stay conservative, process exit/transport
+  closure releases observers, and timeout/cancel never replay or commit. Ordinary and
+  detached dispatch share `guardTurnRequests`/i7 pre-dispatch checks without double
+  budget charges (including 9a/9b/i7 fake-CLI regressions and the real
+  `CodexAppServer`+fake-CLI 11 s/62 s/cancel/no-ACK/terminal-before-ACK/exit matrix).
 - **Method-valid reverse RPC policy (U1c, Step 27).** Updated child-to-host request responses: valid declining objects for command/file/MCP/dynamic tool, schema-valid legacy denied objects, and fixed sanitized top-level errors for unsupported auth/attestation/input/permissions/unknown methods; optional logger cannot change responses, no token fields echoed.
 - **Candidate evidence mode (F5b, Step 26B).** Added `scripts/candidate-evidence.mjs` / `npm run candidate:check`: strict clean full-tree Git + expected SHA, pre-build client/embedded/tracked-lib checks, independent empty-outDir compile set/byte comparison, build/typecheck/offline probes, actual tgz F3 check and JSON/Markdown/package manifest evidence; positive/negative isolated tests, not release approval.
 - **Contribution entry and single-source probe index (F5a, Step 26A).** Added docs/CONTRIBUTING.md dependency/reproduction flow and a generated probe README index checked against scripts/lib/verify-plan.mjs (5 default v020, 8 v023 = 3 default + 5 independent); stale Step-25 live-block wording updated.
