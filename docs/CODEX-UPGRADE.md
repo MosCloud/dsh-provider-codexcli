@@ -236,7 +236,7 @@ U2b manifest binds baseline/candidate SHAs, candidate binary realpath/version/so
 
 ## 候选宿主评估与正式采用（D1c）
 
-1. **识别**：显式 `--candidate-host --expected-version <exact> --install-dir <absolute>` 与 `DSH_BIN`，共享 `resolveDshRuntimeSource` 证明 launcher/entry/root/modules 同源；Desktop launcher 仅接受规范符号链接解析前导后的物理 `resources` 命令（或双引号相对根）、直接或 `uname` Linux/default 双分支宿主 executable、规范 entry 回退与显式 `"$entry"` 传参，任何跨安装重定向/前缀/额外赋值在零执行前拒绝。
+1. **识别**：显式 `--candidate-host --expected-version <exact> --install-dir <absolute>` 与 `DSH_BIN`，共享 `resolveDshRuntimeSource` 证明 launcher/entry/root/modules 同源；Desktop launcher 仅接受规范符号链接解析前导后的物理 `resources` 命令（或双引号相对根）、直接或 `uname` Linux/default 双分支宿主 executable、规范 entry 回退与显式 `"$entry"` 传参，任何跨安装重定向/前缀/额外赋值在零执行前拒绝；`resources` 变量在 activeText 中的所有出现点仅允许已识别赋值行或纯 `$resources`/`${resources}` 展开，裸词/参数运算符/识别后覆盖（含 read、printf -v、eval 拼接等）一律拒绝。
 2. **比较**：候选版本与正式清单不同仅逐项记录差异（包版本、engines、runtime 字节漂移），输出 `CANDIDATE REVIEW`/`CANDIDATE EVIDENCE`，`formalCompatibility:false`、`adoptionEligible:false`。硬失败（缺包/入口/导出、加载或关键行为失败、归档损坏、降版、strict 漂移）不能被 REVIEW 吞掉。
 3. **评审**：候选差异只是待审项，不输出正式兼容通过；正式模式继续以 `verified-compat.json` 基线拒绝非基线宿主。
 4. **联测**：合成 fixture 结果由实际证据来源（fixture/real/unknown）标注；合成业务失败必须非零并记录 FAIL，不能作为采用依据。

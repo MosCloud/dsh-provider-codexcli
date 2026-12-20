@@ -73,14 +73,15 @@ function wrapperEntry(realBin, explicitRoot) {
     const lines = activeText.split('\n')
     const resourceAssignments = []
     const physicalResourceLines = []
+    const recognizedResourceLines = new Set()
     // Two provable resources forms: the quoted relative root used by test/simplified
     // launchers, or the physical-root command used by the installed Desktop launcher.
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i]
       if (!/\bresources\s*=/.test(line)) continue
       const quoted = /^\s*resources="([^"]*)"\s*$/.exec(line)
-      if (quoted !== null) { resourceAssignments.push(quoted[1]); continue }
-      if (/^\s*resources=\$\(CDPATH= cd -- "\$\(dirname -- "\$launcher"\)\/\.\.\/\.\.\/\.\." && pwd -P\)\s*$/.test(line)) { physicalResourceLines.push(i); continue }
+      if (quoted !== null) { resourceAssignments.push(quoted[1]); recognizedResourceLines.add(i); continue }
+      if (/^\s*resources=\$\(CDPATH= cd -- "\$\(dirname -- "\$launcher"\)\/\.\.\/\.\.\/\.\." && pwd -P\)\s*$/.test(line)) { physicalResourceLines.push(i); recognizedResourceLines.add(i); continue }
       throw new DshSourceError('desktop launcher resources assignment is not the provable template form', 'unprovable-entry')
     }
     for (const raw of resourceAssignments) {
@@ -110,6 +111,31 @@ function wrapperEntry(realBin, explicitRoot) {
       const unpinned = prelude.filter(line => !/^set -[A-Za-z]+$/.test(line))
       if (unpinned.length !== canonicalPrelude.length || unpinned.some((line, i) => line !== canonicalPrelude[i])) {
         throw new DshSourceError('desktop launcher symlink resolution is not the provable template form', 'unprovable-entry')
+      }
+    }
+    // Every remaining resources variable mention in active shell lines must be a pure
+    // $resources or ${resources} expansion followed by a valid delimiter. Bare words
+    // (read/printf -v/eval/function/etc.), parameter operators (:=, :+, etc.) and
+    // reassignments are unprovable before any execution. Quotes/backslashes are removed
+    // for identifier scanning so shell concatenation cannot hide a resource variable.
+    const resourceDelimiter = /[\s/|&;)<}>]/
+    for (let i = 0; i < lines.length; i += 1) {
+      if (recognizedResourceLines.has(i)) continue
+      const scanLine = lines[i].replace(/['"\\]/g, '')
+      for (const match of scanLine.matchAll(/\bresources\b/g)) {
+        const start = match.index
+        const end = start + 'resources'.length
+        let valid = false
+        if (scanLine[start - 1] === '$') {
+          const after = scanLine[end]
+          valid = after === undefined || resourceDelimiter.test(after)
+        } else if (scanLine[start - 1] === '{' && scanLine[start - 2] === '$') {
+          const after = scanLine[end] === '}' ? scanLine[end + 1] : undefined
+          // Distinguish pure ${resources} (after is delimiter/end) from operators by
+          // requiring the closing brace immediately after the variable name.
+          valid = scanLine[end] === '}' && (after === undefined || resourceDelimiter.test(after))
+        }
+        if (!valid) throw new DshSourceError('desktop launcher has an unprovable resources variable use', 'unprovable-entry')
       }
     }
     if (electronExec) {
