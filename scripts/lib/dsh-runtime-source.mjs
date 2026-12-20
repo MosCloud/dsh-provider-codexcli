@@ -138,6 +138,30 @@ function wrapperEntry(realBin, explicitRoot) {
         if (!valid) throw new DshSourceError('desktop launcher has an unprovable resources variable use', 'unprovable-entry')
       }
     }
+    // The same pure-expansion rule applies to the other two load-bearing template
+    // variables. Strip only recognized double-quoted assignments, then reject bare
+    // words or shell parameter writes (read/printf -v/eval/functions/etc.).
+    const assertOnlyVariableExpansions = (name, assignments) => {
+      const delimiter = /[\s/|&;)<}>]/
+      for (const line of lines) {
+        const scanLine = line.replace(assignments, '').replace(/['"\\]/g, '')
+        for (const match of scanLine.matchAll(new RegExp(`\\b${name}\\b`, 'g'))) {
+          const start = match.index; const end = start + name.length
+          let valid = false
+          if (scanLine[start - 1] === '$') {
+            const after = scanLine[end]
+            valid = after === undefined || delimiter.test(after)
+          } else if (scanLine[start - 1] === '{' && scanLine[start - 2] === '$') {
+            const after = scanLine[end] === '}' ? scanLine[end + 1] : undefined
+            valid = scanLine[end] === '}' && (after === undefined || delimiter.test(after))
+          }
+          if (!valid) throw new DshSourceError(`desktop launcher has an unprovable ${name} variable use`, 'unprovable-entry')
+        }
+      }
+    }
+    assertOnlyVariableExpansions('entry', /\bentry="[^"]*"/g)
+    if (electronExec) assertOnlyVariableExpansions('executable', /\bexecutable="[^"]*"/g)
+    else if (/\bexecutable\b/.test(activeText)) throw new DshSourceError('direct desktop launcher has an unexpected executable variable use', 'unprovable-entry')
     if (electronExec) {
       // Electron template must execute the host-owned application binary for every
       // platform branch, explicitly pass the verified entry, and resolve canonically.

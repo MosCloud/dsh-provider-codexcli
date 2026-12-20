@@ -4,6 +4,11 @@
 
 ## Unreleased 审查修复
 
+### PR #23 第二轮最终 S2 统一变量约束
+
+- `dsh-runtime-source.mjs` 对 `resources`/`entry`/`executable` 三个关键变量统一白名单：仅精确模板赋值与纯 `$var`/`${var}` 展开（合法分隔符）允许；`read` heredoc、`printf -v`、eval/引号拼接、函数、参数运算符、二次覆盖与裸变量出现一律 `unprovable-entry` 零执行。direct 模板不得出现 executable 变量。真实 rc.4 物理根/prelude/双平台分支/显式 entry 模板保持通过。
+- `v024-dsh-source-check.mjs` 新增 read entry、read executable、printf -v entry、parameter executable 负控且 B 零执行；最终 **66 PASS / 0 FAIL**。
+
 ### PR #23 第二轮复核修复（S3/S5）
 
 - **S3**：`cutover-evidence.mjs` 先排除 lifecycle 显式失败/矛盾（`ok:false`、`failed:true`、非空 `error`、非 2xx `status`、非成功 `outcome`、非法 `ok`/`responseReceived` 类型，以及与成功声明/回执并存的矛盾），再按 kind 校验成功证据/回执（read/reconnect 必须 `responseReceived:true`；mount/restart 为 `ok:true` 或 receipt）；按 context 收集有效事件并校验单一新上下文内 `mount <= read <= reconnect <= restart`，跨上下文或乱序不参与 PASS；成功 new 编辑须归因于完整有效 lifecycle 的同 context，且时间不早于该 context 的 `mount`（仅声明 `mount:'ok'` 不算观测证据）。失败/乱序归因进入 `UNKNOWN` 且 `independentContainment` 非 PASS、门禁 `BLOCKED`；`unexpectedWriteAttempts`/`MIXED_VERSION_RISK` 风险优先与显式用户 rejected 不误列保持不变。`v024-cutover-evidence-check.mjs` 增独立单项失败、四项失败、ok/status/outcome 矛盾、缺回执/非法回执、显式 ok:false、error、编辑早于 mount（隔离与 review 原始）、生命周期乱序、跨 context 拼接、无 lifecycle 的另一个 context 编辑等负控与正常正控：旧实现 14 FAIL；修复后 **71 PASS**。
