@@ -29,7 +29,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   let m; try { m = JSON.parse(line) } catch { return }
   if (m.id === undefined || typeof m.method !== 'string') return
   const { id, method } = m
-  if (method === 'initialize') { if (variant === 'i') { setInterval(() => {}, 1000); process.stdin.on('close', () => setTimeout(() => process.exit(0), 20)); return } initialized = true; send({ id, result: { userAgent: 'codex-cli/0.179.0' } }); if (variant === 'h') { process.stdout.end(); setInterval(() => {}, 1000); process.stdin.on('close', () => setTimeout(() => process.exit(0), 20)) } return }
+  if (method === 'initialize') { if (variant === 'i') { log('initialize-hang'); setInterval(() => {}, 1000); process.stdin.on('close', () => setTimeout(() => process.exit(0), 20)); return } initialized = true; send({ id, result: { userAgent: 'codex-cli/0.179.0' } }); if (variant === 'h') { process.stdout.end(); setInterval(() => {}, 1000); process.stdin.on('close', () => setTimeout(() => process.exit(0), 20)) } return }
   if (method === 'thread/start') { send({ id, result: { thread: { id: 'prod-thread-' + Math.random() } } }); return }
   if (method === 'turn/start') {
     if (variant === 'j') { setTimeout(() => { process.stdout.end(); setInterval(() => {}, 1000); process.stdin.on('close', () => setTimeout(() => process.exit(0), 20)) }, 10300); return }
@@ -53,6 +53,7 @@ const binA = writeCli('cli-a.mjs', 'a'); const binB = writeCli('cli-b.mjs', 'b')
 const binD = writeCli('cli-d.mjs', 'd'); const binE = writeCli('cli-e.mjs', 'e'); const binH = writeCli('cli-h.mjs', 'h'); const binI = writeCli('cli-i.mjs', 'i'); const binJ = writeCli('cli-j.mjs', 'j')
 const snapLog = () => existsSync(logFile) ? readFileSync(logFile, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : []
 const clearLog = () => { try { rmSync(logFile, { force: true }) } catch {} }
+const waitFor = async (predicate, timeoutMs, intervalMs = 10) => { const deadline = Date.now() + timeoutMs; while (Date.now() < deadline) { if (predicate()) return true; await sleep(intervalMs) } return predicate() }
 
 let codexBin = binA; let refreshToken = 0; let disposed = false
 const routesObj = { 'codex-cli-work': { displayName: 'Work', mode: 'chat', tools: false, serviceTier: 'default' } }
@@ -146,14 +147,17 @@ try {
   // Hot path observes a new bin while I handshake hangs, then a late settings event + unload must not lose I.
   clearLog(); codexBin = binI
   const hungStart = list().then(v => ({ v }), e => ({ e }))
-  await sleep(180)
+  const iEnteredHandshake = await waitFor(() => snapLog().some(e => e.variant === 'i' && e.phase === 'initialize-hang' && e.argv?.includes('app-server')), 1500)
+  check(iEnteredHandshake, 'fixture precondition: hung I reached initialize handshake before hot-path swap')
+  if (!iEnteredHandshake) throw new Error('fixture precondition failed: hung I did not enter initialize handshake within 1500ms')
   codexBin = binA
   const hotSwap = await Promise.race([list().then(v => ({ v }), e => ({ e })), new Promise(r => setTimeout(() => r('timeout'), 1500))])
   await sleep(120)
-  emitSettings(); await sleep(60)
+  emitSettings()
+  const iExited = await waitFor(() => snapLog().some(e => e.variant === 'i' && e.phase === 'exit' && e.argv?.includes('app-server')), 1500)
   const iLife = snapLog().filter(e => e.variant === 'i')
-  check(hotSwap?.v?.[0]?.id === 'a-model' && iLife.some(e => e.phase === 'app-server') && iLife.some(e => e.phase === 'exit' && e.argv?.includes('app-server')),
-    'late settings event after hot-path bin swap reclaims hung I before 60s handshake deadline', JSON.stringify({ hotSwap, iLife }))
+  check(hotSwap?.v?.[0]?.id === 'a-model' && iEnteredHandshake && iExited,
+    'late settings event after hot-path bin swap reclaims hung I before 60s handshake deadline', JSON.stringify({ hotSwap, iEnteredHandshake, iExited, iLife }))
   await Promise.race([hungStart, new Promise(r => setTimeout(r, 300))])
   // Production apply + real adapter timeout isolates old, EOF reclaims old, fresh instance serves catalogue.
   clearLog(); codexBin = binJ; emitSettings()
