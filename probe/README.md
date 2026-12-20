@@ -134,7 +134,7 @@ a mixed tree would leave citations resolving against schema the reports never sa
 - `g0-settings-live-check.mjs` — settings-live [live] BLOCKED（Step 25 real lifecycle authorization/isolation not open; live entry remains disabled） deps=version-host,build
 - `g0-settings-live-check.mjs` — settings-live-host-arm [host] 可运行 args=--fake-path deps=version-host
 
-### 独立维护探针（非默认 verify；共 75 个）
+### 独立维护探针（非默认 verify；共 77 个）
 
 - `9b-upgrade-compat-check.mjs`
 - `i6-apply-persistence-check.mjs`
