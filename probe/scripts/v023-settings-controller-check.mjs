@@ -411,6 +411,65 @@ const proofValidator = (snapshot, target, baseline, proof, state) => {
     ctl.dispose()
   }
   {
+    // Residual B5: starting from an explicit base-value snapshot, a failed unset must
+    // reject with the failure code and never silently settle as restored.
+    const initial = baseState('/base', '/base', '/base', 'explicit')
+    const failures = [
+      ['conflict', () => ({ ok: false, error: { code: 'settings/conflict' } }), 'conflict'],
+      ['throw', () => { throw new Error('transport lost') }, 'uncertain'],
+      ['unknown', () => ({ ok: false, error: { code: 'transport/unknown' } }), 'uncertain'],
+      ['forbidden', () => ({ ok: false, error: { code: 'settings/forbidden' } }), 'settings/forbidden'],
+      ['missing-namespace', () => ({ ok: false, error: { code: 'settings/missing-namespace' } }), 'settings/missing-namespace'],
+      ['invalid-revision', () => ({ ok: false, error: { code: 'settings/invalid-revision' } }), 'settings/invalid-revision'],
+    ]
+    for (const [label, response, expectedCode] of failures) {
+      const host = cliHost({ state: initial }, response)
+      const ctl = new SettingsController(host, { ns: host.ns, getCatalog: () => ['a'] })
+      await ctl.start(); ctl.restoreCliInherited(); await ctl.whenIdle(); await new Promise(r => setTimeout(r, 10))
+      const state = ctl.getState()
+      check(host.calls.length === 1 && state.errors.cli?.code === expectedCode
+        && state.pending.cli !== true && state.optimistic.cli === undefined
+        && state.snapshot?.value?.codexBin === '/base' && cliRestoreKind(state.snapshot) === 'base-value',
+        `B5 initial explicit base-value ${label} rejects ${expectedCode} instead of silently settling`,
+        { calls: host.calls.length, err: state.errors, snap: state.snapshot })
+      ctl.dispose()
+    }
+  }
+  {
+    // A conflicting/thrown/unknown write that actually produced base-value evidence
+    // (relative to the pre-write explicit other value) still reconciles and settles.
+    const initial = baseState('', '', '/base', 'explicit')
+    const outcomes = [
+      ['conflict', () => ({ ok: false, error: { code: 'settings/conflict' } })],
+      ['throw', () => { throw new Error('lost ack') }],
+      ['unknown', () => ({ ok: false, error: { code: 'transport/unknown' } })],
+    ]
+    for (const [label, respond] of outcomes) {
+      let host
+      const response = () => { host.setState(baseState('/base', '/base', '/base', 'explicit')); return respond() }
+      host = cliHost({ state: initial }, response)
+      const ctl = new SettingsController(host, { ns: host.ns, getCatalog: () => ['a'] })
+      await ctl.start(); ctl.restoreCliInherited(); await ctl.whenIdle(); await new Promise(r => setTimeout(r, 10))
+      check(host.calls.length === 1 && ctl.getState().errors.cli === undefined
+        && ctl.getState().snapshot?.value?.codexBin === '/base' && cliRestoreKind(ctl.getState().snapshot) === 'base-value',
+        `B5 write changed explicit other value to base-value before ${label} still reconciles as base-value`,
+        { calls: host.calls.length, err: ctl.getState().errors, snap: ctl.getState().snapshot })
+      ctl.dispose()
+    }
+  }
+  {
+    // Normal successful ACK from an initial explicit base-value snapshot still settles.
+    const initial = baseState('/base', '/base', '/base', 'explicit')
+    const host = cliHost({ state: initial }, { state: baseState('/base', '/base', '/base', 'explicit') })
+    const ctl = new SettingsController(host, { ns: host.ns, getCatalog: () => ['a'] })
+    await ctl.start(); ctl.restoreCliInherited(); await ctl.whenIdle(); await new Promise(r => setTimeout(r, 10))
+    check(host.calls.length === 1 && ctl.getState().errors.cli === undefined
+      && ctl.getState().snapshot?.value?.codexBin === '/base' && cliRestoreKind(ctl.getState().snapshot) === 'base-value',
+      'B5 normal successful unset ACK on initial explicit base-value settles base-value without error',
+      { calls: host.calls.length, err: ctl.getState().errors, snap: ctl.getState().snapshot })
+    ctl.dispose()
+  }
+  {
     const changedBase = { ns: 'llm-codex-cli', revision: 2, writable: true, ...baseState('/base', '/base', '/new-base', 'explicit') }
     const explicitOther = { ns: 'llm-codex-cli', revision: 2, writable: true, ...baseState('/base', '/other', '/base', 'explicit') }
     check(cliRestoreKind(changedBase) === 'explicit' && cliRestoreKind(explicitOther) === 'explicit',

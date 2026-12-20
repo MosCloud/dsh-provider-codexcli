@@ -894,6 +894,10 @@ export class SettingsController {
       }
     }
     const base = field === 'cli' ? cliStateKey(reply.value) : valueOf(reply.value, field)
+    const preWriteRevision = reply.value.revision
+    const writeChangedState = (snapshot: SettingsSnapshot): boolean =>
+      snapshot.revision !== preWriteRevision
+      || !same(field, base, field === 'cli' ? cliStateKey(snapshot) : valueOf(snapshot, field))
     // The field must still look as it did when this intent's optimistic baseline
     // was formed. A newer revision acquired by re-reading is not permission to
     // overwrite a same-field external change.
@@ -928,6 +932,7 @@ export class SettingsController {
     // failures (gateway/internal), thrown transports, malformed success-shaped
     // ACKs and conflicts must all be reconciled against a fresh describe first.
     const definiteReject = code === 'settings/missing-namespace' || code === 'settings/invalid-revision' || code === 'settings/forbidden'
+    if (definiteReject) { this.reject(field, intent, code as string); return }
     {
       let check: DescribeResult
       try { check = await this.host.describe() } catch { check = { ok: false } }
@@ -935,10 +940,13 @@ export class SettingsController {
       if (!check.ok || !this.admit(check.value)) { this.reject(field, intent, 'uncertain'); return }
       this.snapshot = check.value
       this.invalidateStaleRetries(check.value)
-      if (targetMatches(check.value, field, target, true)) { this.settle(field, intent); return }
+      if (targetMatches(check.value, field, target, true)) {
+        if (writeChangedState(check.value)) { this.settle(field, intent); return }
+        this.reject(field, intent, code === 'settings/conflict' ? 'conflict' : 'uncertain'); return
+      }
       if (code !== 'settings/conflict' || this.generation[field] !== generation
         || (field === 'cli' ? !same(field, base, cliStateKey(check.value)) : !same(field, base, valueOf(check.value, field))) || !check.value.writable || this.deferred.has(field)) {
-        this.reject(field, intent, definiteReject ? (code as string) : code === 'settings/conflict' ? 'conflict' : 'uncertain'); return
+        this.reject(field, intent, code === 'settings/conflict' ? 'conflict' : 'uncertain'); return
       }
       // A conflict retry is another model mutate against a newer snapshot: the
       // same context validation must gate it before the retry is sent.
@@ -970,7 +978,7 @@ export class SettingsController {
       if (this.disposed || this.epochValue !== epoch) return
       if (finalCheck.ok && this.admit(finalCheck.value)) {
         this.snapshot = finalCheck.value; this.invalidateStaleRetries(finalCheck.value)
-        if (targetMatches(finalCheck.value, field, target, true)) { this.settle(field, intent); return }
+        if (targetMatches(finalCheck.value, field, target, true) && writeChangedState(finalCheck.value)) { this.settle(field, intent); return }
       }
       const retryCode = retried.ok ? 'uncertain' : ((retried as { readonly error?: { readonly code?: string } }).error?.code ?? 'uncertain')
       this.reject(field, intent, retryCode === 'settings/rejected' ? 'settings/rejected' : 'uncertain'); return

@@ -984,6 +984,9 @@ class SettingsController {
                 }
             }
             const base = field === 'cli' ? cliStateKey(reply.value) : valueOf(reply.value, field);
+            const preWriteRevision = reply.value.revision;
+            const writeChangedState = (snapshot) => snapshot.revision !== preWriteRevision
+                || !same(field, base, field === 'cli' ? cliStateKey(snapshot) : valueOf(snapshot, field));
             const baselineMatches = same(field, intent.baseline, base);
             if (!baselineMatches && !targetMatches(reply.value, field, target)) {
                 this.reject(field, intent, 'external-edit');
@@ -1025,6 +1028,10 @@ class SettingsController {
                 return;
             }
             const definiteReject = code === 'settings/missing-namespace' || code === 'settings/invalid-revision' || code === 'settings/forbidden';
+            if (definiteReject) {
+                this.reject(field, intent, code);
+                return;
+            }
             {
                 let check;
                 try {
@@ -1042,12 +1049,16 @@ class SettingsController {
                 this.snapshot = check.value;
                 this.invalidateStaleRetries(check.value);
                 if (targetMatches(check.value, field, target, true)) {
-                    this.settle(field, intent);
+                    if (writeChangedState(check.value)) {
+                        this.settle(field, intent);
+                        return;
+                    }
+                    this.reject(field, intent, code === 'settings/conflict' ? 'conflict' : 'uncertain');
                     return;
                 }
                 if (code !== 'settings/conflict' || this.generation[field] !== generation
                     || (field === 'cli' ? !same(field, base, cliStateKey(check.value)) : !same(field, base, valueOf(check.value, field))) || !check.value.writable || this.deferred.has(field)) {
-                    this.reject(field, intent, definiteReject ? code : code === 'settings/conflict' ? 'conflict' : 'uncertain');
+                    this.reject(field, intent, code === 'settings/conflict' ? 'conflict' : 'uncertain');
                     return;
                 }
                 if (field === 'models') {
@@ -1106,7 +1117,7 @@ class SettingsController {
                 if (finalCheck.ok && this.admit(finalCheck.value)) {
                     this.snapshot = finalCheck.value;
                     this.invalidateStaleRetries(finalCheck.value);
-                    if (targetMatches(finalCheck.value, field, target, true)) {
+                    if (targetMatches(finalCheck.value, field, target, true) && writeChangedState(finalCheck.value)) {
                         this.settle(field, intent);
                         return;
                     }

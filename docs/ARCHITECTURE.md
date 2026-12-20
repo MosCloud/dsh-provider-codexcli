@@ -46,7 +46,7 @@ src/session-coordinator.ts 共享 session gate、server generation、attemptedDi
 src/placement-manager.ts 展示生命周期：section 解析/屏障、候选 H staging、成功提交后 promote、
                     旧受管线程 retire、不确定 RPC 回读与恢复隔离；不删除/归档
 src/agent-answer.ts  Work/Agent 共用最终答复收集/选择：按 itemId 聚合 started/completed/delta；
-                    相同重放幂等、可证明前缀扩展补齐、低优先级阶段不覆盖 final，非空前缀→空或不兼容文本记 MALFORMED_RESPONSE；仅 full 终态快照权威并按 itemId/phase 合并，summary/notLoaded 非权威；成功终态后选最后 final_answer 或兼容回退，commentary-only 失败
+                    相同重放幂等、可证明前缀扩展补齐（更长补齐、更短不截断）、低优先级阶段不覆盖 final；已记录非空 completed 被空 completed 覆盖，或两段非空正文互不为前缀时记 MALFORMED_RESPONSE；仅 full 终态快照权威并按 itemId/phase 合并，summary/notLoaded 非权威；成功终态后选最后 final_answer 或兼容回退，commentary-only 失败
 src/agent-activity.ts 纯归一化：commandExecution/fileChange → 安全受限摘要与状态归约（有限
                     名称/数量、状态回退保护、未完成降级、50步/256字符/64KiB边界）
 src/agent-activity-store.ts storageDomain 插件自有 KV（zod schema、串行写、flush、按 session
