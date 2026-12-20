@@ -67,6 +67,11 @@ function wrapperEntry(realBin, explicitRoot) {
     const execOk = execLines.length === 1 && /^(?:ELECTRON_RUN_AS_NODE=1\s+)?exec\s+"\$(?:executable|entry)"(?:\s+--expose-internals)?(?:\s+"\$entry")?(?:\s+"\$@")?$/.test(execLines[0])
     if (!hasTemplate || !execOk) throw new DshSourceError('desktop launcher does not match the provable template/actual exec target', 'unprovable-entry')
     const resources = resolve(dirname(realBin), '../../..')
+    // Reject every resources assignment outside the single provable double-quoted template; shell accepts single quotes/unquoted forms that would make exec use another root.
+    for (const line of activeText.split('\n')) {
+      const assignment = line.match(/^\s*(?:export\s+)?resources\s*=\s*(.*?)\s*$/)
+      if (assignment !== null && !/^"[^"]*"$/.test(assignment[1])) throw new DshSourceError('desktop launcher resources assignment is not the provable template form', 'unprovable-entry')
+    }
     const resourceAssignments = [...activeText.matchAll(/^\s*resources="([^"]*)"/gm)].map(match => match[1])
     for (const raw of resourceAssignments) {
       const expanded = raw

@@ -4,6 +4,11 @@
 
 ## Unreleased 审查修复
 
+### PR #23 复核集成收口（独立复核残余修正）
+
+- S2 独立复核发现 shell 合法单引号 `resources='…/B'` 可绕过模板识别并指向另一同版本安装；`dsh-runtime-source.mjs` 现拒绝所有非双引号模板形式的 `resources=` 赋值（含 export/单引号/未引号），保持合法 Desktop/ASAR/direct 模板不变，并在 `v024-dsh-source-check.mjs` 增加 B 安装实际未执行的负控（32 PASS）。
+- 合并各组文档时移除 `docs/DETAIL.md` 重复的 06c 条目；保留 B8/B9/B1–B7/B10/B11、S1–S8 的独立记录与验证结果。
+
 ### B8（实施记录）— 终态完整答复合并与冲突安全失败
 
 - Astra 批准实施 B8。根因：`turn/completed` 忽略 `turn.items/itemsView`；`AgentAnswerCollector.noteCompleted` first-wins 丢弃同 itemId 后续完成；Work delta-only fallback 在完整终态前泄漏 `An`/`Progress`。修复：`agent-answer` 统一 `mergeCompleted`，新增 `noteTerminal(items, view)`（`full` 合并完整 `agentMessage` 快照；schema `summary`/非完整和 `notLoaded`/缺失不作权威）、phase rank（unknown→known 修正，commentary/partial 不覆盖 final）、相同重放幂等、前缀补齐、更短乱序不截断、非空前缀→空/非前缀文本冲突置 `conflictReason`，`full` 快照后禁用 Work lone delta-only legacy；`adapter` completed 终态读取 items/itemsView，冲突转 `MALFORMED_RESPONSE`，在交付正文/`finish`/绑定提交前失败，错误不写正文/绑定、agent activity 记 failed；保留 Work/Agent 正常增量与终态交付顺序。
