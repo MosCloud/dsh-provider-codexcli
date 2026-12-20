@@ -436,6 +436,27 @@ const proofValidator = (snapshot, target, baseline, proof, state) => {
     }
   }
   {
+    // An unrelated external field write bumps global revision but leaves this CLI's
+    // explicit base-value evidence unchanged; failed restore must still reject.
+    for (const [label, respond, expectedCode] of [
+      ['conflict', () => ({ ok: false, error: { code: 'settings/conflict' } }), 'conflict'],
+      ['throw', () => { throw new Error('lost ack') }, 'uncertain'],
+    ]) {
+      let host
+      const initial = baseState('/base', '/base', '/base', 'explicit')
+      const response = () => { host.setState(baseState('/base', '/base', '/base', 'explicit')); return respond() }
+      host = cliHost({ state: initial }, response)
+      const ctl = new SettingsController(host, { ns: host.ns, getCatalog: () => ['a'] })
+      await ctl.start(); ctl.restoreCliInherited(); await ctl.whenIdle(); await new Promise(r => setTimeout(r, 10))
+      const state = ctl.getState()
+      check(host.calls.length === 1 && state.errors.cli?.code === expectedCode && state.snapshot?.revision === 2
+        && state.snapshot?.value?.codexBin === '/base' && cliRestoreKind(state.snapshot) === 'base-value',
+        `B5 unrelated revision bump with unchanged base-value ${label} still rejects ${expectedCode}`,
+        { calls: host.calls.length, rev: state.snapshot?.revision, err: state.errors })
+      ctl.dispose()
+    }
+  }
+  {
     // A conflicting/thrown/unknown write that actually produced base-value evidence
     // (relative to the pre-write explicit other value) still reconciles and settles.
     const initial = baseState('', '', '/base', 'explicit')

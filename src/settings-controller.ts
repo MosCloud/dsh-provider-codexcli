@@ -894,10 +894,10 @@ export class SettingsController {
       }
     }
     const base = field === 'cli' ? cliStateKey(reply.value) : valueOf(reply.value, field)
-    const preWriteRevision = reply.value.revision
+    // Failure reconciliation needs a change in this field's own evidence, not merely a
+    // bumped global revision from an unrelated external edit.
     const writeChangedState = (snapshot: SettingsSnapshot): boolean =>
-      snapshot.revision !== preWriteRevision
-      || !same(field, base, field === 'cli' ? cliStateKey(snapshot) : valueOf(snapshot, field))
+      !same(field, base, field === 'cli' ? cliStateKey(snapshot) : valueOf(snapshot, field))
     // The field must still look as it did when this intent's optimistic baseline
     // was formed. A newer revision acquired by re-reading is not permission to
     // overwrite a same-field external change.

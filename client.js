@@ -984,9 +984,7 @@ class SettingsController {
                 }
             }
             const base = field === 'cli' ? cliStateKey(reply.value) : valueOf(reply.value, field);
-            const preWriteRevision = reply.value.revision;
-            const writeChangedState = (snapshot) => snapshot.revision !== preWriteRevision
-                || !same(field, base, field === 'cli' ? cliStateKey(snapshot) : valueOf(snapshot, field));
+            const writeChangedState = (snapshot) => !same(field, base, field === 'cli' ? cliStateKey(snapshot) : valueOf(snapshot, field));
             const baselineMatches = same(field, intent.baseline, base);
             if (!baselineMatches && !targetMatches(reply.value, field, target)) {
                 this.reject(field, intent, 'external-edit');
