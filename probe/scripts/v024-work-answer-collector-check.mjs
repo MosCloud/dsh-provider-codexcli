@@ -177,4 +177,89 @@ const check = (ok, label, detail = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}
   check(notLoaded.selectWorkAnswer() === 'An' && notLoaded.selectFinalAnswer() === undefined,
     'B8 notLoaded terminal keeps legacy Work delta-only compatibility')
 }
+// B8 second-round review: phase-less same-ID evidence inherits the explicit completed phase, not started phase.
+for (const started of ['partial_answer', 'commentary']) {
+  const completedRepair = new AgentAnswerCollector()
+  completedRepair.noteStarted('ans', started)
+  completedRepair.noteCompleted('ans', 'An', 'final_answer')
+  completedRepair.noteCompleted('ans', 'Answer.', undefined)
+  check(completedRepair.selectFinalAnswer() === 'Answer.' && completedRepair.selectWorkAnswer() === 'Answer.'
+    && completedRepair.conflictReason === undefined,
+  `B8 missing completion phase after explicit final extends prefix (started=${started})`)
+
+  const completedConflict = new AgentAnswerCollector()
+  completedConflict.noteStarted('ans', started)
+  completedConflict.noteCompleted('ans', 'An', 'final_answer')
+  completedConflict.noteCompleted('ans', 'Different', undefined)
+  check(completedConflict.conflictReason !== undefined
+    && completedConflict.selectFinalAnswer() === 'An' && completedConflict.selectWorkAnswer() === 'An',
+  `B8 missing completion phase after explicit final detects conflict (started=${started})`)
+
+  const terminalRepair = new AgentAnswerCollector()
+  terminalRepair.noteStarted('ans', started)
+  terminalRepair.noteCompleted('ans', 'An', 'final_answer')
+  terminalRepair.noteTerminal([{ id: 'ans', text: 'Answer.', phase: undefined }], 'full')
+  check(terminalRepair.selectFinalAnswer() === 'Answer.' && terminalRepair.selectWorkAnswer() === 'Answer.'
+    && terminalRepair.conflictReason === undefined,
+  `B8 missing terminal phase after explicit final extends prefix (started=${started})`)
+
+  const terminalConflict = new AgentAnswerCollector()
+  terminalConflict.noteStarted('ans', started)
+  terminalConflict.noteCompleted('ans', 'An', 'final_answer')
+  terminalConflict.noteTerminal([{ id: 'ans', text: 'Different', phase: undefined }], 'full')
+  check(terminalConflict.conflictReason !== undefined
+    && terminalConflict.selectFinalAnswer() === 'An' && terminalConflict.selectWorkAnswer() === 'An',
+  `B8 missing terminal phase after explicit final detects conflict (started=${started})`)
+}
+{
+  const c = new AgentAnswerCollector()
+  c.noteStarted('ans', 'partial_answer')
+  c.noteCompleted('ans', 'Answer.', 'final_answer')
+  c.noteTerminal([{ id: 'ans', text: '', phase: undefined }], 'full')
+  check(c.conflictReason !== undefined, 'B8 missing terminal phase non-empty to empty completion still conflicts')
+}
+{
+  const c = new AgentAnswerCollector()
+  c.noteCompleted('ans', 'An', 'final_answer')
+  c.noteTerminal([{ id: 'ans', text: 'Answer.', phase: undefined }], 'full')
+  check(c.selectFinalAnswer() === 'Answer.' && c.selectWorkAnswer() === 'Answer.' && c.conflictReason === undefined,
+    'B8 missing terminal phase without started still extends explicit final')
+  const explicit = new AgentAnswerCollector()
+  explicit.noteStarted('ans', 'partial_answer')
+  explicit.noteCompleted('ans', 'An', 'final_answer')
+  explicit.noteTerminal([{ id: 'ans', text: 'Answer.', phase: 'final_answer' }], 'full')
+  check(explicit.selectFinalAnswer() === 'Answer.' && explicit.selectWorkAnswer() === 'Answer.' && explicit.conflictReason === undefined,
+    'B8 explicit final terminal phase after started partial still extends prefix')
+}
+{
+  const lower = new AgentAnswerCollector()
+  lower.noteStarted('ans', 'partial_answer')
+  lower.noteCompleted('ans', 'Answer.', 'final_answer')
+  lower.noteCompleted('ans', 'Different', 'partial_answer')
+  lower.noteCompleted('ans', 'Different', 'commentary')
+  check(lower.selectFinalAnswer() === 'Answer.' && lower.selectWorkAnswer() === 'Answer.' && lower.conflictReason === undefined,
+    'B8 explicit lower-priority updates still do not replace final or conflict with a stale started phase')
+  const commentary = new AgentAnswerCollector()
+  commentary.noteStarted('x', 'final_answer')
+  commentary.noteCompleted('x', 'Progress', 'commentary')
+  commentary.noteTerminal([{ id: 'x', text: 'Progress', phase: undefined }], 'full')
+  check(commentary.selectFinalAnswer() === undefined && commentary.selectWorkAnswer() === undefined && commentary.conflictReason === undefined,
+    'B8 missing phase continues explicit commentary instead of a higher-rank started phase')
+  const partial = new AgentAnswerCollector()
+  partial.noteCompleted('answer', 'FINAL', 'final_answer')
+  partial.noteStarted('x', 'final_answer')
+  partial.noteCompleted('x', 'Draft.', 'partial_answer')
+  partial.noteTerminal([
+    { id: 'answer', text: 'FINAL', phase: 'final_answer' },
+    { id: 'x', text: 'Draft. more', phase: undefined },
+  ], 'full')
+  check(partial.selectFinalAnswer() === 'FINAL' && partial.selectWorkAnswer() === 'FINAL' && partial.conflictReason === undefined,
+    'B8 missing phase continues explicit partial instead of promoting it to a started final')
+  const late = new AgentAnswerCollector()
+  late.noteCompleted('ans', 'An', 'final_answer')
+  late.noteStarted('ans', 'commentary')
+  late.noteTerminal([{ id: 'ans', text: 'Answer.', phase: undefined }], 'full')
+  check(late.selectFinalAnswer() === 'Answer.' && late.selectWorkAnswer() === 'Answer.' && late.conflictReason === undefined,
+    'B8 late started phase cannot override explicit final for a missing-phase terminal update')
+}
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`); process.exitCode = failed === 0 ? 0 : 1

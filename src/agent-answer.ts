@@ -77,8 +77,8 @@ export class AgentAnswerCollector {
 
   private mergeCompleted(itemId: string, text: string, explicitPhase: AgentMessagePhase | undefined, explicit: boolean): void {
     if (itemId.length === 0) return
-    const effectivePhase = explicitPhase ?? this.startedPhase.get(itemId)
     const existing = this.completed.get(itemId)
+    const effectivePhase = explicitPhase ?? existing?.phase ?? this.startedPhase.get(itemId)
     if (existing === undefined) {
       const order = ++this.order
       this.completedText.set(itemId, text)

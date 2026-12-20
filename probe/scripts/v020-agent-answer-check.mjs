@@ -566,6 +566,99 @@ for (const mode of ['chat', 'agent']) {
       JSON.stringify({ error: r.error?.code, text: r.text, binding: r.bindings['child-session'] }))
   }
 }
+// B8 second-round review: missing phase after an explicit final inherits the completed phase, not started.
+for (const mode of ['chat', 'agent']) {
+  for (const startPhase of ['partial_answer', 'commentary']) {
+    {
+      const r = await run(t => [
+        started(t, msg('ans', '', startPhase)),
+        completed(t, msg('ans', 'An', 'final_answer')),
+        turnCompleted(t, [msg('ans', 'Answer.', null)], 'full'),
+      ], mode)
+      const binding = r.bindings['child-session']
+      check(r.error === undefined && r.text === 'Answer.' && r.reason?.kind === 'stop'
+        && JSON.stringify(deliveredShape(r.events)) === JSON.stringify(['block-start', 'text-delta', 'block-end', 'finish'])
+        && r.events.filter(e => e.type === 'finish').length === 1
+        && binding?.lastAnswerDigest === assistantDigest('Answer.'),
+      `B8 ${mode} missing terminal phase after explicit final extends prefix (started=${startPhase})`,
+      JSON.stringify({ text: r.text, reason: r.reason, error: r.error?.message, shape: deliveredShape(r.events), binding }))
+    }
+    {
+      const r = await run(t => [
+        started(t, msg('ans', '', startPhase)),
+        completed(t, msg('ans', 'An', 'final_answer')),
+        turnCompleted(t, [msg('ans', 'Different', null)], 'full'),
+      ], mode)
+      check(r.error?.code === 'MALFORMED_RESPONSE' && r.text === '' && r.reason === undefined
+        && noAnswerEvents(r.events) && r.bindings['child-session'] === undefined,
+      `B8 ${mode} missing terminal phase after explicit final rejects conflict (started=${startPhase})`,
+      JSON.stringify({ error: r.error?.code, message: r.error?.message, text: r.text, reason: r.reason, shape: deliveredShape(r.events), binding: r.bindings['child-session'] }))
+    }
+  }
+  {
+    const r = await run(t => [
+      started(t, msg('ans', '', 'partial_answer')),
+      completed(t, msg('ans', 'An', 'final_answer')),
+      completed(t, msg('ans', 'Answer.', null)),
+      turnCompleted(t, [], 'notLoaded'),
+    ], mode)
+    const binding = r.bindings['child-session']
+    check(r.error === undefined && r.text === 'Answer.' && r.reason?.kind === 'stop'
+      && JSON.stringify(deliveredShape(r.events)) === JSON.stringify(['block-start', 'text-delta', 'block-end', 'finish'])
+      && r.events.filter(e => e.type === 'finish').length === 1
+      && binding?.lastAnswerDigest === assistantDigest('Answer.'),
+    `B8 ${mode} missing completion phase after explicit final repairs prefix before notLoaded terminal`,
+    JSON.stringify({ text: r.text, reason: r.reason, error: r.error?.message, shape: deliveredShape(r.events), binding }))
+  }
+  {
+    const r = await run(t => [
+      started(t, msg('ans', '', 'commentary')),
+      completed(t, msg('ans', 'An', 'final_answer')),
+      completed(t, msg('ans', 'Different', null)),
+      turnCompleted(t, [], 'notLoaded'),
+    ], mode)
+    check(r.error?.code === 'MALFORMED_RESPONSE' && r.text === '' && r.reason === undefined
+      && noAnswerEvents(r.events) && r.bindings['child-session'] === undefined,
+    `B8 ${mode} missing completion phase after explicit final rejects conflict before notLoaded terminal`,
+    JSON.stringify({ error: r.error?.code, message: r.error?.message, text: r.text, reason: r.reason, shape: deliveredShape(r.events), binding: r.bindings['child-session'] }))
+  }
+  {
+    const r = await run(t => [
+      completed(t, msg('ans', 'An', 'final_answer')),
+      turnCompleted(t, [msg('ans', 'Answer.', null)], 'full'),
+    ], mode)
+    check(r.error === undefined && r.text === 'Answer.' && r.reason?.kind === 'stop'
+      && r.events.filter(e => e.type === 'finish').length === 1
+      && r.bindings['child-session']?.lastAnswerDigest === assistantDigest('Answer.'),
+    `B8 ${mode} missing terminal phase without started remains a valid prefix control`,
+    JSON.stringify({ text: r.text, reason: r.reason, error: r.error?.message, shape: deliveredShape(r.events), binding: r.bindings['child-session'] }))
+  }
+  {
+    const r = await run(t => [
+      started(t, msg('ans', '', 'partial_answer')),
+      completed(t, msg('ans', 'An', 'final_answer')),
+      turnCompleted(t, [msg('ans', 'Answer.', 'final_answer')], 'full'),
+    ], mode)
+    check(r.error === undefined && r.text === 'Answer.' && r.reason?.kind === 'stop'
+      && r.events.filter(e => e.type === 'finish').length === 1
+      && r.bindings['child-session']?.lastAnswerDigest === assistantDigest('Answer.'),
+    `B8 ${mode} explicit final terminal phase with started partial remains a valid control`,
+    JSON.stringify({ text: r.text, reason: r.reason, error: r.error?.message, shape: deliveredShape(r.events), binding: r.bindings['child-session'] }))
+  }
+  {
+    const r = await run(t => [
+      started(t, msg('ans', '', 'partial_answer')),
+      completed(t, msg('ans', 'Answer.', 'final_answer')),
+      completed(t, msg('ans', 'Answer.', 'partial_answer')),
+      completed(t, msg('ans', 'Different', 'commentary')),
+      turnCompleted(t, [], 'notLoaded'),
+    ], mode)
+    check(r.error === undefined && r.text === 'Answer.' && r.reason?.kind === 'stop'
+      && r.bindings['child-session']?.lastAnswerDigest === assistantDigest('Answer.'),
+    `B8 ${mode} explicit lower-priority completions still do not replace final with stale started`,
+    JSON.stringify({ text: r.text, reason: r.reason, error: r.error?.message, binding: r.bindings['child-session'] }))
+  }
+}
 // B8 real BindingStore digest, cold resume and unchanged binding on conflict.
 {
   const tempRoot = mkdtempSync(join(tmpdir(), 'v020-answer-b8-'))
@@ -607,6 +700,51 @@ for (const mode of ['chat', 'agent']) {
         && disk2?.lastTurnId === disk1.lastTurnId && disk2?.lastAnswerDigest === assistantDigest('Answer.')
         && Buffer.compare(bytes1, bytes2) === 0,
         `B8 ${mode} conflict after a committed turn does not emit finish or advance real disk binding`,
+        JSON.stringify({ error: second.error?.code, shape: deliveredShape(second.events), before: disk1, after: disk2 }))
+    }
+    for (const mode of ['chat', 'agent']) {
+      const filePath = join(tempRoot, `missing-${mode}.json`)
+      const sessionId = `disk-missing-${mode}`
+      const server = new ScenarioServer(t => {
+        if (t.turnId === 'turn-1') return [
+          started(t, msg('ans', '', 'partial_answer')),
+          completed(t, msg('ans', 'An', 'final_answer')),
+          turnCompleted(t, [msg('ans', 'Answer.', null)], 'full'),
+        ]
+        return [
+          started(t, msg('ans', '', 'commentary')),
+          completed(t, msg('ans', 'An', 'final_answer')),
+          turnCompleted(t, [msg('ans', 'Different', null)], 'full'),
+        ]
+      })
+      const store = new BindingStore({ filePath })
+      await store.load()
+      const coordinator = new SessionCoordinator(store)
+      const placement = new PlacementManager({ store, coordinator, scopeName: () => '' })
+      const adapter = adapterFor(server, mode, {
+        sessionCoordinator: coordinator, placementManager: placement, bindingsReady: async () => {},
+      })
+      const first = await run(undefined, mode, {}, { server, adapter, sessionId })
+      const bytes1 = readFileSync(filePath)
+      const disk1 = JSON.parse(bytes1.toString('utf8')).bindings[sessionId]
+      check(first.error === undefined && first.text === 'Answer.' && first.reason?.kind === 'stop'
+        && first.events.filter(e => e.type === 'finish').length === 1
+        && disk1?.lastAnswerDigest === assistantDigest('Answer.'),
+        `B8 ${mode} real BindingStore persists full digest for missing-phase terminal completion`,
+        JSON.stringify({ text: first.text, reason: first.reason, error: first.error?.message, shape: deliveredShape(first.events), binding: disk1 }))
+      const followUp = [
+        { role: 'user', content: [{ type: 'text', text: 'go' }] },
+        { role: 'assistant', content: [{ type: 'text', text: 'Answer.' }] },
+        { role: 'user', content: [{ type: 'text', text: 'next' }] },
+      ]
+      const second = await run(undefined, mode, {}, { server, adapter, sessionId, messages: followUp })
+      const bytes2 = readFileSync(filePath)
+      const disk2 = JSON.parse(bytes2.toString('utf8')).bindings[sessionId]
+      check(second.error?.code === 'MALFORMED_RESPONSE' && noAnswerEvents(second.events)
+        && second.text === '' && second.reason === undefined
+        && Buffer.compare(bytes1, bytes2) === 0
+        && disk2?.lastTurnId === disk1.lastTurnId && disk2?.lastAnswerDigest === assistantDigest('Answer.'),
+        `B8 ${mode} real BindingStore keeps bytes and binding on missing-phase terminal conflict`,
         JSON.stringify({ error: second.error?.code, shape: deliveredShape(second.events), before: disk1, after: disk2 }))
     }
     for (const mode of ['chat', 'agent']) {
