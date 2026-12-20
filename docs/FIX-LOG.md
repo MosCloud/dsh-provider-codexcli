@@ -4,6 +4,10 @@
 
 ## Unreleased 审查修复
 
+### PR #23 第三轮复核修复（S3 写入证据一致性）
+
+- **S3**：`cutover-evidence.mjs` 对 mutate 写入补字段类型校验（`ok`/`failed`/`configChanged` 布尔、`status` 有限数字、`error` 字符串/null）与显式失败/矛盾优先：`outcome:'ok'` 同时带 `ok:false`、`failed:true`、非 2xx `status`、非空 `error` 记 `write-failure-contradicts-success`，不计成功编辑且新写 containment 非 PASS；`outcome:'rejected'` 同时 `ok:true` 记 `write-success-claim-contradicts-rejection`。成功新编辑按时间顺序相对上一笔实际 model 历史核对真实变化，`configChanged` 声明与实际不一致记 `new-edit-config-changed-claim-contradicts-operation`，无实际变化记 `new-edit-without-config-change`；无效/矛盾编辑不进入 `newOk`、记入 `invalidNewWrites` 并使 `newZeroOk` 失败，保留 ops/requestModels/responseModels/confirmed、同 context 完整 lifecycle 归因、mount 时序、最终配置跟随及 `unexpectedWriteAttempts`/`MIXED_VERSION_RISK` 风险优先级与显式用户 rejected 不误列。旧拒绝清退证据仅接受明确策略拒绝（`outcome:'rejected'`、`configChanged:false`、回执、字段合法、非 `failed:true`/408/429/5xx/临时不可用错误、`status` 缺省/2xx/非 408/429 的 4xx），503/临时故障不算策略拒绝并记 `old-write-temporary-unavailable-not-policy-rejection`（无其他明确策略拒绝时仍 `UNKNOWN/BLOCKED`）；旧格式 `outcome:'rejected'`+回执+`configChanged:false` 正控、`status:200,ok:false` 兼容正控、旧 `outcome:'ok'` 无失败字段仍记旧写成功风险。`probe/scripts/v024-cutover-evidence-check.mjs` 由 71 增至 **97 PASS / 0 FAIL**（新增 26 项覆盖三类原反例、408/429/500/503、failed:true、403 policy 正控、200 ok:false 兼容、no-op/逐笔历史、字段类型、显式用户 rejected 403、旧 ok 矛盾、未授权新写风险、旧拒绝 context 归因）。`repro/s3.mjs` clean 仍 PASS、三个原反例全部 UNKNOWN/BLOCKED 且有 reasons；`npm run typecheck`、`git diff --check` 与 `npm run verify -- --offline` 通过。仅离线合成夹具，无真实 cutover/模型调用。
+
 ### PR #23 第二轮最终 S2 统一变量约束
 
 - `dsh-runtime-source.mjs` 对 `resources`/`entry`/`executable` 三个关键变量统一白名单：仅精确模板赋值与纯 `$var`/`${var}` 展开（合法分隔符）允许；`read` heredoc、`printf -v`、eval/引号拼接、函数、参数运算符、二次覆盖与裸变量出现一律 `unprovable-entry` 零执行。direct 模板不得出现 executable 变量。真实 rc.4 物理根/prelude/双平台分支/显式 entry 模板保持通过。

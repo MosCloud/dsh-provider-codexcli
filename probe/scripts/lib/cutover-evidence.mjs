@@ -70,6 +70,22 @@ export function assessCutoverEvidence(ev) {
   const unexpectedWriteAttempts = []
   const lifecycleByContext = new Map()
   const lifecycleInvalidKinds = new Set()
+  const invalidOutcomeOk = new Set()
+  const invalidNewWrites = new Set()
+  const oldRejectionProblems = new Map()
+  const is2xx = status => typeof status === 'number' && Number.isFinite(status) && status >= 200 && status < 300
+  const writeErrorSet = t => t.error !== undefined && t.error !== null && t.error !== ''
+  const writeFieldInvalid = t => (t.ok !== undefined && typeof t.ok !== 'boolean')
+    || (t.failed !== undefined && typeof t.failed !== 'boolean')
+    || (t.status !== undefined && (typeof t.status !== 'number' || !Number.isFinite(t.status)))
+    || (t.error !== undefined && t.error !== null && typeof t.error !== 'string')
+    || (t.configChanged !== undefined && typeof t.configChanged !== 'boolean')
+  const writeFailureSet = t => t.ok === false || t.failed === true || (t.status !== undefined && !is2xx(t.status)) || writeErrorSet(t)
+  const transientWrite = t => t.failed === true
+    || (typeof t.status === 'number' && !is2xx(t.status) && (t.status === 408 || t.status === 429 || t.status >= 500))
+    || (t.status !== undefined && !Number.isFinite(t.status))
+    || (typeof t.error === 'string' && /temporar(?:y|ily)?|unavailable|timed? ?out|timeout|overload|try again|network (?:error|failure)/i.test(t.error))
+  const clearPolicyRejection = t => t.outcome === 'rejected' && t.configChanged === false && t.responseReceived === true && !writeFieldInvalid(t) && !transientWrite(t) && t.ok !== true && (t.status === undefined || is2xx(t.status) || (t.status >= 400 && t.status < 500))
   for (const t of timeline) {
     if (lifecycleKinds.includes(t?.kind)) {
       const kind = t.kind
@@ -112,6 +128,23 @@ export function assessCutoverEvidence(ev) {
       if (t.generation !== undefined && t.generation !== 'old' && t.generation !== 'new') unknown.push('unknown-write-generation')
       if (t.generation === undefined) unknown.push('write-missing-generation')
       if (t.outcome === 'rejected' && t.configChanged !== false) unknown.push('rejected-write-missing-or-true-config-unchanged')
+      const fieldInvalid = writeFieldInvalid(t)
+      if (fieldInvalid) unknown.push('write-invalid-field-type')
+      if (t.outcome === 'ok' && (fieldInvalid || writeFailureSet(t))) {
+        invalidOutcomeOk.add(t)
+        unknown.push('write-failure-contradicts-success')
+        if (t.generation === 'new') invalidNewWrites.add(t)
+      }
+      if (t.outcome === 'rejected') {
+        if (t.ok === true) {
+          unknown.push('write-success-claim-contradicts-rejection')
+          if (t.generation === 'new') invalidNewWrites.add(t)
+        }
+        if (transientWrite(t)) {
+          if (t.generation === 'old') oldRejectionProblems.set(t, 'old-write-temporary-unavailable-not-policy-rejection')
+          else unknown.push('write-rejected-temporary-unavailable')
+        } else if (t.generation === 'old' && t.configChanged === false && !clearPolicyRejection(t)) oldRejectionProblems.set(t, 'old-write-rejection-not-clear-policy-proof')
+      }
       if (isStr(t.contextId)) {
         const declared = declaredContexts.get(t.contextId)
         if (declared === undefined) unknown.push('write-context-undeclared')
@@ -151,10 +184,30 @@ export function assessCutoverEvidence(ev) {
   if (JSON.stringify(ev.markers?.before ?? null) !== JSON.stringify(ev.markers?.after ?? null) && Array.isArray(ev.markers?.before) && Array.isArray(ev.markers?.after)) risk.push('marker-state-changed')
   const oldWrites = timeline.filter(t => t.kind === 'mutate' && t.generation === 'old')
   const oldRejected = oldWrites.filter(t => t.outcome === 'rejected' && t.configChanged !== true)
-  const oldOk = oldWrites.filter(t => t.outcome === 'ok')
+  const oldPolicyRejected = oldWrites.filter(t => clearPolicyRejection(t))
+  if (oldPolicyRejected.length === 0) for (const reason of oldRejectionProblems.values()) unknown.push(reason)
+  const oldOk = oldWrites.filter(t => t.outcome === 'ok' && !invalidOutcomeOk.has(t))
   if (oldOk.length > 0 || cut.reauthenticatedOldWrite === true) risk.push('old-writer-successful-mutated')
   // Successful ordinary new edits are inspected as the real ordered operation stream.
-  const newOk = timeline.filter(t => t.kind === 'mutate' && t.generation === 'new' && t.outcome === 'ok').sort((a,b)=>String(a.timestamp).localeCompare(String(b.timestamp)))
+  const newOutcomeOk = timeline.filter(t => t.kind === 'mutate' && t.generation === 'new' && t.outcome === 'ok' && !invalidOutcomeOk.has(t)).sort((a,b)=>String(a.timestamp).localeCompare(String(b.timestamp)))
+  const newOk = []
+  let priorModels = ev.initialConfig?.models
+  for (const m of newOutcomeOk) {
+    const knownResponse = Array.isArray(m.responseModels)
+    const expectedChange = knownResponse ? JSON.stringify(m.responseModels) !== JSON.stringify(priorModels) : undefined
+    if (typeof m.configChanged === 'boolean' && expectedChange !== undefined && m.configChanged !== expectedChange) {
+      unknown.push('new-edit-config-changed-claim-contradicts-operation')
+      invalidNewWrites.add(m)
+      continue
+    }
+    if (expectedChange === false) {
+      unknown.push('new-edit-without-config-change')
+      invalidNewWrites.add(m)
+      continue
+    }
+    newOk.push(m)
+    if (knownResponse) priorModels = m.responseModels
+  }
   for (const m of newOk) {
     const mountEvent = isStr(m.contextId) ? lifecycleMountByContext.get(m.contextId) : undefined
     if (validTime(m.timestamp) && validTime(mountEvent?.timestamp) && Date.parse(m.timestamp) < Date.parse(mountEvent.timestamp)) { unknown.push('new-edit-before-lifecycle-mount'); editAttributionInvalid.add(m.requestId) }
@@ -164,7 +217,7 @@ export function assessCutoverEvidence(ev) {
     const modelOps = validOps ? ops.filter(o => o.op === 'set' && o.path.length === 1 && o.path[0] === 'models' && Array.isArray(o.value)) : []
     const requested = modelOps.length === 1 ? modelOps[0].value : undefined
     if (!isStr(m.timestamp) || Number.isNaN(Date.parse(m.timestamp))) unknown.push('new-edit-invalid-timestamp')
-    if (!validOps || ops.length !== 1 || modelOps.length !== 1 || !Array.isArray(m.requestModels) || !Array.isArray(m.responseModels) || JSON.stringify(requested) !== JSON.stringify(m.requestModels) || JSON.stringify(m.requestModels) !== JSON.stringify(m.responseModels) || (m.confirmed !== true && m.confirmed !== false)) unknown.push('new-edit-ops-request-response-or-confirmation-invalid')
+    if (!validOps || ops.length !== 1 || modelOps.length !== 1 || !Array.isArray(m.requestModels) || !Array.isArray(m.responseModels) || JSON.stringify(requested) !== JSON.stringify(m.requestModels) || JSON.stringify(m.requestModels) !== JSON.stringify(m.responseModels) || (m.confirmed !== true && m.confirmed !== false)) { unknown.push('new-edit-ops-request-response-or-confirmation-invalid'); invalidNewWrites.add(m) }
   }
   const seq = [ev.initialConfig?.models, ...newOk.map(m => m.responseModels)]
   for (let i = 1; i < seq.length; i++) if (JSON.stringify(seq[i]) !== JSON.stringify(seq[i-1]) && !Array.isArray(seq[i])) unknown.push('edit-response-config-unproven')
@@ -199,7 +252,7 @@ export function assessCutoverEvidence(ev) {
   if (JSON.stringify(ev.finalConfig?.models) !== JSON.stringify(lastResponse ?? extFinal ?? ev.initialConfig?.models)) unknown.push('final-config-does-not-follow-evidence')
   const newZeroOk = ev.zeroWriteMount === true && ev.zeroWriteRead === true && ev.zeroWriteReconnect === true && ev.zeroWriteRestart === true
     && lifecycle.mount === true && lifecycle.read === true && lifecycle.reconnect === true && lifecycle.restart === true
-    && lifecycleInvalidKinds.size === 0 && qualifiedLifecycleContexts.size > 0 && editAttributionInvalid.size === 0
+    && lifecycleInvalidKinds.size === 0 && qualifiedLifecycleContexts.size > 0 && editAttributionInvalid.size === 0 && invalidNewWrites.size === 0
   const containment = risk.includes('marker-state-changed') || risk.includes('internal-temporary-widen-then-restored') || risk.includes('unexpected-write-attempt') ? 'FAIL' : (newZeroOk && ev.newVersionIndependent === true ? 'PASS' : 'UNKNOWN')
   for (const t of oldWrites) if (!validTime(t.timestamp)) unknown.push('old-write-invalid-timestamp')
   if (isStr(cut.oldWritersRetiredAt) && !validTime(cut.oldWritersRetiredAt)) unknown.push('retirement-invalid-timestamp')
@@ -208,7 +261,7 @@ export function assessCutoverEvidence(ev) {
   }
   const firstNewEditTime = newOk.find(m => m.explicitUserAction === true)?.timestamp
   if (firstNewEditTime !== undefined && isStr(cut.oldWritersRetiredAt) && validTime(firstNewEditTime) && Date.parse(cut.oldWritersRetiredAt) > Date.parse(firstNewEditTime)) unknown.push('new-edit-before-old-writer-retirement')
-  const rejectedAfterRetire = oldRejected.filter(t => validTime(t.timestamp) && validTime(cut.oldWritersRetiredAt) && Date.parse(t.timestamp) >= Date.parse(cut.oldWritersRetiredAt) && t.configChanged === false)
+  const rejectedAfterRetire = oldPolicyRejected.filter(t => validTime(t.timestamp) && validTime(cut.oldWritersRetiredAt) && Date.parse(t.timestamp) >= Date.parse(cut.oldWritersRetiredAt) && t.configChanged === false)
   const rejectedTooLate = rejectedAfterRetire.some(t => validTime(firstNewEditTime) && Date.parse(t.timestamp) > Date.parse(firstNewEditTime))
   if (rejectedTooLate) unknown.push('old-rejection-after-reopened-edit')
   const retirement = cut.oldWritersRetired === true && validTime(cut.oldWritersRetiredAt) && cut.inflightDrained === true && cut.oldRequestsRejected === true && cut.scopePreserved === true && rejectedAfterRetire.length > 0 && !rejectedTooLate
