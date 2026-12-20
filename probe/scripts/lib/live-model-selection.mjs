@@ -99,11 +99,14 @@ export function guardTurnRequests(server, budget) {
     budget.consumeDispatch()
     return true
   }
-  server.request = async (method, params, signal, remaining) => {
-    const owner = beforeDispatch(method)
+  server.request = (method, params, signal, remaining) => {
+    let owner
+    try { owner = beforeDispatch(method) } catch (error) { return Promise.reject(error) }
     if (owner) dispatching += 1
     try {
-      return await rawRequest(method, params, signal, remaining)
+      return rawRequest(method, params, signal, remaining)
+    } catch (error) {
+      return Promise.reject(error)
     } finally {
       if (owner) dispatching -= 1
     }

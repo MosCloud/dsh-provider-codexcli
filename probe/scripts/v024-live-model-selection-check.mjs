@@ -86,4 +86,23 @@ check(/malformed model/.test(await err(async()=>selectFirstVisibleModel([null]))
     'ordinary request delegating to wrapped detached turn/start consumes budget once and over-budget refuses before transport',
     JSON.stringify({ dispatched: b.dispatched, rawRequest, rawDetached, third }))
 }
+{
+  let rawRequest = 0, rawDetached = 0, releaseFirst
+  const server = {
+    async request(method) {
+      rawRequest += 1
+      if (method === 'turn/start') await new Promise(resolve => { releaseFirst = resolve })
+      return { ok: true }
+    },
+    requestDetached() { rawDetached += 1; return { state: 'sent', terminal: Promise.resolve({ kind: 'response', value: {} }), serverTerminated: new Promise(() => {}), abandon: () => {} } },
+  }
+  const b = new TurnBudget(1); guardTurnRequests(server, b)
+  const first = server.request('turn/start', {}); const second = server.request('turn/start', {})
+  let refusedRequest = false; try { await second } catch (e) { refusedRequest = /exhausted/.test(e.message) }
+  let refusedDetached = false; try { server.requestDetached('turn/start', {}) } catch (e) { refusedDetached = /exhausted/.test(e.message) }
+  const beforeRelease = { dispatched: b.dispatched, rawRequest, rawDetached }
+  releaseFirst(); await first
+  check(refusedRequest && refusedDetached && beforeRelease.dispatched === 1 && beforeRelease.rawRequest === 1 && beforeRelease.rawDetached === 0,
+    'pending first request does not mask independent concurrent request/requestDetached over-budget calls', JSON.stringify(beforeRelease))
+}
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`); process.exitCode = failed === 0 ? 0 : 1

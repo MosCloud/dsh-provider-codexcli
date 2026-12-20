@@ -8,6 +8,7 @@
 
 - S2 独立复核发现 shell 合法单引号 `resources='…/B'`，随后又发现 `export resources="…/B"` / `readonly resources="…/B"` 可绕过模板识别并指向另一同版本安装；`dsh-runtime-source.mjs` 现拒绝任何含 `resources=` 且非精确 `resources="…"` 模板的赋值（单引号、未引号、任意前缀、前置/分号多赋值等一律 unprovable-entry；合法双引号值仍校验计算根归属），保持合法 Desktop/ASAR/direct 模板不变；`v024-dsh-source-check.mjs` 增加 B 安装实际未执行的负控（单引号/未引号/export/readonly 等，34 PASS）。
 - 合并各组文档时移除 `docs/DETAIL.md` 重复的 06c 条目；保留 B8/B9/B1–B7/B10/B11、S1–S8 的独立记录与验证结果。
+- 二次独立复核残余：S2 Electron 模板现区分直接 `exec "$entry"` 与 `ELECTRON_RUN_AS_NODE=1 exec "$executable" … "$entry"`；后者必须唯一可证 executable 赋值为宿主应用二进制且 canonical 无旁路链接，并实际传入已核验 entry；redirected executable→B 在零执行前 unprovable-entry（source 36 PASS）。B9 预算守卫 `guardTurnRequests` 仅在同步实际派发调用期间去重，不再跨 `await rawRequest` 保持计数；新增挂起普通请求下独立 request/requestDetached 均预算拒绝的并发负控（live-model-selection 27 PASS），9a/9b/i7 隔离入口回归通过。
 
 ### B8（实施记录）— 终态完整答复合并与冲突安全失败
 
