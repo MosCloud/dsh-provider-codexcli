@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { CatalogViewGate, catalogIdentity, parseRemoteCatalogView, sameCatalogEvidence } from '../../lib/settings-catalog-client.js'
+import { CatalogViewGate, DEFAULT_CATALOG_TTL_MS, catalogIdentity, parseRemoteCatalogView, sameCatalogEvidence } from '../../lib/settings-catalog-client.js'
 let failed = 0
 const check = (ok, label, detail = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}${detail === '' ? '' : `  ${detail}`}`); if (!ok) failed += 1 }
 const snap = (over = {}) => ({ protocolVersion: 1, snapshot: { instanceId: 'i1', sourceEpoch: 1, snapshotGeneration: 2, routes: [{ provider: 'codex-cli-work', mode: 'chat' }], status: 'ready', complete: true, fresh: true, visibleRows: [{ id: 'a', name: 'A', efforts: ['low'], defaultEffort: 'low' }], ...over } })
@@ -14,12 +14,18 @@ check(parseRemoteCatalogView(snap({ failure: 'secret/path' })) === undefined, 'u
 check(parseRemoteCatalogView(snap({ visibleRows: [{ id: 'a', name: 'A', efforts: [1], defaultEffort: 'low' }] })) === undefined, 'non-string effort rejected')
 let now = 1000
 const gate = new CatalogViewGate(() => now, 100)
+check(DEFAULT_CATALOG_TTL_MS === 5_000 && gate.lifetimeMs === 100 && new CatalogViewGate(() => now).lifetimeMs === 5_000,
+  'B7 default proof lifetime is exported and matches the gate lifetime')
 const gen = gate.connectionGen
 check(gate.current(gen) === undefined, 'initial gate has no view')
 const v1 = gate.accept(snap(), gen)
 check(v1 !== undefined && gate.current(gen)?.snapshot.instanceId === 'i1', 'accept stores parsed view in current connection')
+now = 1099
+check(gate.current(gen) !== undefined, 'B7 proof remains current one millisecond before the shared lifetime boundary')
+now = 1100
+check(gate.current(gen) === undefined, 'B7 proof expires at exactly the shared lifetime boundary')
 now = 1101
-check(gate.current(gen) === undefined, 'finite TTL expires view/proof')
+check(gate.current(gen) === undefined, 'finite TTL keeps view/proof expired after the boundary')
 gate.accept(snap(), gen); gate.invalidate(); now = 1000
 check(gate.current(gen) === undefined && gate.accept(snap(), gen) === undefined, 'invalidate drops view and rejects old connection replies')
 const gen2 = gate.connectionGen

@@ -97,11 +97,14 @@ In v0.2.2 a profile without `routes` first initializes the canonical Work + Agen
 Open the plugin's settings: it should show the **Codex CLI** page in the Flat Ledger layout.
 The route configuration area lists the Work/Agent rows present in the profile and marks
 them as configured; that means the settings snapshot contains the entry, **not that the
-route is registered or healthy at runtime**. When a trusted owner catalogue Remote is available, the Models area shows the real
+route is registered or healthy at runtime**. When a trusted live owner catalogue view is
+available (complete `ready` evidence and a writable snapshot), the Models area shows the real
 intersection, allows explicit switches and lets “Fetch available models” re-read. If the real
 catalogue ∩ enabled scope is empty, the ordinary picker may temporarily hide that provider;
-open settings, enable a real confirmed model first, then edit. Without a trusted Remote the
-section stays read-only degraded. Mixed-version risk remains open until controlled cutover.
+open settings, enable a real confirmed model first, then edit. Without a trusted live owner
+catalogue Remote (or when evidence is incomplete/stale or the snapshot is not writable) the
+section stays read-only degraded; Web Locks/browser storage are not model-editing conditions.
+Mixed-version risk remains open until controlled cutover.
 
 ## First run
 
@@ -115,15 +118,24 @@ section stays read-only degraded. Mixed-version risk remains open until controll
 
 ## Settings the panel shows
 
-`codexBin`, the model switches and the **third-party profile prompt injection** switch. Clearing the CLI field (or whitespace) commits explicit `codexBin=""` (use PATH); the separate “Restore inherited” button sends `unset codexBin` to restore the current base setting. The two actions have distinct semantics. The
+`codexBin`, the model switches and the **third-party profile prompt injection** switch. Clearing the CLI field (or whitespace) commits explicit `codexBin=""` (use PATH); the separate “Restore inherited” button sends `unset codexBin`. The two actions have distinct semantics. rc.4 resolves `unset` to the current base value and deletes the override only when the whole plugin config equals the base: with sibling overrides (for example an explicit `models` list) the Host keeps an explicit `codexBin` (or explicit `null`) equal to the current base. The page separates genuine inheritance (no explicit `codexBin`; later base changes follow) from “value equals the current base but an explicit override remains” (later upper-layer changes are not followed); the latter no longer reports a false write failure. The
 working directory, catalogue cache, idle re-attach window and thread-pool ceiling live in
 the configuration file, because a reader would not want to change them.
 
-**Current model editing (06c/8R-B).** With a trusted owner catalogue Remote, model switches and “Fetch available models” are available; fetching re-reads only, and each model write re-reads and requires the same instance/source epoch/snapshot generation. Mount, fetch, reconnect, restart and external events write no config. If real V∩E is empty, public discovery publishes no synthetic ghost rows and the provider may temporarily disappear; settings keeps historical selected ids as unconfirmed/unavailable so a real model can be enabled first and history removed without auto-normalizing to `[]`. Without a trusted Remote it degrades to read-only. Profile and CLI keep their ordinary writes. Old pages can still call generic mutate; controlled cutover remains an open release gate.
+**Current model editing (06c/8R-B) conditions.**
+
+- Display: a readable settings snapshot shows persisted `models` plus rows/route runtime from the last successful owner catalogue view. A real read failure or revoked permission clears live-derived rows and reports failure. Expiry of the finite (5 s) catalogue write-proof only revokes write proof: the last successful view stays visible read-only with a neutral refresh hint, not a “read failed / permission revoked” error.
+- “Fetch available models”: available when the live owner catalogue Remote exists and no fetch is pending; it only re-reads the Remote and writes no config.
+- Model switches: require a writable settings snapshot, a live owner catalogue Remote and a trusted complete view (`status:'ready'`, `complete:true`, `fresh:true`, convertible with at least one public chat route), plus the existing last-available-model protection. Every write re-reads synchronously and asynchronously and requires the same instance/source epoch/snapshot generation and the same routes/CLI/refreshToken context before mutating; otherwise it writes nothing and reports a context conflict. While a model write is pending its switches are disabled and repeated activation is idempotent for the target the user saw, so a switch still painted ON can never be misread as auto-enabling everything with `[]`; explicitly enabling the last missing model after seeing it OFF still normalizes to `[]` with the existing proof.
+- Context and failure: mount, fetch, reconnect, restart, external events and ordinary same-context switches write no config; CLI, route or refreshToken changes immediately revoke the old catalogue read generation, in-flight read, timer, inventory and write proof, so a late old reply cannot unlock the new context before the new source is read. Real read failures, malformed sources or revoked permission clear live rows.
+- **Web Locks and `localStorage` are not prerequisites for model editing.** They are used only for legacy marker history hints/compatibility caches; when unavailable, old hints or caches are merely absent and a trusted live owner catalogue still permits editing. Model read-only state comes from no trusted owner Remote, incomplete/non-fresh evidence, no public chat route or a non-writable snapshot. Profile and CLI keep their ordinary writes.
+- If real V∩E is empty, public discovery publishes no synthetic ghost rows and the provider may temporarily disappear; settings keeps historical selected ids as unconfirmed/unavailable so a real model can be enabled first and history removed without auto-normalizing to `[]`.
+
+Old pages can still call generic mutate; controlled cutover remains an open release gate.
 
 Existing new or legacy browser markers are read-only history: only when the effective settings are an explicit `[]` (All) and the recorded prior scope is non-empty does the page show a notice naming the current All scope and the recorded `[ids]`. The notice says this is history and cannot prove All was a mistake; it does not automatically restore, lock model display, or delete/overwrite a marker. Only an explicit “Restore to `[ids]`” click submits: it binds the seen revision, connection/session generation, token, marker content and target list, then re-reads and re-checks inside the exclusive write lane. If settings are still writable explicit `[]` and the marker is unchanged it writes `set models` once, never `refreshToken`. Conflict, unknown acknowledgement, disconnect or any change cancels that confirmation and only re-reads; it never retries against a newer revision. Marker cleanup is not automatic even after success; a non-empty scope hides the hint. Unset/inherited or unknown-origin `[]`, corrupt/completed tombstone, token mismatch or an empty recorded prior scope offer no restore action. `[]` without a marker is never assumed to be an incident.
 
-An old page can still call generic mutate/lift, so mixed-version risk remains open. Controlled cutover remains the 8R-C2 release gate (currently OPEN/BLOCKED). Without Web Locks or readable browser storage the page still degrades read-only with zero writes.
+An old page can still call generic mutate/lift, so mixed-version risk remains open. Controlled cutover remains the 8R-C2 release gate (currently OPEN/BLOCKED). Model read-only conditions are listed above and do not depend on Web Locks or browser storage.
 
 The page supports light/dark themes, keyboard and screen readers (native button `role=switch`,
 persistent polite/assertive live regions), long list collapse (over 12 shows 8; toggling does

@@ -102,10 +102,12 @@
   与模型 switch 点击即走 controller 串行写；CLI 文本由本地 draft 保存，只有 Enter 或失焦
   （含 IME composition 结束后）才 `commitCli()`，输入停顿不写。
 - 模型语义：`models: []` 为不限制（含未来新增模型）；非空为显式列表。UI 每个模型一个
-  `role=switch`，行来自稳定 inventory（按 routes+CLI 上下文缓存到浏览器
-  `localStorage: dsh-codexcli.catalogue.v2:<context>`，仅显示缓存非配置真源），与最近确认证据
-  分开。普通切换不重读目录、不重排、不插加载/提示行；`[]` 下不在确认集合的历史行保持原位
-  OFF 且非操作（aria-disabled+原因“当前不可用”），显式模式下缓存模型可重新开启但不算确认。
+  `role=switch`，行来自稳定 inventory：有 live owner 目录 Remote 时取最近一次接受的
+  owner 目录视图（与写证明分开持有；TTL 到期只撤写证明并保留只读展示），仅无 live Remote
+  的旧 fallback 才用按 routes+CLI 上下文缓存的 `localStorage: dsh-codexcli.catalogue.v2:<context>`
+  显示缓存（非配置真源），与最近确认证据分开。普通切换不重读目录、不重排、不插加载/提示行；
+  `[]` 下不在确认集合的历史行保持原位 OFF 且非操作（aria-disabled+原因“当前不可用”），显式
+  模式下缓存模型可重新开启但不算确认。
 - 证明与归一：从 `[]` 关闭写入完整目录减去 id，必带 `{action:'disable',id,contextKey,generation}`
   proof；主动开启最后缺失项仅在可信完整证据、无 pending invalidation/recovery、baseline∪id
   恰等于完整目录时生成 `target: []` + `{action:'enable',...}` proof。proof 必须随 intent 保存并
@@ -114,17 +116,27 @@
   `aria-disabled` + title + `aria-describedby` 原因 + handler 守卫，不能用原生 disabled 让它
   从 Tab 顺序消失。`src/settings-controller.ts` 的 `clearFieldError` 用于成功获取或上下文切换
   后清旧模型错误/重试，但当前真实上下文冲突（`models-context-changed`）要保留。
-- **8S 当前契约：设置模型区临时只读。** `SettingsRefreshCoordinator.refresh()` 返回 `{catalogue:'not-read',selection:'not-applied',failure:'disabled'}`，`recover()` 返回 `undefined`；不取锁、不读目录、不读写/清理/tombstone marker，`ensureExplicitAllSafe` 保守返回 `false`。旧 lift/restore/cleanup 执行链已从源码与嵌入客户端移除，不要恢复；8R 用可信只读目录服务重新设计并重新通过 Step 7 正控。手写客户端中获取按钮与所有模型开关禁用，`validateModels:()=>false` 在 `host.mutate` 前拒绝任何排队/重试/陈旧模型意图；Profile/CLI 仍走原写入契约。模型展示取持久化 snapshot，不重绘 held/lifted/optimistic 模型。
+- **历史 8S 临时只读阶段（现行由 8R-B live owner 目录编辑取代）。**
+  `SettingsRefreshCoordinator.refresh()` 仍返回 `{catalogue:'not-read',selection:'not-applied',failure:'disabled'}`，`recover()` 返回 `undefined`；它不取锁、不读目录、不读写/清理/tombstone marker，`ensureExplicitAllSafe` 保守返回 `false`。旧 lift/restore/cleanup 执行链已从源码与嵌入客户端移除，不要恢复。**当前模型区并非 8S 统一只读**：存在 live owner 目录 Remote 时，获取按钮与模型开关按下面条件可用；没有 live owner Remote（`props.readCatalog` 未注入/liveGate 不存在）时才保持只读 fallback。Profile/CLI 始终按原写入契约。模型展示取持久化 snapshot，不重绘 held/lifted/optimistic 模型。
+- **当前 8R-B live owner 目录契约。** `liveGate = CatalogViewGate(Date.now, ttl)` 的有限写证明与只读展示分开：
+  - 显示可用只要设置快照可读；行/路由运行态取 live view 最近成功结果。TTL 到期（与 `CatalogViewGate` 共用 `DEFAULT_CATALOG_TTL_MS`/`lifetimeMs`）只调用 `expireLiveProof()` 清写证明、保留最近成功只读行并显示中性“证据已过期”提示，不置 failed、不清 `knownIds/liveDisplay`；只有真实读取抛错、畸形来源、权限撤销、失败快照或上下文/连接改变才清 live 派生行并显示失败。不要反过来让 TTL 到期继续授权写，也不要让真实失败保留 live 行。
+  - 模型开关/获取：`modelsLocked = !(writable && liveTrusted && liveGate && liveUsable)`；`liveTrusted` 要求 gate 当前 view 为 `status:'ready' && complete:true && fresh:true` 且写证明未过期/上下文匹配；`liveUsable` 要求 `usableForConversion` 与公开 chat 路由。**不依赖 Web Locks/localStorage**；它们只服务旧 marker 历史提示/旧 fallback 缓存。写前 `validateModels` + `validateModelsAsync` 绑定当前 `snapshot` 的 routes/CLI/token 上下文，并要求回读 `sameCatalogEvidence` 与同 liveView；上下文不符直接 `models-context-changed` 零写。
+  - B1 pending 幂等：模型写入 `state.pending.models===true` 时开关禁用（`modelSwitchesLocked`），且点击调用 `controller.setModelEnabled(id, !checked)`（目标来自同次渲染的持久化 `checked`，不是 controller optimistic 反转）。`setModelEnabled` 对同一目标重复调用为 no-op，保留 `toggleModel` 兼容；用户看到 OFF 后明确开启最后缺失项仍可生成带 `enable` proof 的 `[]`。不要在 pending 期间恢复 `toggleModel` 或让 UI 在显示 ON 时按 optimistic 求反。
+  - B4 上下文隔离：`syncCatalogContext` 在 `state.refreshing || refreshInFlight || pendingRecovery` early-return 之前检测 routes/CLI/token 变化并调用 `revokeLiveGateForContext() + dropLiveInventory()`：递增 liveReadSeq/liveEvidenceEpoch、清 `liveReadPending`/到期定时器、invalidate gate、清 inventory/proof；更新 key 后为新上下文发起新读（无公开路由则保持 idle 不读）。`refreshLiveCatalog` 单飞按 `{gateGen, contextKey, token}` 合并；任务开始与返回均核对 gate 代次、seq/epoch、alive、当前上下文和捕获 token，旧回包不得 `accept`/`applyLiveView`；`finally` 只清自己的 pending 记录和对应 seq 的 `catalogPending`。`resetSession`/卸载仍完整撤销。
+  - 普通同上下文切换/自身 ACK 不得新增目录读或失活证据；`applyLiveView` 同时填写 `confirmedContextKey/confirmedToken/confirmedSelectionKey`，使同上下文已知选择走 evidenceFresh，不触发 silent reload（未知历史 id 仍按既有规则触发）。
+- **CLI 恢复继承的 rc.4 值级状态。** `src/settings-controller.ts` 导出 `cliRestoreKind(snapshot)`：`unset` 且 effective===base → `inherited`（真继承，未来随上层变化）；explicit/未知 null 但 effective===base 且 user 值等于 base/null → `base-value`（rc.4 同 namespace 有其他覆盖时 `unset` 被解析为显式 base；写成功但不会随上层变化）；其他 explicit/unknown 不算成功。`targetMatches(...,target=null)` 接受 `inherited`/`base-value`，仍保留 `baseline`/`admit`/`settings/conflict`/base 并发变化检查；不要用 `cliOrigin!=='unset'` 一刀切报 `unexpected-response`，也不要把不同显式值当 base-value。UI 用 `data-dsh-cx-cli-status` 与 `cliInheritedNote`/`cliBaseValueNote` 分开显示。
 - **旧 marker 仅是历史提示。** 新旧 marker 只读解码（旧 token 可为小数；忽略 completed tombstone；损坏/冲突/来源不明无动作）。仅当当前 effective `models:[]`、`modelsOrigin==='explicit'` 且历史范围非空时显示提示：当前不限、记录中曾为 `[ids]`；明确说明是历史、不能证明当前不限是误操作。不要自动锁设置、恢复、删除/覆盖 marker 或无 marker 时把 `[]` 当事故。用户点“恢复为 `[ids]`”是唯一模型范围写例外：在 `controller.withExclusive` 内 fresh describe 并重新读 marker，要求 writable、revision===所见、token/连接/会话代次/namespace/目标列表完全一致且当前仍显式空；只写一次 `set models`，不写 token。冲突、未知回执、断线或任何变化取消此次确认并只重读，不自动重试、不迁移到新 revision；成功后也不自动清理 marker（非空范围自然隐藏提示）。
-- **混版风险未关闭。** 旧页面仍能调用通用 mutate/lift；8S 只代表新版止损。受控换版（停写→排空在途/迟到恢复→清退旧连接/资源→核验范围→开放）与真实旧页/双上下文验收属 8R 和发布门；不要声称仅靠新版 UI 已关闭混版，也不要修改宿主/旧页。
+- **混版风险未关闭。** 旧页面仍能调用通用 mutate/lift；8R-B 的 live owner 目录编辑只代表新版行为，不关闭混版风险。受控换版（停写→排空在途/迟到恢复→清退旧连接/资源→核验范围→开放）与真实旧页/双上下文验收属 8R 和发布门；不要声称仅靠新版 UI 已关闭混版，也不要修改宿主/旧页。
 - 模型错误呈现：`modelsErrorView.kind` 必须区分 recovery/fetch/write；只有可见错误是 write 且 retry
   目标当前可执行时才渲染 inline Retry。新模型写入失败清旧 fetchFailure；旧 CLI/route/token
   上下文的写入错误与 retry 要撤销，但当前写入真正触发的 context conflict 要继续在 assertive
   alert 公告。assertive 摘要合并当前模型错误与其他字段错误并去重；无公开路由时过滤旧模型错误。
   成功公告绑定本次主动获取 full evidence 的固定 count，不从后续 `confirmedIds.length` 重算；
   token/context/selection 变化、过滤/被动读取和失败都要清空。固定说明位只显示优先级最高的一句
-  （恢复 > fetchFailure > catalogFailed > write error > 正常说明）；只读时用非操作型帮助，
-  无 Web Locks/存储不可用显示真实原因，Agent-only/零路由显示路由说明。
+  （恢复 > fetchFailure > catalogFailed > write error > 正常说明）；只读时用非操作型帮助：
+  TTL 证据过期显示中性 `catalogStale`，真实失败/撤权显示 `catalogFailed`，无 live owner
+  Remote 显示 8S fallback 说明，Agent-only/零路由显示路由说明。**不要**再把无 Web Locks/
+  存储不可用当作模型只读原因（见 B7/S7）。
 - Host 目录刷新必须可等待、可判失败：`ModelCatalog.refresh()` 返回 boolean，`invalidate()`
   递增代际并丢弃在途旧结果；`settingsRefresh` 绑定 token 代际（不是固定时间窗），adapter
   `listModels()` 等待 fresh probe，失败后可在共享 6 s 预算内 `ensureServer` 重试，仍失败抛
@@ -142,10 +154,10 @@
   用原生 disabled。常驻 sr-only polite status 只在主动成功获取后播报固定数量；assertive alert
   承载合并错误。长列表 >12 先显示 8 项，展开后切换开关不收起；固定说明位 min-height 不裁切，
   英文/中文状态句切换不得移动模型行（真实坐标由 S5 Chromium 验收）。
-- `scripts/check-locale.mjs` 检查双语键集合、重复键及英文混入中文（当前 zh/en 各 75 键）。
+- `scripts/check-locale.mjs` 检查双语键集合、重复键及英文混入中文（当前 zh/en 各 93 键）。
   `d0-client-render-smoke.mjs` 与 `d0-inject-check.mjs` 是源级/反向注入守卫，**不运行 React**；
   真正挂载生产 slot 的语义与交互由 `v023-ui-react-check.mjs`（真实 ReactDOM + jsdom，假
-  Host/models/storage/Web Locks，当前 146 项）覆盖；真实浏览器与隔离 DSH 的验收脚本属于本地
+  Host/models/storage/Web Locks，当前 274 项）覆盖；真实浏览器与隔离 DSH 的验收脚本属于本地
   开发区证据，不是默认 verify 步骤。模型控件按 `role=switch` + `aria-label`（`启用模型 <id>`、
   `第三方 Profile 提示词注入`）或控件身份定位，不要依赖固定位置或 `checkboxes[0]`；新增文案
   不要硬编码布局顺序；`tests/v023-ui-react-check` 禁止 stderr 噪声。

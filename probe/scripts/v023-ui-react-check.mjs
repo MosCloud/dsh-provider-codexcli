@@ -54,12 +54,13 @@ class FakeSettings {
       refreshToken: options.refreshToken ?? 0,
     }
     this.user = options.user ?? (models.length > 0 ? { models: [...models] } : {})
+    this.base = options.base
     this.ops = []
     this.describes = 0
     this.hook = null
   }
   entry() {
-    return { autoGenerate: false, ns: NS, schema: {}, value: structuredClone(this.value), user: structuredClone(this.user), applies: 'live', secrets: [], revision: this.revision }
+    return { autoGenerate: false, ns: NS, schema: {}, value: structuredClone(this.value), user: structuredClone(this.user), applies: 'live', secrets: [], revision: this.revision, ...(this.base === undefined ? {} : { base: structuredClone(this.base) }) }
   }
   view() { return { writable: this.writable, hasDocument: true, namespaces: [{ ns: 'other', revision: 1, value: {}, user: {} }, this.entry()] } }
   async describe() {
@@ -758,14 +759,14 @@ await test('8S base: display is real, fetch and every model switch are read-only
   } finally { await m.cleanup() }
 })
 
-await test('8S no lock and denied storage do not block read-only display or create writes', async () => {
+await test('8S fallback without live owner Remote stays read-only even without Web Locks or storage', async () => {
   const m = await mount({ storageThrow: true, noLocks: true, settings: new FakeSettings({ models: ['a'], refreshToken: 7 }) })
   try {
     check(m.query('[data-dsh-cx-note]')?.textContent === NOTE && m.query('[data-dsh-cx-refresh]')?.disabled === false,
-      'read-only explanation appears without Web Locks and with localStorage denied')
+      'fallback read-only explanation appears when readCatalog/liveGate is absent, not because Web Locks or storage are missing')
     check(modelSwitches(m).every(node => node.disabled) && m.settings.ops.length === 0, 'model switches stay disabled and no settings write occurs')
     await m.click(m.query('[data-dsh-cx-refresh]'))
-    check(m.settings.ops.length === 0, 'fetch click still sends no write without lock/storage')
+    check(m.settings.ops.length === 0, 'fetch click in the no-live-Remote fallback still sends no write')
   } finally { await m.cleanup() }
 })
 
@@ -1061,10 +1062,13 @@ await test('8R-B live route/storage/permission boundaries', async () => {
     } finally { await m.cleanup() }
   }
   {
-    const settings = new FakeSettings({ routes: { 'codex-cli-work': { displayName: 'Work', mode: 'chat' } }, models: ['a'] })
+    const settings = new FakeSettings({ routes: { 'codex-cli-work': { displayName: 'Work', mode: 'chat' } }, models: ['a', 'b'] })
     const m = await mount({ settings, storageThrow: true, noLocks: true, readCatalog: async () => view([{ provider: 'codex-cli-work', mode: 'chat' }]), settle: 60 })
     try {
       check(m.byLabel('启用模型 a')?.disabled === false && m.query('[data-dsh-cx-models]') !== null, 'live Remote query works with no Web Locks and unavailable localStorage')
+      await m.click(m.byLabel('启用模型 b')); await m.tick(80)
+      check(settings.ops.length === 1 && JSON.stringify(settings.value.models) === '["a"]',
+        'trusted live owner Remote still permits one verified model write without Web Locks or browser storage', { ops: settings.ops, models: settings.value.models })
     } finally { await m.cleanup() }
   }
   {
@@ -1595,6 +1599,191 @@ await test('Step 13 model note uses actual registered set when routeState exists
       check(text.includes('当前实例没有已注册路由') && !text.includes('仅注册委派路由'), 'all-rejected config with zero actual registration reports no registered routes', text.slice(0, 240))
     } finally { await m.cleanup() }
   }
+})
+await test('B1 model pending locks switches and repeated activation keeps one explicit write', async () => {
+  const mk = (rows = ['a', 'b'], epoch = 1) => ({ protocolVersion: 1, snapshot: { instanceId: 'i-b1', sourceEpoch: epoch, snapshotGeneration: epoch, routes: [{ provider: 'codex-cli-work', mode: 'chat' }], status: 'ready', complete: true, fresh: true, visibleRows: rows.map(id => ({ id, name: id.toUpperCase(), efforts: ['low'], defaultEffort: 'low' })) } })
+  let rows = ['a', 'b']
+  const settings = new FakeSettings({ routes: { 'codex-cli-work': { displayName: 'Work', mode: 'chat' } }, models: ['a', 'b'] })
+  let release; const gate = new Promise(r => { release = r }); let held = false
+  settings.hook = { mutate: async (self, ns, ops, expected) => {
+    if (!held) { held = true; await gate }
+    return self.doMutate(ns, ops, expected)
+  } }
+  const m = await mount({ settings, readCatalog: async () => mk(rows), settle: 70 })
+  try {
+    const b = () => m.byLabel('启用模型 b')
+    check(b()?.disabled === false && b()?.getAttribute('aria-checked') === 'true', 'B1 initial complete catalogue enables explicit model switches')
+    await m.click(b())
+    await m.tick(25)
+    check(settings.ops.length === 1 && JSON.stringify(settings.ops[0].ops[0]) === JSON.stringify({ op: 'set', path: ['models'], value: ['a'] }),
+      'B1 first click on ON b queues one explicit [a] write', { ops: settings.ops })
+    check(b()?.getAttribute('aria-checked') === 'true' && b()?.disabled === true,
+      'B1 pending switch keeps painted ON state while disabled until ACK', { disabled: b()?.disabled, checked: b()?.getAttribute('aria-checked') })
+    await m.click(b())
+    await m.tick(20)
+    check(settings.ops.length === 1, 'B1 second activation of still-ON b never queues a [] normalization', { ops: settings.ops })
+    await act(async () => { release(); await new Promise(r => setTimeout(r, 90)) })
+    check(settings.ops.length === 1 && settings.value.models.join() === 'a' && b()?.disabled === false && b()?.getAttribute('aria-checked') === 'false',
+      'B1 after ACK repeated click produced only [a] and the row now paints OFF', { ops: settings.ops, models: settings.value.models, disabled: b()?.disabled })
+    rows = ['a', 'b', 'c']
+    await m.click(m.query('[data-dsh-cx-refresh]'))
+    await m.tick(80)
+    check(settings.ops.length === 1 && m.byLabel('启用模型 c')?.getAttribute('aria-checked') === 'false' && m.byLabel('启用模型 c')?.disabled === false,
+      'B1 newly available c stays explicitly OFF and does not auto-enable after the settled [a]', { ops: settings.ops.length, c: m.byLabel('启用模型 c')?.getAttribute('aria-checked') })
+    await m.click(b())
+    await m.tick(80)
+    check(settings.ops.length === 2 && JSON.stringify(settings.value.models) === JSON.stringify(['a', 'b']) && b()?.getAttribute('aria-checked') === 'true',
+      'B1 after seeing OFF with catalogue a,b,c, explicitly enabling b writes explicit [a,b] once, never auto-all', { ops: settings.ops, models: settings.value.models })
+  } finally { await m.cleanup() }
+  {
+    const rows2 = ['a', 'b']
+    const settings2 = new FakeSettings({ routes: { 'codex-cli-work': { displayName: 'Work', mode: 'chat' } }, models: ['a'] })
+    let release2; const gate2 = new Promise(r => { release2 = r }); let held2 = false
+    settings2.hook = { mutate: async (self, ns, ops, expected) => {
+      if (!held2) { held2 = true; await gate2 }
+      return self.doMutate(ns, ops, expected)
+    } }
+    const m2 = await mount({ settings: settings2, readCatalog: async () => mk(rows2), settle: 70 })
+    try {
+      const b2 = m2.byLabel('启用模型 b')
+      check(b2?.getAttribute('aria-checked') === 'false' && b2?.disabled === false, 'B1 legal full-enable starts from OFF b')
+      await m2.click(b2); await m2.tick(20)
+      check(settings2.ops.length === 1 && JSON.stringify(settings2.ops[0].ops[0].value) === '[]', 'B1 OFF b enable queues canonical [] with proof')
+      await m2.click(b2); await m2.tick(20)
+      check(settings2.ops.length === 1, 'B1 repeated activation while full-enable pending adds no second write')
+      await act(async () => { release2(); await new Promise(r => setTimeout(r, 80)) })
+      check(settings2.ops.length === 1 && JSON.stringify(settings2.value.models) === '[]', 'B1 legal full-enable settles [] exactly once')
+    } finally { await m2.cleanup() }
+  }
+})
+await test('B4 CLI/route/token context changes revoke pending live reads and old replies never unlock', async () => {
+  const mk = (provider, ids, epoch) => ({ protocolVersion: 1, snapshot: { instanceId: 'i-b4', sourceEpoch: epoch, snapshotGeneration: epoch, routes: [{ provider, mode: 'chat' }], status: 'ready', complete: true, fresh: true, visibleRows: ids.map(id => ({ id, name: id, efforts: ['low'], defaultEffort: 'low' })) } })
+  for (const kind of ['cli', 'route', 'token']) {
+    let reads = 0, releaseOld, releaseNew
+    const oldGate = new Promise(r => { releaseOld = r })
+    const newGate = new Promise(r => { releaseNew = r })
+    const newProvider = kind === 'route' ? 'codex-cli-other' : 'codex-cli-work'
+    const settings = new FakeSettings({ routes: { 'codex-cli-work': { displayName: 'Work', mode: 'chat' } }, models: ['x'], cli: '/old', refreshToken: 0 })
+    const readCatalog = async () => {
+      reads += 1
+      if (reads === 1) { await oldGate; return mk('codex-cli-work', ['a', 'b'], 1) }
+      if (reads === 2) { await newGate; return mk(newProvider, ['x', 'y', 'z'], 2) }
+      return mk(newProvider, ['x', 'y', 'z'], 2)
+    }
+    const m = await mount({ settings, readCatalog, settle: 55 })
+    try {
+      check(reads === 1 && m.byLabel('启用模型 x')?.disabled === true, `B4 ${kind}: initial pending read leaves switches disabled`)
+      if (kind === 'cli') settings.external({ codexBin: '/new' })
+      if (kind === 'route') settings.external({ routes: { 'codex-cli-other': { displayName: 'Other', mode: 'chat' } } })
+      if (kind === 'token') settings.external({ refreshToken: 1 })
+      await act(async () => { m.emit('settings/document-updated', NS, settings.revision); await new Promise(r => setTimeout(r, 60)) })
+      check(reads === 2 && m.byLabel('启用模型 x')?.disabled === true, `B4 ${kind}: context change starts a new-context read and keeps switches locked`, { reads })
+      await act(async () => { releaseOld(); await new Promise(r => setTimeout(r, 50)) })
+      check(reads === 2 && m.byLabel('启用模型 x')?.disabled === true && m.byLabel('启用模型 a') === null && m.byLabel('启用模型 b') === null,
+        `B4 ${kind}: late old-context reply is discarded and never unlocks or adds old rows`, { reads, a: m.byLabel('启用模型 a') !== null, b: m.byLabel('启用模型 b') !== null })
+      await act(async () => { releaseNew(); await new Promise(r => setTimeout(r, 80)) })
+      check(reads === 2 && m.byLabel('启用模型 x') !== null && m.byLabel('启用模型 y') !== null && m.byLabel('启用模型 y')?.disabled === false && m.byLabel('启用模型 b') === null,
+        `B4 ${kind}: new context view unlocks only its own rows after its read completes`, { reads, y: m.byLabel('启用模型 y')?.disabled })
+      await m.click(m.byLabel('启用模型 y'))
+      await m.tick(90)
+      check(reads === 3 && settings.ops.length === 1 && JSON.stringify(settings.value.models) === JSON.stringify(['x', 'y']),
+        `B4 ${kind}: write after new context is proof-rechecked and updates only current context`, { reads, ops: settings.ops.length, models: settings.value.models })
+    } finally { await m.cleanup() }
+  }
+  {
+    const view = { protocolVersion: 1, snapshot: { instanceId: 'i-b4-control', sourceEpoch: 1, snapshotGeneration: 1, routes: [{ provider: 'codex-cli-work', mode: 'chat' }], status: 'ready', complete: true, fresh: true, visibleRows: [{ id: 'a', name: 'a', efforts: ['low'], defaultEffort: 'low' }, { id: 'b', name: 'b', efforts: ['low'], defaultEffort: 'low' }] } }
+    let reads = 0
+    const settings = new FakeSettings({ routes: { 'codex-cli-work': { displayName: 'Work', mode: 'chat' } }, models: ['a', 'b'] })
+    const m = await mount({ settings, readCatalog: async () => { reads += 1; return view }, settle: 70 })
+    try {
+      settings.external({ injectThirdPartyProfile: true })
+      await act(async () => { m.emit('settings/document-updated', NS, settings.revision); await new Promise(r => setTimeout(r, 60)) })
+      check(reads === 1 && settings.ops.length === 0 && m.byLabel('启用模型 b')?.disabled === false,
+        'B4 unrelated same-context external edit neither re-reads nor invalidates model switches', { reads })
+      await m.click(m.byLabel('启用模型 a')); await m.tick(80)
+      check(settings.ops.length === 1 && JSON.stringify(settings.value.models) === JSON.stringify(['b']),
+        'B4 ordinary same-context model switch still writes once after unrelated update', { ops: settings.ops, models: settings.value.models })
+    } finally { await m.cleanup() }
+  }
+})
+await test('B5 CLI restore separates inherited vs base-value and never reports a base-equal restore as failed', async () => {
+  const mk = () => ({ protocolVersion: 1, snapshot: { instanceId: 'i-b5', sourceEpoch: 1, snapshotGeneration: 1, routes: [{ provider: 'codex-cli-work', mode: 'chat' }], status: 'ready', complete: true, fresh: true, visibleRows: [{ id: 'a', name: 'a', efforts: ['low'], defaultEffort: 'low' }, { id: 'b', name: 'b', efforts: ['low'], defaultEffort: 'low' }] } })
+  const routes = { 'codex-cli-work': { displayName: 'Work', mode: 'chat' } }
+  {
+    const settings = new FakeSettings({ routes, models: ['a'], cli: '/base', base: { codexBin: '/base' }, user: { models: ['a'] } })
+    const m = await mount({ settings, readCatalog: async () => mk(), settle: 70 })
+    try {
+      check(m.query('[data-dsh-cx-cli-status]')?.getAttribute('data-dsh-cx-cli-status') === 'inherited' && m.query('[data-dsh-cx-cli-status]')?.textContent.includes('继承基础设置') && !m.query('[data-dsh-cx-cli-status]')?.textContent.includes('仍保留显式'),
+        'B5 true unset inheritance renders inherited status distinct from base-value status')
+    } finally { await m.cleanup() }
+  }
+  {
+    const settings = new FakeSettings({ routes, models: ['a'], cli: '/base', base: { codexBin: '/base' }, user: { models: ['a'], codexBin: '/base' } })
+    const m = await mount({ settings, readCatalog: async () => mk(), settle: 70 })
+    try {
+      check(m.query('[data-dsh-cx-cli-status]')?.getAttribute('data-dsh-cx-cli-status') === 'base-value' && m.query('[data-dsh-cx-cli-status]')?.textContent.includes('仍保留显式 codexBin')
+        && !m.query('[data-dsh-cx-alert]')?.textContent.includes('写入结果与预期不符'), 'B5 explicit value equal to base renders base-value with residual-override warning and no error')
+      await m.click(m.query('[data-dsh-cx-cli-restore]')); await m.tick(50)
+      check(settings.ops.length === 0 && m.query('[data-dsh-cx-alert]')?.textContent === '' && m.query('[data-dsh-cx-cli-status]')?.getAttribute('data-dsh-cx-cli-status') === 'base-value',
+        'B5 restore clicked while value already equals base settles without false error or redundant write', { ops: settings.ops.length })
+    } finally { await m.cleanup() }
+  }
+  for (const baseBin of ['/base', null]) {
+    const settings = new FakeSettings({ routes, models: ['a'], cli: '', base: { codexBin: baseBin }, user: { models: ['a'], codexBin: '' } })
+    settings.hook = { mutate: async (self, ns, ops, expected) => {
+      if (ops[0]?.op !== 'unset' || ops[0]?.path?.[0] !== 'codexBin') return self.doMutate(ns, ops, expected)
+      self.value.codexBin = baseBin
+      self.user = { ...self.user, codexBin: baseBin }
+      self.revision += 1
+      return { ok: true, value: self.entry() }
+    } }
+    const m = await mount({ settings, readCatalog: async () => mk(), settle: 70 })
+    try {
+      await m.click(m.query('[data-dsh-cx-cli-restore]')); await m.tick(70)
+      check(settings.ops.length === 1 && settings.value.codexBin === baseBin && m.query('[data-dsh-cx-alert]')?.textContent === ''
+        && m.query('[data-dsh-cx-cli-status]')?.getAttribute('data-dsh-cx-cli-status') === 'base-value',
+        `B5 rc.4 unset resolving to explicit base (${baseBin === null ? 'null' : baseBin}) settles as base-value without unexpected-response`, { alert: m.query('[data-dsh-cx-alert]')?.textContent, status: m.query('[data-dsh-cx-cli-status]')?.getAttribute('data-dsh-cx-cli-status') })
+    } finally { await m.cleanup() }
+  }
+  {
+    const settings = new FakeSettings({ routes, models: ['a'], cli: '/typed', base: { codexBin: '/base' }, user: { models: ['a'], codexBin: '/typed' } })
+    const m = await mount({ settings, readCatalog: async () => mk(), settle: 70 })
+    try {
+      check(m.query('[data-dsh-cx-cli-status]') === null, 'B5 explicit value different from base has no inheritance status')
+      await m.click(m.query('[data-dsh-cx-cli-restore]')); await m.tick(70)
+      check(settings.ops.length === 1 && settings.ops[0].ops[0].op === 'unset' && m.query('[data-dsh-cx-alert]')?.textContent.includes('写入结果与预期不符'),
+        'B5 negative: restore that leaves a different explicit path is still rejected as unexpected-response')
+    } finally { await m.cleanup() }
+  }
+})
+await test('B7 TTL expiry keeps read-only display and neutral note while real failure clears it', async () => {
+  const mk = (ids = ['a', 'b'], gen = 1) => ({ protocolVersion: 1, snapshot: { instanceId: 'i-b7', sourceEpoch: 1, snapshotGeneration: gen, routes: [{ provider: 'codex-cli-work', mode: 'chat' }], status: 'ready', complete: true, fresh: true, visibleRows: ids.map(id => ({ id, name: id.toUpperCase(), efforts: ['low'], defaultEffort: 'low' })) } })
+  let reads = 0, revoked = false
+  const settings = new FakeSettings({ routes: { 'codex-cli-work': { displayName: 'Work', mode: 'chat' } }, models: [], user: { models: [] } })
+  const readCatalog = async () => {
+    reads += 1
+    if (revoked) throw new Error('permission revoked')
+    return reads === 1 ? mk(['a', 'b'], 1) : mk(['a', 'b', 'c'], 2)
+  }
+  const m = await mount({ settings, readCatalog, settle: 70 })
+  try {
+    check(reads === 1 && m.byLabel('启用模型 a')?.disabled === false && m.byLabel('启用模型 b')?.disabled === false, 'B7 healthy live catalogue enables switches')
+    await act(async () => { await new Promise(r => setTimeout(r, 5_260)) })
+    const note = m.query('[data-dsh-cx-note]')?.textContent ?? ''
+    check(m.byLabel('启用模型 a')?.getAttribute('aria-checked') === 'true' && m.byLabel('启用模型 b')?.getAttribute('aria-checked') === 'true' && m.byLabel('启用模型 b')?.disabled === true,
+      'B7 TTL expiry keeps both healthy rows visible ON but disables write switches', { a: m.byLabel('启用模型 a')?.getAttribute('aria-checked'), bDisabled: m.byLabel('启用模型 b')?.disabled })
+    check(reads === 1 && settings.ops.length === 0 && note.includes('当前目录证据已过期') && !note.includes('目录读取失败或权限已撤销') && m.query('[data-dsh-cx-alert]')?.textContent === '',
+      'B7 idle expiry shows neutral stale note and zero failure/write', { reads, ops: settings.ops.length, note })
+    await m.click(m.query('[data-dsh-cx-refresh]'))
+    await m.tick(90)
+    check(reads === 2 && settings.ops.length === 0 && m.byLabel('启用模型 c') !== null && m.byLabel('启用模型 c')?.getAttribute('aria-checked') === 'true' && m.byLabel('启用模型 c')?.disabled === false,
+      'B7 on-demand re-read after expiry restores fresh proof and new rows with zero config writes', { reads, c: m.byLabel('启用模型 c')?.disabled })
+    revoked = true
+    await m.click(m.query('[data-dsh-cx-refresh]'))
+    await m.tick(90)
+    check(reads === 3 && settings.ops.length === 0 && m.byLabel('启用模型 a') === null && m.byLabel('启用模型 b') === null && m.byLabel('启用模型 c') === null && (m.query('[data-dsh-cx-note]')?.textContent ?? '').includes('目录读取失败或权限已撤销'),
+      'B7 real read failure/revocation clears live rows and reports failure with zero writes', { reads, ops: settings.ops.length, note: m.query('[data-dsh-cx-note]')?.textContent })
+  } finally { await m.cleanup() }
 })
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)
 process.exitCode = failed === 0 ? 0 : 1

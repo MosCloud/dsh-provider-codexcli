@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Offline red/green contract for the pure v0.2.3 instant-settings controller.
-import { SettingsController } from '../../lib/settings-controller.js'
+import { SettingsController, cliRestoreKind } from '../../lib/settings-controller.js'
 let failed = 0
 const check = (ok, label, detail) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}${detail === undefined ? '' : `  ${JSON.stringify(detail)}`}`); if (!ok) failed += 1 }
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r }); return { promise, resolve } }
@@ -279,6 +279,105 @@ const proofValidator = (snapshot, target, baseline, proof, state) => {
     && state.validations.every(v => v.proof?.action === 'disable' && v.proof?.id === 'b'),
     'A17 conflict retry revalidates disable proof; stale evidence cancels the retry instead of disabling D', { calls: host.calls.length, models: host.value.models, validations: state.validations.length, error: controller.getState().errors.models })
   controller.dispose()
+}
+
+{
+  // B1: desired-state model API is idempotent while the first intent is pending.
+  const { host, state, controller } = await modelCtl(['a', 'b'], { ids: ['a', 'b'], full: true, contextKey: 'ctx', generation: 40 }, proofValidator)
+  controller.setModelEnabled('b', false)
+  controller.setModelEnabled('b', false)
+  await settleModel(controller)
+  check(host.calls.length === 1 && host.value.models.join() === 'a'
+    && state.validations[0]?.proof === undefined,
+    'B1 repeated setModelEnabled(b,false) while pending keeps one explicit [a] write', { calls: host.calls, models: host.value.models })
+  controller.dispose()
+}
+{
+  // B1: legal user-seen OFF -> ON full enable still writes canonical [] once.
+  const { host, state, controller } = await modelCtl(['a'], { ids: ['a', 'b'], full: true, contextKey: 'ctx', generation: 41 }, proofValidator)
+  controller.setModelEnabled('b', true)
+  controller.setModelEnabled('b', true)
+  await settleModel(controller)
+  check(host.calls.length === 1 && host.value.models.length === 0 && state.validations[0]?.proof?.action === 'enable'
+    && state.validations[0]?.proof?.id === 'b' && JSON.stringify(state.validations[0]?.proof?.baseline) === '["a"]',
+    'B1 repeated setModelEnabled(b,true) from OFF writes canonical [] with enable proof once', { calls: host.calls, models: host.value.models, proof: state.validations[0]?.proof })
+  controller.dispose()
+}
+{
+  // B5: cli restore distinguishes genuine unset inheritance from rc.4 value-level restoration.
+  const cliHost = (initial, response) => {
+    let rev = initial.revision ?? 1
+    let state = structuredClone(initial.state)
+    const host = {
+      ns: 'llm-codex-cli', calls: [],
+      snapshot() { return { ns: host.ns, revision: rev, writable: true, ...structuredClone(state), value: structuredClone(state.value) } },
+      async describe() { return { ok: true, value: host.snapshot() } },
+      async mutate(ns, ops, expected) {
+        host.calls.push({ ns, ops: structuredClone(ops), expected })
+        if (expected !== rev) return { ok: false, error: { code: 'settings/conflict' } }
+        const next = typeof response === 'function' ? response(host.snapshot(), ops) : response
+        if (next?.ok === false) return next
+        rev += 1; state = { ...state, ...structuredClone(next.state) }
+        return { ok: true, value: host.snapshot() }
+      },
+    }
+    return host
+  }
+  const baseState = (codexBin, userCodexBin, baseCodexBin, cliOrigin) => ({
+    value: { models: ['a'], injectThirdPartyProfile: false, codexBin },
+    ...(userCodexBin === undefined ? {} : { userCodexBin }),
+    ...(baseCodexBin === undefined ? {} : { baseCodexBin }),
+    cliOrigin,
+  })
+  {
+    const initial = baseState('', '', '/base', 'explicit')
+    const host = cliHost({ state: initial }, { state: baseState('/base', '/base', '/base', 'explicit') })
+    const ctl = new SettingsController(host, { ns: host.ns, getCatalog: () => ['a'] })
+    await ctl.start(); ctl.restoreCliInherited(); await ctl.whenIdle(); await new Promise(r => setTimeout(r, 10))
+    check(host.calls.length === 1 && ctl.getState().errors.cli === undefined && ctl.getState().snapshot?.value?.codexBin === '/base'
+      && cliRestoreKind(ctl.getState().snapshot) === 'base-value',
+      'B5 explicit base-valued rc.4 unset settles as base-value without unexpected-response', { err: ctl.getState().errors, snap: ctl.getState().snapshot })
+    ctl.restoreCliInherited(); await ctl.whenIdle(); await new Promise(r => setTimeout(r, 10))
+    check(host.calls.length === 1 && ctl.getState().errors.cli === undefined && ctl.getState().snapshot?.value?.codexBin === '/base'
+      && cliRestoreKind(ctl.getState().snapshot) === 'base-value',
+      'B5 restoring again while already base-value is an idempotent zero-write settle', { calls: host.calls.length, err: ctl.getState().errors })
+    ctl.dispose()
+  }
+  {
+    const initial = baseState('', '', null, 'explicit')
+    const host = cliHost({ state: initial }, { state: baseState(null, null, null, 'unknown') })
+    const ctl = new SettingsController(host, { ns: host.ns, getCatalog: () => ['a'] })
+    await ctl.start(); ctl.restoreCliInherited(); await ctl.whenIdle(); await new Promise(r => setTimeout(r, 10))
+    check(host.calls.length === 1 && ctl.getState().errors.cli === undefined && ctl.getState().snapshot?.value?.codexBin === null
+      && cliRestoreKind(ctl.getState().snapshot) === 'base-value',
+      'B5 null base explicit-null rc.4 unset settles as base-value, not unexpected-response', { err: ctl.getState().errors, snap: ctl.getState().snapshot })
+    ctl.dispose()
+  }
+  {
+    const initial = baseState('', '', '/base', 'explicit')
+    const host = cliHost({ state: initial }, { state: baseState('/base', undefined, '/base', 'unset') })
+    const ctl = new SettingsController(host, { ns: host.ns, getCatalog: () => ['a'] })
+    await ctl.start(); ctl.restoreCliInherited(); await ctl.whenIdle(); await new Promise(r => setTimeout(r, 10))
+    check(ctl.getState().errors.cli === undefined && cliRestoreKind(ctl.getState().snapshot) === 'inherited',
+      'B5 true unset without other overrides stays inherited, distinct from base-value', { snap: ctl.getState().snapshot })
+    ctl.dispose()
+  }
+  {
+    const initial = baseState('/typed', '/typed', '/base', 'explicit')
+    const host = cliHost({ state: initial }, { state: baseState('/typed', '/typed', '/base', 'explicit') })
+    const ctl = new SettingsController(host, { ns: host.ns, getCatalog: () => ['a'] })
+    await ctl.start(); ctl.restoreCliInherited(); await ctl.whenIdle(); await new Promise(r => setTimeout(r, 10))
+    check(host.calls.length === 1 && ctl.getState().errors.cli?.code === 'unexpected-response'
+      && cliRestoreKind(ctl.getState().snapshot) === 'explicit',
+      'B5 negative: explicit value different from base is never accepted as restored', { err: ctl.getState().errors, snap: ctl.getState().snapshot })
+    ctl.dispose()
+  }
+  {
+    const changedBase = { ns: 'llm-codex-cli', revision: 2, writable: true, ...baseState('/base', '/base', '/new-base', 'explicit') }
+    const explicitOther = { ns: 'llm-codex-cli', revision: 2, writable: true, ...baseState('/base', '/other', '/base', 'explicit') }
+    check(cliRestoreKind(changedBase) === 'explicit' && cliRestoreKind(explicitOther) === 'explicit',
+      'B5 after base changes the old explicit value no longer counts as base-value and is not silently inherited')
+  }
 }
 
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)

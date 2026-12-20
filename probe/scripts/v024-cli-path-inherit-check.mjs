@@ -68,6 +68,25 @@ try {
   ctl.restoreCliInherited(); await ctl.whenIdle()
   check(ctl.getState().errors.cli === undefined && ctl.getState().snapshot?.value?.codexBin === bin && ctl.getState().snapshot?.cliOrigin === 'unset',
     'bridge+controller restore inherited reaches base value with no unexpected-response/uncertain', JSON.stringify({ err: ctl.getState().errors.cli, val: ctl.getState().snapshot?.value?.codexBin, origin: ctl.getState().snapshot?.cliOrigin }))
+  // B5: with a sibling override (models) rc.4 unset resolves to an explicit base value.
+  r = await row()
+  await reader.mutate(id, [{ op: 'set', path: ['models'], value: ['a'] }], r.revision)
+  ctl.acceptExternal((await host.describe()).value)
+  r = await row()
+  ctl.editCli(''); ctl.commitCli(); await ctl.whenIdle(); await new Promise(resolve => setTimeout(resolve, 20))
+  r = await row()
+  check(r.value?.codexBin === '' && r.user?.codexBin === '', 'sibling models override plus explicit empty CLI override is persisted',
+    JSON.stringify({ valueBin: r.value?.codexBin, userBin: r.user?.codexBin, origin: ctl.getState().snapshot?.cliOrigin, err: ctl.getState().errors, baseBin: r.base?.codexBin }))
+  ctl.restoreCliInherited(); await ctl.whenIdle(); await new Promise(resolve => setTimeout(resolve, 20))
+  const restored = ctl.getState(); r = await row()
+  check(restored.errors.cli === undefined && r.value?.codexBin === bin && r.user?.codexBin === bin && r.user?.models?.[0] === 'a'
+    && restored.snapshot?.cliOrigin === 'explicit' && restored.snapshot?.baseCodexBin === bin && restored.snapshot?.userCodexBin === bin,
+    'restore with sibling models override settles as explicit base-value with no unexpected-response and keeps sibling override',
+    JSON.stringify({ err: restored.errors, origin: restored.snapshot?.cliOrigin, value: r.value?.codexBin, userBin: r.user?.codexBin, models: r.user?.models }))
+  ctl.restoreCliInherited(); await ctl.whenIdle(); await new Promise(resolve => setTimeout(resolve, 20))
+  const again = ctl.getState()
+  check(again.errors.cli === undefined && again.snapshot?.value?.codexBin === bin,
+    'restore clicked again while already base-value settles with no false error', JSON.stringify({ err: again.errors }))
   ctl.dispose()
 } finally { try { await ctx.fiber.dispose() } catch {} ; rmSync(T, { recursive: true, force: true }) }
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)

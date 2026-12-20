@@ -22,6 +22,8 @@ export interface RemoteCatalogView { readonly protocolVersion: 1; readonly snaps
 
 const STATUS: ReadonlySet<string> = new Set(['not-ready', 'refreshing', 'ready', 'empty', 'all-hidden', 'partial', 'failed', 'stale'])
 const FAILURE: ReadonlySet<string> = new Set(['source-changed', 'no-server', 'rpc-error', 'timeout', 'invalid-source'])
+/** Default finite write-proof lifetime for an owner catalogue view. */
+export const DEFAULT_CATALOG_TTL_MS = 5_000
 const record = (value: unknown): Record<string, unknown> | undefined =>
   value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
 const safeInt = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
@@ -111,7 +113,9 @@ export class CatalogViewGate {
   private view: RemoteCatalogView | undefined
   private expiresAt = 0
   private connection = 0
-  constructor(private readonly now: () => number = Date.now, private readonly ttlMs: number = 5_000) {}
+  constructor(private readonly now: () => number = Date.now, private readonly ttlMs: number = DEFAULT_CATALOG_TTL_MS) {}
+  /** Finite proof lifetime shared with callers that schedule display/proof expiry. */
+  get lifetimeMs(): number { return this.ttlMs }
   get connectionGen(): number { return this.connection }
   invalidate(): void { this.connection += 1; this.view = undefined; this.expiresAt = 0 }
   accept(raw: unknown, connectionGen: number): RemoteCatalogView | undefined {

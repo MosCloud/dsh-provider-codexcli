@@ -362,14 +362,37 @@ function valueOf(snapshot: SettingsSnapshot, field: EditableField): unknown {
 function cliStateKey(snapshot: SettingsSnapshot): string {
   return JSON.stringify([valueOf(snapshot, 'cli'), snapshot.userCodexBin, snapshot.cliOrigin, snapshot.baseCodexBin])
 }
+export type CliRestoreKind = 'inherited' | 'base-value' | 'explicit' | 'unknown'
+/**
+ * Distinguish genuine inheritance (`unset`, future base changes follow) from a
+ * value-level restore. rc.4 resolves `unset codexBin` to the current base value,
+ * but its config editor only removes the override block when the whole config
+ * equals the base. With sibling overrides the Host keeps an explicit `codexBin`
+ * (or explicit null) equal to the current base: the effective value is restored,
+ * yet later upper-layer changes will not be followed.
+ */
+export function cliRestoreKind(snapshot: SettingsSnapshot): CliRestoreKind {
+  const effective = valueOf(snapshot, 'cli')
+  const origin = snapshot.cliOrigin
+  const base = snapshot.baseCodexBin
+  if (origin === 'unset') {
+    if (base === undefined) return effective === null ? 'inherited' : 'unknown'
+    return effective === base ? 'inherited' : 'unknown'
+  }
+  if (base !== undefined && effective === base) {
+    if (origin === 'explicit' && (snapshot.userCodexBin === undefined || snapshot.userCodexBin === base)) return 'base-value'
+    if (origin === 'unknown' && snapshot.userCodexBin === null && base === null) return 'base-value'
+  }
+  return origin === 'explicit' ? 'explicit' : 'unknown'
+}
 function targetMatches(snapshot: SettingsSnapshot, field: EditableField, target: unknown): boolean {
   if (field !== 'cli') return same(field, target, valueOf(snapshot, field))
   const effective = valueOf(snapshot, 'cli')
   const origin = snapshot.cliOrigin
   if (target === null) {
     if (origin === undefined) return effective === null
-    if (origin !== 'unset') return false
-    return snapshot.baseCodexBin === undefined ? effective === null : effective === snapshot.baseCodexBin
+    const restore = cliRestoreKind(snapshot)
+    return restore === 'inherited' || restore === 'base-value'
   }
   if (target === '') {
     if (origin === undefined) return effective === ''
@@ -544,9 +567,29 @@ export class SettingsController {
   toggleModel(id: string): void {
     if (this.disposed || this.status !== 'ready' || !this.snapshot?.writable) return
     if (typeof id !== 'string' || id.length === 0) return
+    const state = this.modelToggleState(id)
+    if (state === undefined) return
+    this.applyModelToggle(id, !state.on, state)
+  }
+  /**
+   * Idempotent desired-state switch for the rendered control. The UI passes the
+   * target derived from the checkbox it actually painted; repeating the same
+   * activation while the first intent is pending is a no-op instead of flipping
+   * against an optimistic state the user never saw.
+   */
+  setModelEnabled(id: string, enabled: boolean): void {
+    if (this.disposed || this.status !== 'ready' || !this.snapshot?.writable) return
+    if (typeof id !== 'string' || id.length === 0) return
+    const state = this.modelToggleState(id)
+    if (state === undefined) return
+    const target = Boolean(enabled)
+    if (state.on === target) return
+    this.applyModelToggle(id, target, state)
+  }
+  private modelToggleState(id: string): { explicit: string[]; info: ModelCatalogInfo; ids: string[]; unrestricted: boolean; on: boolean } | undefined {
     const effective = this.effective('models')
     if (effective !== undefined && (!Array.isArray(effective) || effective.some(item => typeof item !== 'string' || item.length === 0 || item.trim() !== item))) {
-      this.setError('models', 'invalid-model-list'); this.notify(); return
+      this.setError('models', 'invalid-model-list'); this.notify(); return undefined
     }
     const raw = Array.isArray(effective) ? effective : []
     const explicit = [...new Set(raw)]
@@ -554,7 +597,11 @@ export class SettingsController {
     const ids = [...new Set(info.ids)]
     const unrestricted = explicit.length === 0
     const on = unrestricted || explicit.includes(id)
-    if (on) {
+    return { explicit, info, ids, unrestricted, on }
+  }
+  private applyModelToggle(id: string, enable: boolean, state: { explicit: string[]; info: ModelCatalogInfo; ids: string[]; unrestricted: boolean }): void {
+    const { explicit, info, ids, unrestricted } = state
+    if (!enable) {
       if (unrestricted) {
         if (!info.full || ids.length === 0 || !ids.includes(id)) { this.setError('models', 'catalogue-required'); this.notify(); return }
         if (ids.length <= 1) { this.setError('models', 'last-model'); this.notify(); return }
