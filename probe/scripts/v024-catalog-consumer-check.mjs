@@ -96,5 +96,53 @@ const make = () => {
   check(code === 'SERVER' && calls.length === 1 && calls[0].aborted === true && catalog.snapshot().failure === 'timeout' && Date.now() - started < 300,
     'real adapter listModels short budget aborts model/list pending before returning SERVER and records timeout', JSON.stringify({ code, calls, failure: catalog.snapshot().failure, elapsed: Date.now() - started }))
 }
+// Partial retry wait cancellation: aborting a foreground waiter leaves the background-owned retry alive.
+{
+  const realNow = Date.now
+  let now = 2_000_000
+  Date.now = () => now
+  try {
+    let calls = 0
+    let release
+    let rpcSignal
+    const gate = new Promise(resolve => { release = resolve })
+    const second = { ...row, id: 'n', model: 'n', displayName: 'N' }
+    const server = {
+      running: true,
+      async request(method, params, signal) {
+        calls += 1
+        if (calls <= 2) return { data: [row], nextCursor: 'loop' }
+        rpcSignal = signal
+        await gate
+        return { data: [row, second], nextCursor: null }
+      },
+    }
+    const source = { instanceId: 'retry-cancel', sourceEpoch: 1, configuredBin: 'fake', server }
+    const catalog = new ModelCatalog(() => source, () => 60_000, { sharedBudgetMs: () => 2000, defaultWaitMs: () => 2000, readContextWindows: async () => new Map() })
+    await catalog.refresh()
+    check(catalog.snapshot().status === 'partial' && catalog.snapshot().fresh === false && calls === 2,
+      'partial retry setup stays display-only non-fresh with bounded self-loop RPCs', JSON.stringify({ status: catalog.snapshot().status, fresh: catalog.snapshot().fresh, calls }))
+    now += 15_000
+    const bg = catalog.refreshIfStale()
+    await sleep(10)
+    const ac = new AbortController()
+    const fg = catalog.refresh(500, { signal: ac.signal }).then(() => 'resolved', e => ({ name: e?.name, code: e?.code }))
+    await sleep(5)
+    ac.abort()
+    const cancelled = await Promise.race([fg, sleep(100).then(() => 'waiting')])
+    await sleep(5)
+    check(cancelled?.name === 'AbortError' && rpcSignal?.aborted === false && calls === 3,
+      'cancelling a foreground waiter on partial retry only removes that wait; background retry RPC stays alive',
+      JSON.stringify({ cancelled, rpcAborted: rpcSignal?.aborted, calls }))
+    release()
+    await bg
+    const snap = catalog.snapshot()
+    check(snap.status === 'ready' && snap.fresh === true && snap.complete === true && snap.visibleRows.map(r => r.id).join(',') === 'm,n' && calls === 3,
+      'background-owned partial retry completes after caller cancellation and commits fresh complete rows',
+      JSON.stringify({ status: snap.status, fresh: snap.fresh, rows: snap.visibleRows.map(r => r.id), calls }))
+  } finally {
+    Date.now = realNow
+  }
+}
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)
 process.exitCode = failed === 0 ? 0 : 1

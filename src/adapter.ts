@@ -115,7 +115,7 @@ function withPostDispatchHint(error: unknown, dispatched: boolean): unknown {
   }
   return error
 }
-import type { ModelCatalog } from './catalog.ts'
+import type { CatalogSnapshot, ModelCatalog } from './catalog.ts'
 
 /**
  * How long an aborted turn may take to acknowledge its interrupt with a terminal
@@ -653,12 +653,24 @@ export class CodexChatAdapter extends LlmAdapter {
 
   override async resolveModel(provider: string, model: string, signal?: AbortSignal): Promise<LlmResolvedModelInfo> {
     if (signal?.aborted) throw abortErrorOf(signal)
-    if (this.profile.mode === 'agent') this.assertModelEnabled(model)
+    const modeAgent = this.profile.mode === 'agent'
+    if (modeAgent) this.assertModelEnabled(model)
     // Exact-model metadata is consulted before a turn starts. Cold warm-up is
     // bounded by the same live catalogue wait budget as listModels; a stale or
     // unverifiable catalogue must not be reported as proof that an Agent model
     // is absent from the CLI.
-    if (this.catalog.current().length === 0) {
+    const snapshotOf = (): CatalogSnapshot | undefined =>
+      typeof (this.catalog as { snapshot?: unknown }).snapshot === 'function'
+        ? (this.catalog as unknown as { snapshot(): CatalogSnapshot }).snapshot()
+        : undefined
+    const confirmed = (snapshot: CatalogSnapshot | undefined): boolean =>
+      snapshot === undefined
+      || (snapshot.fresh && (snapshot.status === 'ready' || snapshot.status === 'empty' || snapshot.status === 'all-hidden'))
+    const initialSnapshot = modeAgent ? snapshotOf() : undefined
+    const cold = this.catalog.current().length === 0
+    const agentRefresh = modeAgent && !cold && !confirmed(initialSnapshot)
+      && (initialSnapshot?.status === 'stale' || initialSnapshot?.status === 'refreshing')
+    if (cold || agentRefresh) {
       const budget = this.runtime.catalogWaitMs?.() ?? 6000
       const deadline = Date.now() + Math.max(1, budget)
       const bounded = async <T>(start: (remainingMs?: number) => Promise<T>, waitSignal?: AbortSignal): Promise<T> => {
@@ -668,10 +680,21 @@ export class CodexChatAdapter extends LlmAdapter {
       }
       try {
         await bounded(() => this.runtime.ensureServer(), signal)
-        await bounded(remaining => this.catalog.ensureFilled(Math.max(1, (remaining ?? 1) - 1), signal), signal)
+        if (modeAgent && !cold) {
+          await bounded(async remaining => {
+            // A background refresh may have completed while ensureServer resolved;
+            // never replace a newly confirmed catalogue or reload a partial one.
+            const current = snapshotOf()
+            if (confirmed(current)) return
+            if (current !== undefined && current.status !== 'stale' && current.status !== 'refreshing' && current.status !== 'not-ready') return
+            await this.catalog.refresh(Math.max(1, (remaining ?? 1) - 1), { signal })
+          }, signal)
+        } else {
+          await bounded(remaining => this.catalog.ensureFilled(Math.max(1, (remaining ?? 1) - 1), signal), signal)
+        }
       } catch (error) {
         if (signal?.aborted) throw abortErrorOf(signal)
-        if (this.profile.mode === 'agent') {
+        if (modeAgent) {
           throw error instanceof LlmError
             ? error
             : new LlmError(`codex-cli-agent: model catalog is unavailable: ${describe(error)}`, 'SERVER')
@@ -680,11 +703,11 @@ export class CodexChatAdapter extends LlmAdapter {
       }
     }
     if (signal?.aborted) throw abortErrorOf(signal)
-    if (this.profile.mode === 'agent') {
-      const snapshot = typeof (this.catalog as { snapshot?: unknown }).snapshot === 'function' ? this.catalog.snapshot() : undefined
-      const confirmedCatalog = snapshot === undefined
-        || (snapshot.fresh && (snapshot.status === 'ready' || snapshot.status === 'empty' || snapshot.status === 'all-hidden'))
-      if (!confirmedCatalog) {
+    if (modeAgent) {
+      // The enabled scope may have changed while the catalogue wait was pending.
+      // Keep the entry fast reject, and recheck before returning a confirmed model.
+      this.assertModelEnabled(model)
+      if (!confirmed(snapshotOf())) {
         throw new LlmError(
           `codex-cli-agent: model catalog is unavailable; cannot verify model "${model}" against the current Codex CLI`,
           'SERVER',

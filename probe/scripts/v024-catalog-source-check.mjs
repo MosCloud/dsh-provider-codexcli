@@ -18,10 +18,10 @@ class FakeServer {
     this.requests = []
     this.calls = 0
   }
-  async request(method, params) {
+  async request(method, params, signal) {
     if (method !== 'model/list') throw new Error(`unexpected ${method}`)
     this.calls += 1
-    if (this.requestHook) return await this.requestHook(this, params, this.calls)
+    if (this.requestHook) return await this.requestHook(this, params, this.calls, signal)
     const index = typeof params.cursor === 'string' ? Number(params.cursor) : 0
     return structuredClone(this.pages[index] ?? { data: [], nextCursor: null })
   }
@@ -291,6 +291,243 @@ const makeCat = (serverOptions, ttl = () => 60_000, options = {}) => { const srv
   let listErr
   try { await adapter.listModels('work') } catch (error) { listErr = error }
   check(listErr?.code === 'SERVER', 'pendingSettingsRefresh=true alone cannot bypass missing fresh snapshot', JSON.stringify({ code: listErr?.code }))
+}
+// 10. B2: Agent fast reject stays zero-wait; scope changes during cold wait are rechecked before returning a model.
+{
+  const baseRuntime = (server, overrides = {}) => ({
+    cwd: () => '/tmp', idleRecycleMs: () => 600_000, maxThreads: () => 8, enabledModels: () => ['a'],
+    ensureServer: async () => server, serverStopNotice: () => undefined, pendingSettingsRefresh: undefined,
+    catalogWaitMs: () => 500, ...overrides,
+  })
+  // Fast reject at entry: disabled model must not start ensureServer or model/list.
+  {
+    let ensureCalls = 0
+    let listCalls = 0
+    const server = new FakeServer({ requestHook: async () => { listCalls += 1; return { data: [fullRow('a'), fullRow('b')], nextCursor: null } } })
+    const cat = model(() => source(server), () => 60_000, { sharedBudgetMs: () => 500, defaultWaitMs: () => 500 })
+    const agent = new CodexChatAdapter({ provider: 'agent', displayName: 'A', serviceTier: 'default', mode: 'agent' }, () => server, cat,
+      baseRuntime(server, { enabledModels: () => ['a'], ensureServer: async () => { ensureCalls += 1; return server } }), 2000, { warn: () => {} })
+    let error
+    try { await agent.resolveModel('agent', 'b') } catch (caught) { error = caught }
+    check(error?.code === 'MODEL_UNSUPPORTED' && ensureCalls === 0 && listCalls === 0,
+      'B2 fast reject: disabled Agent model returns MODEL_UNSUPPORTED with zero ensureServer/RPC',
+      JSON.stringify({ code: error?.code, ensureCalls, listCalls }))
+  }
+  // Scope changes while cold model/list is pending; the already-started resolution must recheck after wait.
+  for (const initialScope of [['a', 'b'], []]) {
+    let release
+    const gate = new Promise(resolve => { release = resolve })
+    let startedResolve
+    const started = new Promise(resolve => { startedResolve = resolve })
+    let calls = 0
+    let ensures = 0
+    const server = new FakeServer({ requestHook: async () => { calls += 1; startedResolve(); await gate; return { data: [fullRow('a'), fullRow('b')], nextCursor: null } } })
+    const cat = model(() => source(server), () => 60_000, { sharedBudgetMs: () => 2000, defaultWaitMs: () => 2000 })
+    let scope = initialScope
+    const agent = new CodexChatAdapter({ provider: 'agent', displayName: 'A', serviceTier: 'default', mode: 'agent' }, () => server, cat,
+      baseRuntime(server, { enabledModels: () => scope, ensureServer: async () => { ensures += 1; return server }, catalogWaitMs: () => 1000 }), 2000, { warn: () => {} })
+    const pending = agent.resolveModel('agent', 'b').then(m => m.id, e => e.code)
+    await started
+    scope = ['a']
+    release()
+    const pendingResult = await pending
+    const nextResult = await agent.resolveModel('agent', 'b').then(m => m.id, e => e.code)
+    const allowedResult = await agent.resolveModel('agent', 'a').then(m => m.id, e => e.code)
+    check(pendingResult === 'MODEL_UNSUPPORTED' && nextResult === 'MODEL_UNSUPPORTED' && allowedResult === 'a'
+      && ensures === 1 && calls === 1,
+    `B2 wait (${JSON.stringify(initialScope)} -> ['a']): scope change during cold wait rejects after wait; next call fast rejects; allowed model resolves`,
+    JSON.stringify({ pendingResult, nextResult, allowedResult, ensures, calls }))
+  }
+  // Abort during wait wins over a simultaneous scope change and does not return a model.
+  {
+    let release
+    const gate = new Promise(resolve => { release = resolve })
+    let startedResolve
+    const started = new Promise(resolve => { startedResolve = resolve })
+    const server = new FakeServer({ requestHook: async () => { startedResolve(); await gate; return { data: [fullRow('a'), fullRow('b')], nextCursor: null } } })
+    const cat = model(() => source(server), () => 60_000, { sharedBudgetMs: () => 2000, defaultWaitMs: () => 2000 })
+    let scope = ['a', 'b']
+    const agent = new CodexChatAdapter({ provider: 'agent', displayName: 'A', serviceTier: 'default', mode: 'agent' }, () => server, cat,
+      baseRuntime(server, { enabledModels: () => scope, catalogWaitMs: () => 1000 }), 2000, { warn: () => {} })
+    const ac = new AbortController()
+    const pending = agent.resolveModel('agent', 'b', ac.signal).then(m => m.id, e => ({ name: e.name, code: e.code }))
+    await started
+    scope = ['a']
+    ac.abort()
+    release()
+    const outcome = await pending
+    check(outcome?.name === 'AbortError' && outcome?.code !== 'MODEL_UNSUPPORTED' && outcome?.code !== 'SERVER',
+      'B2/B11 abort during Agent catalogue wait wins over scope change and never returns a model', JSON.stringify(outcome))
+  }
+}
+// 11. B11: cached stale/refreshing Agent catalogue confirms within the shared wait budget; partial stays refused.
+{
+  const mkRuntime = (server, overrides = {}) => ({
+    cwd: () => '/tmp', idleRecycleMs: () => 600_000, maxThreads: () => 8, enabledModels: () => [],
+    ensureServer: async () => server, serverStopNotice: () => undefined, pendingSettingsRefresh: undefined,
+    catalogWaitMs: () => 500, ...overrides,
+  })
+  const mkAgent = (server, cat, runtime) => new CodexChatAdapter(
+    { provider: 'agent', displayName: 'A', serviceTier: 'default', mode: 'agent' },
+    () => server, cat, runtime, 2000, { warn: () => {} },
+  )
+  // Stale non-empty cache refreshes and resolves within budget.
+  {
+    const realNow = Date.now
+    let now = 1_000_000
+    Date.now = () => now
+    try {
+      let calls = 0
+      let ensures = 0
+      const server = new FakeServer({ requestHook: async () => { calls += 1; return { data: calls === 1 ? [fullRow('a')] : [fullRow('a'), fullRow('b')], nextCursor: null } } })
+      const cat = model(() => source(server), () => 60_000, { sharedBudgetMs: () => 2000, defaultWaitMs: () => 2000 })
+      await cat.refresh()
+      const agent = mkAgent(server, cat, mkRuntime(server, { ensureServer: async () => { ensures += 1; return server } }))
+      const fresh = await agent.resolveModel('agent', 'a').then(m => m.id, e => e.code)
+      check(fresh === 'a' && calls === 1 && ensures === 0,
+        'Agent fresh complete cache resolves with zero extra ensureServer/RPC', JSON.stringify({ fresh, calls, ensures }))
+      now += 60_000
+      const stale = await agent.resolveModel('agent', 'a').then(m => m.id, e => e.code)
+      const snap = cat.snapshot()
+      check(stale === 'a' && calls === 2 && ensures === 1 && snap.status === 'ready' && snap.complete === true && snap.fresh === true
+        && snap.visibleRows.some(r => r.id === 'b'),
+      'B11 Agent stale non-empty cache refreshes within budget and resolves with fresh complete catalogue',
+      JSON.stringify({ stale, calls, ensures, status: snap.status, fresh: snap.fresh, rows: snap.visibleRows.map(r => r.id) }))
+    } finally { Date.now = realNow }
+  }
+  // In-flight background refresh is joined (no immediate SERVER, no duplicate RPC).
+  {
+    const realNow = Date.now
+    let now = 1_000_000
+    Date.now = () => now
+    try {
+      let calls = 0
+      let ensures = 0
+      let release
+      const gate = new Promise(resolve => { release = resolve })
+      const server = new FakeServer({ requestHook: async () => { calls += 1; if (calls === 1) return { data: [fullRow('a')], nextCursor: null }; await gate; return { data: [fullRow('a'), fullRow('b')], nextCursor: null } } })
+      const cat = model(() => source(server), () => 60_000, { sharedBudgetMs: () => 2000, defaultWaitMs: () => 2000 })
+      await cat.refresh()
+      now += 60_001
+      const agent = mkAgent(server, cat, mkRuntime(server, { ensureServer: async () => { ensures += 1; return server }, catalogWaitMs: () => 1000 }))
+      const bg = cat.refresh(undefined, { background: true })
+      await sleep(10)
+      check(cat.snapshot().status === 'refreshing', 'background refresh in flight reports refreshing before Agent call', JSON.stringify({ status: cat.snapshot().status }))
+      const pendingAgent = agent.resolveModel('agent', 'a').then(m => m.id, e => e.code)
+      const raced = await Promise.race([pendingAgent, sleep(20).then(() => 'waiting')])
+      check(raced === 'waiting',
+        'B11 Agent joins in-flight refresh instead of immediately returning SERVER', JSON.stringify({ raced, calls, ensures }))
+      release()
+      const result = await pendingAgent
+      await bg
+      check(result === 'a' && calls === 2 && ensures === 1 && cat.snapshot().status === 'ready' && cat.snapshot().fresh === true,
+        'B11 joined refresh resolves model after completion with no duplicate RPC', JSON.stringify({ result, calls, ensures, status: cat.snapshot().status }))
+    } finally { Date.now = realNow }
+  }
+  // Hung refresh respects total wait budget and maps to SERVER without publishing late results.
+  {
+    let calls = 0
+    let ensures = 0
+    let release
+    const gate = new Promise(resolve => { release = resolve })
+    const server = new FakeServer({ requestHook: async () => { calls += 1; if (calls === 1) return { data: [fullRow('a')], nextCursor: null }; await gate; return { data: [fullRow('a')], nextCursor: null } } })
+    const cat = model(() => source(server), () => 30, { sharedBudgetMs: () => 100, defaultWaitMs: () => 100 })
+    await cat.refresh()
+    await sleep(40)
+    check(cat.snapshot().status === 'stale', 'Agent stale test setup reached stale non-empty cache', JSON.stringify({ status: cat.snapshot().status }))
+    const agent = mkAgent(server, cat, mkRuntime(server, { ensureServer: async () => { ensures += 1; return server }, catalogWaitMs: () => 60 }))
+    const started = performance.now()
+    const result = await agent.resolveModel('agent', 'a').then(m => m.id, e => e.code)
+    const elapsed = performance.now() - started
+    const snap = cat.snapshot()
+    check(result === 'SERVER' && calls === 2 && ensures === 1 && elapsed < 300
+      && snap.status === 'failed' && snap.failure === 'timeout' && snap.complete === false && snap.fresh === false && snap.visibleRows.length === 0,
+    'B11 hung Agent refresh is bounded by total wait budget, returns SERVER, and publishes no stale model',
+    JSON.stringify({ result, calls, ensures, elapsed: Math.round(elapsed), status: snap.status, failure: snap.failure }))
+    release()
+    await sleep(15)
+    check(cat.snapshot().status !== 'ready' && cat.snapshot().fresh === false,
+      'B11 late response after budget timeout does not commit as fresh complete', JSON.stringify(cat.snapshot()))
+  }
+  // Caller cancellation during Agent wait propagates AbortError, aborts the owned refresh, and leaves no stale proof.
+  {
+    let calls = 0
+    let ensures = 0
+    let rpcSignal
+    const server = new FakeServer({ requestHook: async (_srv, _params, _n, signal) => {
+      calls += 1
+      if (calls === 1) return { data: [fullRow('a')], nextCursor: null }
+      rpcSignal = signal
+      await new Promise((resolve, reject) => {
+        const onAbort = () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
+        if (signal?.aborted) onAbort()
+        else signal?.addEventListener('abort', onAbort, { once: true })
+      })
+      return { data: [fullRow('a')], nextCursor: null }
+    } })
+    const cat = model(() => source(server), () => 30, { sharedBudgetMs: () => 500, defaultWaitMs: () => 500 })
+    await cat.refresh()
+    await sleep(40)
+    const agent = mkAgent(server, cat, mkRuntime(server, { ensureServer: async () => { ensures += 1; return server }, catalogWaitMs: () => 500 }))
+    const ac = new AbortController()
+    const pending = agent.resolveModel('agent', 'a', ac.signal).then(m => m.id, e => ({ name: e.name, code: e.code }))
+    await sleep(15)
+    ac.abort()
+    const outcome = await Promise.race([pending, sleep(150).then(() => 'waiting')])
+    await sleep(10)
+    const snap = cat.snapshot()
+    check(outcome?.name === 'AbortError' && outcome?.code !== 'MODEL_UNSUPPORTED' && outcome?.code !== 'SERVER'
+      && calls === 2 && ensures === 1 && rpcSignal?.aborted === true
+      && snap.fresh === false && snap.status !== 'ready',
+    'B11 Agent wait cancellation returns AbortError, aborts its owned refresh RPC, and never confirms a stale model',
+    JSON.stringify({ outcome, calls, ensures, rpcAborted: rpcSignal?.aborted, status: snap.status, fresh: snap.fresh }))
+  }
+  // Partial remains unconfirmed and does not launch an uncontrolled extra refresh from resolveModel.
+  {
+    let calls = 0
+    const server = new FakeServer({ requestHook: async () => { calls += 1; return { data: [fullRow('a')], nextCursor: 'loop' } } })
+    const cat = model(() => source(server), () => 60_000, { sharedBudgetMs: () => 1000, defaultWaitMs: () => 1000 })
+    await cat.refresh()
+    const agent = mkAgent(server, cat, mkRuntime(server, { catalogWaitMs: () => 1000 }))
+    const before = calls
+    const outcome = await agent.resolveModel('agent', 'a').then(m => m.id, e => e.code)
+    check(outcome === 'SERVER' && calls === before && cat.snapshot().status === 'partial' && cat.snapshot().fresh === false,
+      'B11 leaves partial catalogue refused as SERVER without bypassing B3 retry policy',
+      JSON.stringify({ outcome, calls, before, status: cat.snapshot().status, fresh: cat.snapshot().fresh }))
+  }
+  // Source switch while Agent wait is starting: never confirm the old source's stale rows.
+  {
+    const realNow = Date.now
+    let now = 1_000_000
+    Date.now = () => now
+    try {
+      let callsA = 0
+      let callsB = 0
+      const serverA = new FakeServer({ requestHook: async () => { callsA += 1; return { data: [fullRow('a')], nextCursor: null } } })
+      const serverB = new FakeServer({ requestHook: async () => { callsB += 1; return { data: [fullRow('new')], nextCursor: null } } })
+      let currentSource = source(serverA, 1, 'inst-switch')
+      const cat = model(() => currentSource, () => 60_000, { sharedBudgetMs: () => 2000, defaultWaitMs: () => 2000 })
+      await cat.refresh()
+      now += 60_000
+      let ensures = 0
+      const agent = mkAgent(serverA, cat, mkRuntime(serverA, {
+        ensureServer: async () => {
+          ensures += 1
+          currentSource = source(serverB, 2, 'inst-switch')
+          cat.invalidate()
+          return serverB
+        },
+        catalogWaitMs: () => 500,
+      }))
+      const result = await agent.resolveModel('agent', 'new').then(m => m.id, e => e.code)
+      const snap = cat.snapshot()
+      check(result === 'new' && ensures === 1 && callsA === 1 && callsB === 1 && snap.sourceEpoch === 2
+        && snap.status === 'ready' && snap.fresh === true && snap.visibleRows.map(r => r.id).join(',') === 'new'
+        && cat.resolve('p', 'a') === undefined,
+      'B11 source switch during Agent refresh waits for the new source and never confirms old stale rows',
+      JSON.stringify({ result, ensures, callsA, callsB, sourceEpoch: snap.sourceEpoch, status: snap.status, rows: snap.visibleRows.map(r => r.id) }))
+    } finally { Date.now = realNow }
+  }
 }
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)
 process.exitCode = failed === 0 ? 0 : 1

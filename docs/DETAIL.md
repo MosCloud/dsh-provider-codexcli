@@ -112,10 +112,17 @@ no OAuth window, no second credential store, no separate refresh cycle.
   reasoning are omitted. Limits are 50 steps, 256 characters per label and 64 KiB per DSH
   turn. Missing/corrupt storage or a failed read degrades only the summary; answer,
   finish, binding and session recovery are unaffected.
-- **Images and files do not reach the model as such.** This route declares text
-  only, so an attachment arrives as the placeholder text the harness assembles for
-  it (a name and a read-only path), not as image bytes. A message that carries
-  nothing but an attachment is refused with an error rather than answered.
+- **Images and files reach the model only as host-assembled text.** This route sends
+  text blocks only and never forwards image or file bytes. Catalogue-resolved models
+  declare `inputModalities: ["text"]`, so the harness replaces images with
+  `[image omitted because this model accepts text only; ...]` and files with a handle
+  naming the file, its size/hash and a read-only path when the host can resolve one
+  (otherwise a limitation message). A message left with only such placeholder text is
+  sent as text, not rejected. Unknown/manual Work model ids currently omit that modality
+  declaration: the harness leaves image blocks unprojected, so mixed messages drop
+  images and pure-image messages fail `INVALID_REQUEST`, while pure files still use the
+  file handle. Unifying the fallback declaration and accepting placeholder-only prompts
+  (08b) remain pending product confirmation.
 - **Sampling knobs do not exist.** The CLI protocol has no `temperature`,
   `top_p`, `max_tokens` or `stop`, so those request fields are inert here.
 - **Reasoning is not surfaced here.** The CLI protocol carries reasoning items;
@@ -336,7 +343,7 @@ read-only states. The Profile switch, CLI input and model group carry per-instan
   (6 s total by default). The 6 s bounds how long the settings read waits, not a guarantee
   that the CLI starts within 6 s; on timeout the read reports catalogue failure and a later
   call may retry.
-- **06c catalogue discovery without synthetic ghost rows.** A healthy CLI with no intersection between the real catalogue V and the enabled scope E now publishes `[]` rather than fabricating setting ids as available rows. Work exact resolution still accepts an allowed unknown id; Agent stays strict and its public catalogue stays empty. Settings keeps historical selected ids visible as unavailable/unconfirmed and lets the user enable a real confirmed model and then remove history; it never auto-normalizes to `[]` from history removal. 08b text-only capability declaration/host placeholder behavior is pending explicit product acceptance.
+- **06c catalogue discovery without synthetic ghost rows.** A healthy CLI with no intersection between the real catalogue V and the enabled scope E now publishes `[]` rather than fabricating setting ids as available rows. Work exact resolution still accepts an allowed unknown id; Agent stays strict and its public catalogue stays empty. Settings keeps historical selected ids visible as unavailable/unconfirmed and lets the user enable a real confirmed model and then remove history; it never auto-normalizes to `[]` from history removal. 08b placeholder-only acceptance and unified text-only declaration for manual/unknown Work ids remain pending product confirmation; known catalogue models already declare text-only and use host placeholders.
 - **8R-C cutover gate.** Real isolated Chrome (same-context tabs and independent contexts) and mixed-version tests are required before closing 06b/02; see `docs/CUTOVER-RUNBOOK.md`. Until browser evidence is executed, the controlled-cutover gate remains open.
 - **8R-A owner-only read-only catalogue Remote.** `codexCliCatalog.read` returns `{protocolVersion:1,snapshot}` from the current in-memory `CatalogSnapshot` only: it never spawns/refreshes/reads files and exposes no path, child, cursor, stderr or unknown fields. Authorization positively checks the actual call invocation (`this.ctx.invocation`), owner principal, service/namespace/method and empty arguments before any catalog getter; missing invocation, guests, malformed/extra arguments and cancellation are refused with zero snapshot reads. Duplicate active instances per context are rejected; disposed instances refuse reads. Service construction is independent of Agent routes/storage and of Typert availability; Gateway/resource policies remain host-owned.
 - **Pagination and V/E/C separation (Step 7 kernel).** Catalogue refresh keeps the fixed 20-page hard limit (30 s shared budget): only an explicit `nextCursor:null` on or before page 20 closes complete; a further cursor on page 20 leaves `partial` and page 21 is never requested; missing/blank/non-string/repeated cursors, bad rows, conflicts and legacy `models`-only pages never grant complete evidence. Empty middle pages with explicit cursors are followed. Pure helpers in the settings kernel separate V (complete visible rows, keyed by wire `model`), E (settings `[]` = all, explicit lists including historical ghost ids; invalid values never collapse to all) and C=V∩E; complete empty/all-hidden snapshots do not authorize range conversion. Enable/disable proofs bind action, target id, baseline, instance, routes, source epoch, snapshot generation and freshness, and are revalidated on first write, conflict retry and manual retry. Production 8S UI stays read-only; the actual settings-page bidirectional integration remains Step 8R.
@@ -351,11 +358,17 @@ read-only states. The Profile switch, CLI input and model group carry per-instan
   clear a newer task. The shared `CatalogSnapshot` exposes routes from actual registered
   profiles, status (`not-ready/refreshing/ready/empty/all-hidden/partial/failed/stale`),
   `complete/fresh`, immutable visible rows (`id` is wire `model`, not a second alias) and fixed
-  failure codes, without binary paths/child/cursor/stderr. Step 6 only marks a single explicit
+  failure codes, without binary paths/child/cursor/stderr. `fresh` is only a complete-catalogue
+  validity flag: partial results remain displayable as `status:'partial'`, `complete:false`,
+  `fresh:false` while their attempt is recent, never extend the complete TTL and are retried
+  in the background with capped 15/30/60 s backoff (reset by complete success, source change
+  and invalidation; explicit refresh bypasses backoff). Step 6 only marks a single explicit
   `nextCursor:null` page with valid full metadata complete; complex pagination stays partial for
   Step 7. Adapter reads require a fresh complete snapshot for pending-refresh proof; Agent
-  unavailable/incomplete catalog returns a SERVER-style catalogue error instead of treating
-  the model as confirmed-absent, while an explicitly switched-off model stays `MODEL_UNSUPPORTED`.
+  stale non-empty or refreshing caches trigger/join a same-source refresh within the shared
+  wait budget and partial/unavailable catalogues return a SERVER-style catalogue error instead
+  of treating the model as confirmed-absent, while an explicitly switched-off model stays
+  `MODEL_UNSUPPORTED` and is rechecked after any wait.
 - **One DSH session stays one conversation.** The route keeps its thread binding after
   the conversation goes quiet: the next turn resumes that same codex thread instead of
   starting a second one, so the Codex app shows one conversation and the prompt prefix

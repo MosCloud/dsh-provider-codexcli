@@ -46,7 +46,7 @@ class PagedServer {
   const catalog = new ModelCatalog(() => sourceOf(server), () => 60_000, { sharedBudgetMs: () => 5000, defaultWaitMs: () => 5000 })
   const ok = await catalog.refresh()
   const snap = catalog.snapshot()
-  check(ok === false && snap.status === 'partial' && snap.complete === false && snap.fresh === true
+  check(ok === false && snap.status === 'partial' && snap.complete === false && snap.fresh === false
     && snap.visibleRows.map(r => r.id).join(',') === 'a,b' && server.calls.length === 20 && !server.calls.includes('c20'),
   '21st-page visible c is unread: partial after exactly 20 RPCs, never fetch page 21', JSON.stringify({ snap, calls: server.calls.length }))
   // truncated `[a]` enable b: explicit [a,b] at most, never []
@@ -87,7 +87,7 @@ class PagedServer {
     const server = new PagedServer(pages)
     const catalog = new ModelCatalog(() => sourceOf(server), () => 60_000, { sharedBudgetMs: () => 5000, defaultWaitMs: () => 5000 })
     const ok = await catalog.refresh(); const snap = catalog.snapshot()
-    check(ok === false && snap.status === 'partial' && snap.complete === false && server.calls.length === expectedCalls,
+    check(ok === false && snap.status === 'partial' && snap.complete === false && snap.fresh === false && server.calls.length === expectedCalls,
       `${label}: incomplete partial with bounded RPCs`, JSON.stringify({ ok, status: snap.status, complete: snap.complete, calls: server.calls.length }))
   }
   // Same key metadata conflict across pages, visible/hidden conflict across pages.
@@ -98,7 +98,7 @@ class PagedServer {
     const server = new PagedServer(pages)
     const catalog = new ModelCatalog(() => sourceOf(server), () => 60_000, { sharedBudgetMs: () => 5000, defaultWaitMs: () => 5000 })
     const ok = await catalog.refresh(); const snap = catalog.snapshot()
-    check(ok === false && snap.status === 'partial' && snap.complete === false, `${label}: marked partial/non-confirmed`, JSON.stringify(snap))
+    check(ok === false && snap.status === 'partial' && snap.complete === false && snap.fresh === false, `${label}: marked partial/non-confirmed`, JSON.stringify(snap))
   }
   // Empty first/middle/last with explicit null are complete if rows valid.
   const server = new PagedServer({ '': { data: [], nextCursor: 'p2' }, p2: { data: [row('a')], nextCursor: 'p3' }, p3: { data: [], nextCursor: null } })
@@ -335,6 +335,131 @@ function makeController(catalog, host, extra = {}) {
     `real old-complete -> new ${variant}: initial ready asserted, switch occurs after toggle queue, proof invalidated with models-context-changed and zero write`,
     JSON.stringify({ newStatus: newSnap.status, mutates: h.mutates, err: ctl2.getState().errors.models }))
     ctl2.dispose()
+  }
+}
+// 8. Partial freshness/retry/backoff (06b/B3): partial is display-only and never freezes the complete TTL.
+{
+  const realNow = Date.now
+  let now = 1_000_000
+  Date.now = () => now
+  try {
+    let mode = 'loop'
+    let epoch = 1
+    let calls = 0
+    const server = {
+      running: true,
+      async request(method) {
+        if (method !== 'model/list') throw new Error(`unexpected ${method}`)
+        calls += 1
+        if (mode === 'loop') return { data: [row('a')], nextCursor: 'loop' }
+        if (mode === 'ready') return { data: [row('a'), row('b')], nextCursor: null }
+        return { data: [row('a')], nextCursor: null }
+      },
+    }
+    const retrySource = () => ({ instanceId: 'inst-retry', configuredBin: 'codex', sourceEpoch: epoch, server, routes: [{ provider: 'codex-cli-work', mode: 'chat' }] })
+    const cat = new ModelCatalog(retrySource, () => 60_000, { sharedBudgetMs: () => 5000, defaultWaitMs: () => 5000 })
+    const ok = await cat.refresh()
+    let snap = cat.snapshot()
+    check(ok === false && snap.status === 'partial' && snap.complete === false && snap.fresh === false && snap.visibleRows.map(r => r.id).join(',') === 'a',
+      'partial result stays displayable but is never fresh/complete proof', JSON.stringify({ ok, status: snap.status, complete: snap.complete, fresh: snap.fresh, rows: snap.visibleRows.map(r => r.id) }))
+    const sets = catalogSets(snap, ['a', 'b'])
+    check(sets.complete === false && sets.usableForConversion === false && catalogInfoFromSnapshot(snap).full === false,
+      'partial rows never authorize range conversion while displayable', JSON.stringify({ sets, info: catalogInfoFromSnapshot(snap) }))
+    const afterPartial = calls
+    now += 14_999
+    await cat.refreshIfStale()
+    check(calls === afterPartial && cat.snapshot().status === 'partial' && cat.snapshot().fresh === false,
+      'background refresh waits for the first 15s partial backoff', JSON.stringify({ elapsed: 14_999, calls, status: cat.snapshot().status }))
+    mode = 'ready'
+    now += 1
+    await cat.refreshIfStale()
+    snap = cat.snapshot()
+    check(calls === afterPartial + 1 && snap.status === 'ready' && snap.complete === true && snap.fresh === true && snap.visibleRows.map(r => r.id).join(',') === 'a,b',
+      'first background retry at 15s recovers a partial catalogue to fresh complete', JSON.stringify({ calls, status: snap.status, fresh: snap.fresh, rows: snap.visibleRows.map(r => r.id) }))
+    // Consecutive incomplete attempts back off 15 -> 30 -> 60 -> 60; complete resets.
+    mode = 'loop'
+    const t1 = now
+    await cat.refresh()
+    check(cat.snapshot().status === 'partial' && cat.snapshot().fresh === false,
+      'explicit refresh can produce display-only partial after complete evidence', JSON.stringify(cat.snapshot()))
+    let c = calls
+    now = t1 + 15_000
+    await cat.refreshIfStale()
+    check(calls === c + 2 && cat.snapshot().status === 'partial', 'first consecutive partial retry is due after 15s', JSON.stringify({ calls, status: cat.snapshot().status }))
+    c = calls
+    const afterSecond = now
+    now = afterSecond + 29_999
+    await cat.refreshIfStale()
+    check(calls === c, 'second consecutive partial failure is not retried before 30s', JSON.stringify({ elapsed: 29_999, calls }))
+    now = afterSecond + 30_000
+    await cat.refreshIfStale()
+    check(calls === c + 2, 'second consecutive partial retry is due at 30s', JSON.stringify({ calls }))
+    c = calls
+    const afterThird = now
+    now = afterThird + 59_999
+    await cat.refreshIfStale()
+    check(calls === c, 'third consecutive partial failure waits the 60s cap', JSON.stringify({ elapsed: 59_999, calls }))
+    now = afterThird + 60_000
+    await cat.refreshIfStale()
+    check(calls === c + 2, 'bounded backoff caps at 60s for later partial failures', JSON.stringify({ calls }))
+    c = calls
+    const afterFourth = now
+    now = afterFourth + 59_999
+    await cat.refreshIfStale()
+    check(calls === c, 'cap remains 60s without unbounded growth', JSON.stringify({ elapsed: 59_999, calls }))
+    now = afterFourth + 60_000
+    mode = 'ready'
+    await cat.refreshIfStale()
+    snap = cat.snapshot()
+    check(calls === c + 1 && snap.status === 'ready' && snap.fresh === true, 'recovery after capped backoff returns fresh complete evidence', JSON.stringify({ calls, status: snap.status }))
+    // Complete success resets the schedule back to the initial 15s delay.
+    mode = 'loop'
+    await cat.refresh()
+    c = calls
+    now += 15_000
+    mode = 'ready'
+    await cat.refreshIfStale()
+    check(calls === c + 1 && cat.snapshot().status === 'ready' && cat.snapshot().fresh === true,
+      'complete success resets partial backoff to the initial 15s delay', JSON.stringify({ calls, status: cat.snapshot().status }))
+    // Explicit refresh bypasses a pending background backoff.
+    mode = 'loop'
+    await cat.refresh()
+    c = calls
+    mode = 'ready'
+    now += 1
+    const explicit = await cat.refresh()
+    check(explicit === true && calls === c + 1 && cat.snapshot().status === 'ready' && cat.snapshot().fresh === true,
+      'explicit refresh ignores pending background backoff and recovers immediately', JSON.stringify({ explicit, calls }))
+    // Source epoch change clears old partial backoff and refreshes the new source immediately.
+    mode = 'loop'
+    await cat.refresh()
+    epoch += 1
+    mode = 'ready'
+    const cBefore = calls
+    now += 1
+    await cat.refreshIfStale()
+    snap = cat.snapshot()
+    check(calls === cBefore + 1 && snap.status === 'ready' && snap.sourceEpoch === epoch && snap.fresh === true,
+      'source/epoch change clears old partial backoff and immediately refreshes the new source', JSON.stringify({ calls, status: snap.status, epoch: snap.sourceEpoch }))
+    // Invalidate clears retry schedule for the same source.
+    mode = 'loop'
+    await cat.refresh()
+    c = calls
+    mode = 'ready'
+    cat.invalidate()
+    now += 1
+    await cat.refreshIfStale()
+    check(calls === c + 1 && cat.snapshot().status === 'ready' && cat.snapshot().fresh === true,
+      'invalidate clears partial retry schedule and forces a fresh complete attempt', JSON.stringify({ calls, status: cat.snapshot().status }))
+    // Expired partial display rows become stale instead of staying fresh forever.
+    mode = 'loop'
+    await cat.refresh()
+    now += 60_000
+    snap = cat.snapshot()
+    check(snap.status === 'stale' && snap.fresh === false && snap.complete === false && snap.visibleRows.length === 0,
+      'expired partial attempt hides display rows and reports stale, not fresh', JSON.stringify({ status: snap.status, fresh: snap.fresh, rows: snap.visibleRows.length }))
+  } finally {
+    Date.now = realNow
   }
 }
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)

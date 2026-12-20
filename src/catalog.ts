@@ -202,10 +202,20 @@ const sameLegacyServer = (a: CatalogSource | undefined, b: CatalogSource | undef
 const sourceAlive = (source: CatalogSource): boolean =>
   source.server !== undefined && (source.server as { running?: boolean }).running !== false
 
+/** Bounded background retry spacing for incomplete/unverifiable catalogue attempts. */
+const PARTIAL_RETRY_BASE_MS = 15_000
+const PARTIAL_RETRY_MAX_MS = 60_000
+
 /** Cached catalog with a TTL and explicit source/epoch/generation identity. */
 export class ModelCatalog {
   private entries: readonly CatalogEntry[] = []
+  /** Timestamp of the latest complete success; never extended by a partial result. */
   private loadedAt = 0
+  /** Timestamp of the latest parsed attempt (complete or partial) for display expiry. */
+  private attemptedAt = 0
+  /** Next due background retry after incomplete/failed attempts. */
+  private nextRetryAt = 0
+  private nonCompleteAttempts = 0
   private inflight: RefreshTask | undefined
   private snapshotGeneration = 0
   private lastFailure: CatalogFailureCode | undefined
@@ -247,6 +257,9 @@ export class ModelCatalog {
   private historyOnly(): void {
     this.entries = []
     this.loadedAt = 0
+    this.attemptedAt = 0
+    this.nextRetryAt = 0
+    this.nonCompleteAttempts = 0
     this.lastComplete = false
     this.lastVisibleRows = []
     this.lastRoutes = []
@@ -301,27 +314,49 @@ export class ModelCatalog {
     if (this.entries.length === 0 && !this.lastCompleteAfterRefresh && !this.lastAttemptCompleted) {
       return { ...base, status: 'not-ready', complete: false, fresh: false, visibleRows: [] }
     }
-    const fresh = this.loadedAt > 0 && Date.now() - this.loadedAt < this.ttlMs()
-    if (!fresh) {
+    if (!this.lastCompleteAfterRefresh) {
+      const attemptFresh = this.lastAttemptCompleted && this.attemptedAt > 0
+        && Date.now() - this.attemptedAt < this.ttlMs()
+      if (attemptFresh) {
+        return { ...base, status: 'partial', complete: false, fresh: false, visibleRows: immutableRows(this.lastVisibleRows) }
+      }
       return { ...base, status: 'stale', complete: false, fresh: false, visibleRows: [] }
     }
-    if (this.lastCompleteAfterRefresh && this.lastVisibleRows.length === 0) {
+    const completeFresh = this.loadedAt > 0 && Date.now() - this.loadedAt < this.ttlMs()
+    if (!completeFresh) {
+      return { ...base, status: 'stale', complete: false, fresh: false, visibleRows: [] }
+    }
+    if (this.lastVisibleRows.length === 0) {
       const status: CatalogStatus = this.lastSawRows ? 'all-hidden' : 'empty'
       return { ...base, status, complete: true, fresh: true, visibleRows: [] }
-    }
-    if (!this.lastCompleteAfterRefresh) {
-      return { ...base, status: 'partial', complete: false, fresh: true, visibleRows: immutableRows(this.lastVisibleRows) }
     }
     return { ...base, status: 'ready', complete: true, fresh: true, visibleRows: immutableRows(this.lastVisibleRows) }
   }
 
   async refreshIfStale(): Promise<void> {
     if (this.isFresh()) return
+    const now = Date.now()
+    if (this.inflight === undefined && this.sourceMatchesLast() && this.nextRetryAt > now) return
     await this.refresh(undefined, { background: true })
   }
 
   private isFresh(): boolean {
-    return this.sourceMatchesLast() && this.loadedAt > 0 && Date.now() - this.loadedAt < this.ttlMs()
+    return this.sourceMatchesLast() && this.lastCompleteAfterRefresh === true
+      && this.loadedAt > 0 && Date.now() - this.loadedAt < this.ttlMs()
+  }
+
+  private noteIncompleteAttempt(now: number): void {
+    this.attemptedAt = now
+    this.nonCompleteAttempts = Math.min(this.nonCompleteAttempts + 1, 16)
+    const delay = Math.min(PARTIAL_RETRY_MAX_MS, PARTIAL_RETRY_BASE_MS * (2 ** (this.nonCompleteAttempts - 1)))
+    this.nextRetryAt = now + delay
+  }
+
+  private noteCompleteAttempt(now: number): void {
+    this.attemptedAt = now
+    this.loadedAt = now
+    this.nonCompleteAttempts = 0
+    this.nextRetryAt = 0
   }
 
   /** Drop cached data; invalidate old proof even for the same source. */
@@ -357,6 +392,7 @@ export class ModelCatalog {
       this.lastRoutes = (task.source.routes ?? []).map(route => ({ ...route }))
       this.lastCompleteAfterRefresh = false
       this.lastAttemptCompleted = false
+      this.noteIncompleteAttempt(Date.now())
     }
     if (!task.controller.signal.aborted) task.controller.abort(Object.assign(new Error(reason), { name: 'AbortError' }))
   }
@@ -538,13 +574,16 @@ export class ModelCatalog {
       if (!rowsValid) complete = false
       if (Date.now() > deadline) throw Object.assign(new Error('catalog refresh budget exhausted'), { code: 'CATALOG_TIMEOUT' })
       if (!taskIsCurrent()) return false
+      const now = Date.now()
+      const isComplete = complete && explicitEnd && rowsValid && !conflict
       this.lastSource = source
       this.lastRoutes = (source.routes ?? []).map(route => ({ ...route }))
       this.lastVisibleRows = visibleRows
       this.lastSawRows = sawRows
-      this.lastCompleteAfterRefresh = complete && explicitEnd && rowsValid && !conflict
+      this.lastCompleteAfterRefresh = isComplete
       this.lastAttemptCompleted = true
-      this.loadedAt = Date.now()
+      if (isComplete) this.noteCompleteAttempt(now)
+      else this.noteIncompleteAttempt(now)
       this.entries = visibleEntries
       this.lastComplete = this.lastCompleteAfterRefresh
       this.lastFreshSource = { instanceId: source.instanceId, sourceEpoch: source.sourceEpoch, configuredBin: source.configuredBin }
@@ -558,6 +597,7 @@ export class ModelCatalog {
       this.lastRoutes = (source.routes ?? []).map(route => ({ ...route }))
       this.lastCompleteAfterRefresh = false
       this.lastAttemptCompleted = false
+      this.noteIncompleteAttempt(Date.now())
       return false
     }
   }
