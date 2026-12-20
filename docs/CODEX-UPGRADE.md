@@ -210,7 +210,7 @@ Residual / untested: <environment or budget limits>
 - `probe/scripts/9b-upgrade-compat-check.mjs` — 受维护的真实流式回合/落盘/归组探针；`--self-test` 无副作用，`--live --authorized-by ID --budget-turns N` 才进入显式授权/来源/隔离预检并在通过后调用模型。
 - `probe/scripts/i7-idle-resume-check.mjs` — 受维护的真实 idle 恢复探针；只接受显式授权 `--live --authorized-by ID --budget-turns N`，预算≥2且硬上限2个小回合。
 - `scripts/check-upgrade-tools.mjs` — `verify` 中的无推理维护检查：检查 smoke 语法、导入帮助入口并跑 9b self-test，防止脚本再次悄悄失效。
-- `scripts/candidate-evidence.mjs` — `candidate:check` 前检与收尾都拒绝 `skip-worktree`/`assume-unchanged` 等隐藏索引状态，逐字节对照工作树所有跟踪文件与 `HEAD` blob，并核对 tgz 内跟踪文件与 `HEAD`；未跟踪文件仍由 `git status` 拒绝。
+- `scripts/candidate-evidence.mjs` — `candidate:check` 前检与收尾都拒绝 `skip-worktree`/`assume-unchanged` 等隐藏索引状态，逐字节对照工作树所有跟踪文件与 `HEAD` blob，并核对 tgz 内跟踪文件与 `HEAD`；未跟踪文件仍由 `git status` 拒绝。 仓库以 `.gitattributes` 的 `* text=auto eol=lf`（以及 `*.tgz -text`）固定跟踪文本为 LF，故 `core.autocrlf=true/core.eol=crlf` 的干净检出与 LF 检出逐字节一致、候选 tgz 相同（对已有克隆需重新检出或按新属性取得 LF 文件）。
 - `scripts/check-versions.mjs` — 模式参数 `--offline`/`--host`/`--cli` 互斥，冲突或重复及 `--strict-runtime` 与非宿主层组合直接打印冲突并退出 2，不进行宿主发现也不打印通过。
 - `docs/DECISIONS-round2.md` / `docs/FIX-LOG.md` / `docs/CHANGELOG.md` — 规则、历史决策与版本变更记录；操作步骤以本手册为准。
 
@@ -232,7 +232,7 @@ U2b manifest binds baseline/candidate SHAs, candidate binary realpath/version/so
 
 ## 候选宿主评估与正式采用（D1c）
 
-1. **识别**：显式 `--candidate-host --expected-version <exact> --install-dir <absolute>` 与 `DSH_BIN`，共享 `resolveDshRuntimeSource` 证明 launcher/entry/root/modules 同源。
+1. **识别**：显式 `--candidate-host --expected-version <exact> --install-dir <absolute>` 与 `DSH_BIN`，共享 `resolveDshRuntimeSource` 证明 launcher/entry/root/modules 同源；Desktop launcher 仅接受规范符号链接解析前导后的物理 `resources` 命令（或双引号相对根）、直接或 `uname` Linux/default 双分支宿主 executable、规范 entry 回退与显式 `"$entry"` 传参，任何跨安装重定向/前缀/额外赋值在零执行前拒绝。
 2. **比较**：候选版本与正式清单不同仅逐项记录差异（包版本、engines、runtime 字节漂移），输出 `CANDIDATE REVIEW`/`CANDIDATE EVIDENCE`，`formalCompatibility:false`、`adoptionEligible:false`。硬失败（缺包/入口/导出、加载或关键行为失败、归档损坏、降版、strict 漂移）不能被 REVIEW 吞掉。
 3. **评审**：候选差异只是待审项，不输出正式兼容通过；正式模式继续以 `verified-compat.json` 基线拒绝非基线宿主。
 4. **联测**：合成 fixture 结果由实际证据来源（fixture/real/unknown）标注；合成业务失败必须非零并记录 FAIL，不能作为采用依据。

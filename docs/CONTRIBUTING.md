@@ -36,5 +36,5 @@ node scripts/check-probe-index.mjs
 
 - 默认验证分层：`npm run verify -- --offline`；`--host` 增加隔离宿主/g0 `--fake-path` 假进程臂；`--cli` 的真实 e0、`--live/--full` 的真实生命周期仍显式 BLOCKED/NOT RUN，直到共同选型门与授权前置完成。
 - `--list` 显示稳定 ID、层、依赖与 BLOCKED 责任；`--help` 启动零子进程。完整 verify 不是零模型调用，未获明确授权不要执行真实 live。
-- 候选态使用独立 `npm run candidate:check -- --expected-sha <完整SHA> --output-dir <仓库外新目录>`（`scripts/candidate-evidence.mjs`；与 D1c 的宿主评估不同名）：候选必须干净 Git、指定完整 SHA、先只读校验再独立空 outDir 对照，再执行构建/类型检查/选定离线探针子集（完整 verify --offline 层另标 NOT_RUN）并生成实际 tgz SHA-256 与包清单；换 SHA 或 tgz 后受影响证据重核。候选构建通过仅表示 **CANDIDATE BUILD PASS**，不等于发布批准。
+- 候选态使用独立 `npm run candidate:check -- --expected-sha <完整SHA> --output-dir <仓库外新目录>`（`scripts/candidate-evidence.mjs`；与 D1c 的宿主评估不同名）：候选必须干净 Git、指定完整 SHA、先只读校验再独立空 outDir 对照，再执行构建/类型检查/选定离线探针子集（完整 verify --offline 层另标 NOT_RUN）并生成实际 tgz SHA-256 与包清单；换 SHA 或 tgz 后受影响证据重核。仓库 `.gitattributes` 固定跟踪文本为 LF，`core.autocrlf=true/core.eol=crlf` 的干净检出同样可生成候选且 tgz 与 LF 检出相同。候选构建通过仅表示 **CANDIDATE BUILD PASS**，不等于发布批准。
 - 交付说明写实际修改、验证命令与结果、NOT RUN/BLOCKED 项及证据路径；不要宣称未运行的门禁通过。

@@ -79,6 +79,69 @@ try {
     const badOrder = dualFixture('Dual-BadOrder', 'BAD'); writeFileSync(badOrder.bin, `#!/bin/sh\n# dsh-purge cli entry begin\nresources="\${0%/*}/../../.."\nentry="$resources/app/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js"\nentry="$resources/app.asar.unpacked/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js"\n[ -f "$entry" ] || exit 1\n# dsh-purge cli entry end\nexec "$entry" "$@"\n`); chmodSync(badOrder.bin, 0o755)
     check(errReason(() => resolveDshRuntimeSource({ bin: badOrder.bin, installDir: badOrder.appRoot, expectedVersion: ver })) === 'unprovable-entry', 'multiple entry assignments without a provable fallback condition are refused as unprovable')
   }
+  {
+    const realTemplate = `#!/bin/sh
+# Run the installed CLI without changing the invoking shell or working directory.
+set -e
+launcher=$0
+while [ -L "$launcher" ]; do
+  directory=$(CDPATH= cd -- "$(dirname -- "$launcher")" && pwd -P)
+  target=$(readlink "$launcher")
+  case "$target" in
+    /*) launcher=$target ;;
+    *) launcher=$directory/$target ;;
+  esac
+done
+resources=$(CDPATH= cd -- "$(dirname -- "$launcher")/../../.." && pwd -P)
+case "$(uname -s)" in
+  Linux) executable="$resources/../deepseek-harness" ;;
+  *) executable="$resources/../MacOS/DeepSeek Harness" ;;
+esac
+# dsh-purge cli entry begin
+entry="$resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js"
+if [ ! -f "$entry" ]; then entry="$resources/app.asar.unpacked/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js"; fi
+if [ ! -f "$entry" ]; then entry="$resources/app/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js"; fi
+# dsh-purge cli entry end
+ELECTRON_RUN_AS_NODE=1 exec "$executable" --expose-internals "$entry" "$@"
+`
+    const realFixture = (name, label) => {
+      const base = join(T, 'RealTemplate', name); const resources = join(base, 'Contents/Resources'); const appRoot = join(resources, 'app/dsh'); const modules = join(appRoot, 'node_modules/@deepseek-ai')
+      for (const pkg of ['dsh', 'dsh-llm', 'dsh-agent-preset', 'dsh-base', 'dsh-headless', 'dsh-sdk-protocol']) { const dir = join(modules, pkg); mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'package.json'), JSON.stringify({ version: ver })) }
+      const entry = join(modules, 'dsh-desktop-host/lib/cli.js'); mkdirSync(dirname(entry), { recursive: true }); const mark = join(base, `ran-${label}`)
+      writeFileSync(entry, `#!/bin/sh\necho "cli ${label}" >> ${JSON.stringify(mark)}\necho ${ver}\n`); chmodSync(entry, 0o755)
+      const exe = join(base, 'Contents/MacOS/DeepSeek Harness'); mkdirSync(dirname(exe), { recursive: true })
+      writeFileSync(exe, `#!/bin/sh\necho "exe ${label}" >> ${JSON.stringify(mark)}\nshift\nexec "$@"\n`); chmodSync(exe, 0o755)
+      const bin = join(resources, 'runtime/cli/bin/dsh'); mkdirSync(dirname(bin), { recursive: true })
+      return { base, resources, appRoot, entry, exe, bin, mark }
+    }
+    const ra = realFixture('A', 'A'); const rb = realFixture('B', 'B')
+    const runReal = (content) => {
+      writeFileSync(ra.bin, content); chmodSync(ra.bin, 0o755); rmSync(ra.mark, { force: true }); rmSync(rb.mark, { force: true })
+      try { const result = resolveDshRuntimeSource({ bin: ra.bin, installDir: ra.appRoot, expectedVersion: ver }); return { result, ran: existsSync(ra.mark) ? readFileSync(ra.mark, 'utf8').trim().split('\n') : [], bRan: existsSync(rb.mark) } }
+      catch (e) { return { error: e instanceof DshSourceError ? e.reason : 'other', message: e.message, ran: existsSync(ra.mark) ? readFileSync(ra.mark, 'utf8').trim().split('\n') : [], bRan: existsSync(rb.mark) } }
+    }
+    const checkReal = (label, content, message = '') => { const r = runReal(content); check(r.error === 'unprovable-entry' && r.ran.length === 0 && !r.bRan, label, message || JSON.stringify({ error: r.error, message: r.message?.slice(0, 160), ran: r.ran, bRan: r.bRan })) }
+    const checkRealOk = (label, content) => { const r = runReal(content); check(r.result?.layout === 'desktop-separated' && r.result.installRoot === realpathSync(ra.appRoot) && r.result.entryRealpath === realpathSync(ra.entry) && JSON.stringify(r.ran) === '["exe A","cli A"]' && !r.bRan, label, JSON.stringify({ layout: r.result?.layout, root: r.result?.installRoot, entry: r.result?.entryRealpath, ran: r.ran, bRan: r.bRan, error: r.error, message: r.message?.slice(0, 160) })) }
+    const simpleResources = 'resources="${0%/*}/../../.."'
+    const directHost = 'executable="$resources/../MacOS/DeepSeek Harness"'
+    const realResourcesOnly = realTemplate.replace(/case "\$\(uname -s\)" in[^]*?esac/, directHost)
+    const realPlatformOnly = realTemplate.replace(/^resources=.*$/m, simpleResources)
+    checkRealOk('real rc.4 canonical template resolves A entry/root and executes only A', realTemplate)
+    checkRealOk('real resources command + direct host executable variant resolves only A', realResourcesOnly)
+    checkRealOk('simplified resources + real platform selection variant resolves only A', realPlatformOnly)
+    checkReal('real template launcher redirected to B is refused before executing B', realTemplate.replace('launcher=$0', `launcher="${rb.bin}"`))
+    checkReal('real template launcher overwritten after canonical loop is refused before executing B', realTemplate.replace(/^done$/m, `done\nlauncher="${rb.bin}"`))
+    checkReal('real template physical resources command redirected elsewhere is refused', realTemplate.replace(/^resources=.*$/m, `resources=$(CDPATH= cd -- "${rb.resources}" && pwd -P)`))
+    checkReal('real template missing canonical symlink prelude is refused', realTemplate.replace('launcher=$0\n', ''))
+    checkReal('real template direct executable pointing at B is refused before executing B', realResourcesOnly.replace(directHost, `executable="${rb.exe}"`))
+    checkReal('real template default platform arm pointing at B is refused before executing B', realTemplate.replace('*) executable="$resources/../MacOS/DeepSeek Harness" ;;', `*) executable="${rb.exe}" ;;`))
+    checkReal('real template Linux platform arm pointing at B is refused before executing B', realTemplate.replace('Linux) executable="$resources/../deepseek-harness" ;;', `Linux) executable="${rb.exe}" ;;`))
+    checkReal('real template extra executable assignment is refused', realTemplate.replace('*) executable="$resources/../MacOS/DeepSeek Harness" ;;', `*) executable="$resources/../MacOS/DeepSeek Harness" ;;\n  executable="${rb.exe}"`))
+    checkReal('real template missing all entry assignments is refused before executing B', realTemplate.replace(/^entry=.*$/gm, '').replace(/^if \[ ! -f "\$entry" \].*$/gm, ''))
+    checkReal('real template exec omitting explicit $entry is refused before executing B', realTemplate.replace('exec "$executable" --expose-internals "$entry" "$@"', 'exec "$executable" --expose-internals "$resources/app/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js" "$@"'))
+    checkReal('prefixed physical resources assignment is refused', realTemplate.replace(/^resources=.*$/m, (m) => `export ${m}`))
+    checkReal('marker/comment-only template spoof is refused before executing B', `#!/bin/sh\n# dsh-purge cli entry begin\n# resources=$(CDPATH= cd -- "$(dirname -- "$launcher")/../../.." && pwd -P)\n# entry="$resources/app/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js"\n# dsh-purge cli entry end\nexec "${rb.bin}" "$@"\n`)
+  }
   const v020 = spawnSync(process.execPath, [join(process.cwd(), 'probe/scripts/v020-agent-integration-check.mjs')], { cwd: process.cwd(), encoding: 'utf8', env: { PATH: `${dirname(process.execPath)}:/usr/bin:/bin:${join(realpathSync(A.root), 'bin')}`, HOME: T, DSH_HOME: join(T, 'home'), DSH_BIN: A.bin, DSH_INSTALL_DIR: B.root }, timeout: 20_000 })
   check(v020.status !== 0 && /belongs to install root|not declared|outside install root/.test(v020.stdout + v020.stderr) && !/headless|starting/i.test(v020.stdout), 'actual v020 entry refuses A+B before any headless setup', (v020.stdout + v020.stderr).slice(-300))
   const cv = spawnSync(process.execPath, [join(process.cwd(), 'scripts/check-versions.mjs'), '--host'], { cwd: process.cwd(), encoding: 'utf8', env: { ...process.env, DSH_BIN: A.bin, DSH_INSTALL_DIR: B.root }, timeout: 20_000 })

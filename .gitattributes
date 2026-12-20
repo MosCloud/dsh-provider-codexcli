@@ -1,5 +1,10 @@
+# Deterministic LF for the whole repository: tracked text files must check out
+# LF regardless of core.autocrlf/core.eol so clean checkouts match HEAD blob
+# bytes and candidate/release inputs are identical across platforms.
+* text=auto eol=lf
+*.tgz -text
+
 # Step 24A: deterministic LF for source, generated JS, probes, manifests and YAML.
-# README* intentionally stays untouched so existing CRLF files are not normalized.
 *.ts text eol=lf
 *.js text eol=lf
 *.mjs text eol=lf

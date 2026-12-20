@@ -61,20 +61,28 @@ function wrapperEntry(realBin, explicitRoot) {
   const execLines = activeText.split('\n').map(line => line.trim()).filter(line => /^(?:ELECTRON_RUN_AS_NODE=1\s+)?exec\s/.test(line))
   if (text.includes('# dsh-purge cli entry begin')) {
     // Recognized template must use the launcher variables, never an arbitrary exec target.
-    const hasTemplate = /entry="[^"]*app\.asar[^"/]*\/dsh\/node_modules\/@deepseek-ai\/dsh-desktop-host\/lib\/cli\.js"/.test(text)
-      || /entry="[^"]*app\.asar\.unpacked\/dsh\/node_modules\/@deepseek-ai\/dsh-desktop-host\/lib\/cli\.js"/.test(text)
-      || /entry="[^"]*app\/dsh\/node_modules\/@deepseek-ai\/dsh-desktop-host\/lib\/cli\.js"/.test(text)
+    const hasTemplate = /entry="[^"]*app\.asar[^"/]*\/dsh\/node_modules\/@deepseek-ai\/dsh-desktop-host\/lib\/cli\.js"/.test(activeText)
+      || /entry="[^"]*app\.asar\.unpacked\/dsh\/node_modules\/@deepseek-ai\/dsh-desktop-host\/lib\/cli\.js"/.test(activeText)
+      || /entry="[^"]*app\/dsh\/node_modules\/@deepseek-ai\/dsh-desktop-host\/lib\/cli\.js"/.test(activeText)
     const execLine = execLines.length === 1 ? execLines[0] : ''
     const directExec = /^exec\s+"\$entry"\s+"\$@"$/.test(execLine)
     const electronExec = /^ELECTRON_RUN_AS_NODE=1\s+exec\s+"\$executable"(?:\s+--expose-internals)?\s+"\$entry"\s+"\$@"$/.test(execLine)
     const execOk = directExec || electronExec
     if (!hasTemplate || !execOk) throw new DshSourceError('desktop launcher does not match the provable template/actual exec target', 'unprovable-entry')
     const resources = resolve(dirname(realBin), '../../..')
-    // Reject every resources assignment outside the single provable double-quoted template; shell accepts single quotes/unquoted forms that would make exec use another root.
-    for (const line of activeText.split('\n')) {
-      if (/^\s*[^#\n]*\bresources\s*=/.test(line) && !/^\s*resources="[^"]*"\s*$/.test(line)) throw new DshSourceError('desktop launcher resources assignment is not the provable template form', 'unprovable-entry')
+    const lines = activeText.split('\n')
+    const resourceAssignments = []
+    const physicalResourceLines = []
+    // Two provable resources forms: the quoted relative root used by test/simplified
+    // launchers, or the physical-root command used by the installed Desktop launcher.
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i]
+      if (!/\bresources\s*=/.test(line)) continue
+      const quoted = /^\s*resources="([^"]*)"\s*$/.exec(line)
+      if (quoted !== null) { resourceAssignments.push(quoted[1]); continue }
+      if (/^\s*resources=\$\(CDPATH= cd -- "\$\(dirname -- "\$launcher"\)\/\.\.\/\.\.\/\.\." && pwd -P\)\s*$/.test(line)) { physicalResourceLines.push(i); continue }
+      throw new DshSourceError('desktop launcher resources assignment is not the provable template form', 'unprovable-entry')
     }
-    const resourceAssignments = [...activeText.matchAll(/^\s*resources="([^"]*)"/gm)].map(match => match[1])
     for (const raw of resourceAssignments) {
       const expanded = raw
         .replaceAll('${0%/*}', dirname(realBin))
@@ -83,25 +91,67 @@ function wrapperEntry(realBin, explicitRoot) {
         throw new DshSourceError('desktop launcher resources assignment is not the provable template root', 'unprovable-entry')
       }
     }
-    if (electronExec) {
-      // Electron template must execute the host-owned executable and pass the verified entry explicitly.
-      const expectedExecutable = resolve(resources, '../MacOS/DeepSeek Harness')
-      const executableAssignments = []
-      for (const line of activeText.split('\n')) {
-        if (/\bexecutable\s*=/.test(line)) {
-          const match = /^\s*executable="([^"]*)"\s*$/.exec(line)
-          if (match === null) throw new DshSourceError('desktop launcher executable assignment is not the provable template form', 'unprovable-entry')
-          executableAssignments.push(match[1])
-        }
+    if (physicalResourceLines.length > 1) throw new DshSourceError('desktop launcher must contain at most one physical resources assignment', 'unprovable-entry')
+    if (physicalResourceLines.length === 1) {
+      // The physical-root command is only provable when it follows the complete canonical
+      // symlink-resolution prelude and launcher/directory/target are never redirected.
+      const canonicalPrelude = [
+        'launcher=$0',
+        'while [ -L "$launcher" ]; do',
+        'directory=$(CDPATH= cd -- "$(dirname -- "$launcher")" && pwd -P)',
+        'target=$(readlink "$launcher")',
+        'case "$target" in',
+        '/*) launcher=$target ;;',
+        '*) launcher=$directory/$target ;;',
+        'esac',
+        'done',
+      ]
+      const prelude = lines.slice(0, physicalResourceLines[0]).map(line => line.trim()).filter(Boolean)
+      const unpinned = prelude.filter(line => !/^set -[A-Za-z]+$/.test(line))
+      if (unpinned.length !== canonicalPrelude.length || unpinned.some((line, i) => line !== canonicalPrelude[i])) {
+        throw new DshSourceError('desktop launcher symlink resolution is not the provable template form', 'unprovable-entry')
       }
-      if (executableAssignments.length !== 1) throw new DshSourceError('desktop launcher must contain exactly one provable executable assignment', 'unprovable-entry')
-      const expandedExecutable = executableAssignments[0]
+    }
+    if (electronExec) {
+      // Electron template must execute the host-owned application binary for every
+      // platform branch, explicitly pass the verified entry, and resolve canonically.
+      const expectedMacExecutable = resolve(resources, '../MacOS/DeepSeek Harness')
+      const expectedLinuxExecutable = resolve(resources, '../deepseek-harness')
+      const activeExecutable = process.platform === 'linux' ? expectedLinuxExecutable : expectedMacExecutable
+      const trimmed = lines.map(line => line.trim())
+      const executableAssignments = []
+      for (let i = 0; i < trimmed.length; i += 1) if (/\bexecutable\s*=/.test(trimmed[i])) executableAssignments.push({ index: i, line: trimmed[i] })
+      const expand = raw => raw
         .replaceAll('${resources}', resources).replaceAll('$resources', resources)
         .replaceAll('${0%/*}', dirname(realBin)).replaceAll('$(dirname "$0")', dirname(realBin))
-      if (!expandedExecutable.startsWith('/') || expandedExecutable.includes('$') || resolve(expandedExecutable) !== expectedExecutable) throw new DshSourceError('desktop launcher executable assignment is not the host-owned application binary', 'unprovable-entry')
+      const checkExecutable = (raw, expected, label) => {
+        const expanded = expand(raw)
+        if (!expanded.startsWith('/') || expanded.includes('$') || resolve(expanded) !== expected) throw new DshSourceError(label, 'unprovable-entry')
+        return resolve(expanded)
+      }
+      let selectedExecutable
+      if (executableAssignments.length === 1) {
+        const direct = /^executable="([^"]*)"$/.exec(executableAssignments[0].line)
+        if (direct === null) throw new DshSourceError('desktop launcher executable assignment is not the provable template form', 'unprovable-entry')
+        selectedExecutable = checkExecutable(direct[1], activeExecutable, 'desktop launcher executable assignment is not the host-owned application binary')
+      } else if (executableAssignments.length === 2) {
+        const [linuxArm, defaultArm] = executableAssignments
+        const linuxMatch = /^Linux\) executable="([^"]*)" ;;$/.exec(linuxArm.line)
+        const defaultMatch = /^\*\) executable="([^"]*)" ;;$/.exec(defaultArm.line)
+        const canonicalCase = linuxMatch !== null && defaultMatch !== null
+          && linuxArm.index > 0 && trimmed[linuxArm.index - 1] === 'case "$(uname -s)" in'
+          && defaultArm.index === linuxArm.index + 1
+          && trimmed[defaultArm.index + 1] === 'esac'
+        if (!canonicalCase) throw new DshSourceError('desktop launcher executable platform selection is not the provable template form', 'unprovable-entry')
+        const linuxExecutable = checkExecutable(linuxMatch[1], expectedLinuxExecutable, 'desktop launcher Linux executable assignment is not the host-owned application binary')
+        const defaultExecutable = checkExecutable(defaultMatch[1], expectedMacExecutable, 'desktop launcher executable assignment is not the host-owned application binary')
+        selectedExecutable = process.platform === 'linux' ? linuxExecutable : defaultExecutable
+      } else {
+        throw new DshSourceError('desktop launcher must contain a provable executable assignment', 'unprovable-entry')
+      }
       let canonicalExecutable
-      try { canonicalExecutable = realpathSync(expectedExecutable) } catch { throw new DshSourceError('desktop launcher executable is missing or unreadable', 'unprovable-entry') }
-      if (canonicalExecutable !== expectedExecutable) throw new DshSourceError('desktop launcher executable resolves through an unprovable link', 'unprovable-entry')
+      try { canonicalExecutable = realpathSync(selectedExecutable) } catch { throw new DshSourceError('desktop launcher executable is missing or unreadable', 'unprovable-entry') }
+      if (canonicalExecutable !== selectedExecutable) throw new DshSourceError('desktop launcher executable resolves through an unprovable link', 'unprovable-entry')
     }
     const assignmentMatches = [...activeText.matchAll(/\bentry="([^"]*)"/g)]
     if (/\bentry\s*=/.test(activeText.replace(/\bentry="[^"]*"/g, ''))) {
