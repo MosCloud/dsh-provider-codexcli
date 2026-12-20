@@ -65,18 +65,44 @@ export function assessCutoverEvidence(ev) {
   const cut = ev.cutoverTimeline ?? {}
   if (cut.missingTimeOrder === true || cut.identityAmbiguous === true) unknown.push('ambiguous-cutover-identity-or-order')
   const lifecycle = { mount: false, read: false, reconnect: false, restart: false }
+  const lifecycleKinds = ['mount', 'read', 'reconnect', 'restart']
   const newLifecycleEvents = []
   const unexpectedWriteAttempts = []
+  const lifecycleByContext = new Map()
+  const lifecycleInvalidKinds = new Set()
   for (const t of timeline) {
-    if (['mount', 'read', 'reconnect', 'restart'].includes(t?.kind)) {
+    if (lifecycleKinds.includes(t?.kind)) {
+      const kind = t.kind
       const declared = isStr(t.contextId) ? declaredContexts.get(t.contextId) : undefined
-      const successful = (t.kind === 'read' || t.kind === 'reconnect') ? t.responseReceived === true : (t.ok === true || t.responseReceived === true)
-      const valid = t.generation === 'new' && declared !== undefined && declared.generation === 'new' && validTime(t.timestamp) && successful
+      const statusFailed = t.status !== undefined && !(typeof t.status === 'number' && Number.isFinite(t.status) && t.status >= 200 && t.status < 300)
+      const outcomeOk = t.outcome === undefined || ['ok', 'success', 'succeeded'].includes(t.outcome)
+      const errorSet = t.error !== undefined && t.error !== null && t.error !== ''
+      const explicitFailure = t.ok === false || t.failed === true || statusFailed || !outcomeOk || errorSet
+      const receipt = t.responseReceived === true
+      const receiptInvalid = t.responseReceived !== undefined && typeof t.responseReceived !== 'boolean'
+      const okInvalid = t.ok !== undefined && typeof t.ok !== 'boolean'
+      const successEvidence = (kind === 'read' || kind === 'reconnect') ? receipt : (t.ok === true || receipt)
+      const contradiction = explicitFailure && successEvidence
       if (t.generation !== 'new') unknown.push('lifecycle-generation-not-new')
       if (declared === undefined || declared.generation !== 'new') unknown.push('lifecycle-context-not-new-or-undeclared')
       if (!validTime(t.timestamp)) unknown.push('lifecycle-invalid-timestamp')
-      if (!successful) unknown.push(`lifecycle-without-success:${t.kind}`)
-      if (valid) { lifecycle[t.kind] = true; newLifecycleEvents.push(t) }
+      if (okInvalid) unknown.push(`lifecycle-invalid-ok:${kind}`)
+      if (receiptInvalid) unknown.push(`lifecycle-invalid-receipt:${kind}`)
+      if (explicitFailure) {
+        lifecycleInvalidKinds.add(kind)
+        unknown.push(contradiction ? `lifecycle-failure-contradicts-success:${kind}` : `lifecycle-failed:${kind}`)
+      } else if (!successEvidence) {
+        unknown.push(`lifecycle-without-success:${kind}`)
+      }
+      const valid = t.generation === 'new' && declared !== undefined && declared.generation === 'new' && validTime(t.timestamp) && successEvidence && !explicitFailure && !okInvalid && !receiptInvalid
+      if (valid) {
+        lifecycle[kind] = true
+        newLifecycleEvents.push(t)
+        if (!lifecycleByContext.has(t.contextId)) lifecycleByContext.set(t.contextId, new Map())
+        const byKind = lifecycleByContext.get(t.contextId)
+        if (!byKind.has(kind)) byKind.set(kind, [])
+        byKind.get(kind).push(t)
+      }
       continue
     }
     if (t?.kind === 'mutate') {
@@ -97,6 +123,30 @@ export function assessCutoverEvidence(ev) {
     }
   }
   for (const kind of ['mount', 'read', 'reconnect', 'restart']) if (!lifecycle[kind]) unknown.push(`missing-lifecycle-evidence:${kind}`)
+  const qualifiedLifecycleContexts = new Set()
+  const lifecycleMountByContext = new Map()
+  for (const [contextId, byKind] of lifecycleByContext) {
+    const chosen = {}
+    let complete = true
+    if (Array.isArray(byKind.get('mount')) && byKind.get('mount').length > 0) lifecycleMountByContext.set(contextId, [...byKind.get('mount')].sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp))[0])
+    for (const kind of lifecycleKinds) {
+      const events = byKind.get(kind)
+      if (!Array.isArray(events) || events.length === 0) { complete = false; continue }
+      chosen[kind] = [...events].sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp))[0]
+    }
+    if (complete) {
+      for (let i = 1; i < lifecycleKinds.length; i++) {
+        const prev = lifecycleKinds[i - 1]; const curr = lifecycleKinds[i]
+        if (Date.parse(chosen[curr].timestamp) < Date.parse(chosen[prev].timestamp)) {
+          unknown.push(`lifecycle-order-invalid:${prev}->${curr}`)
+          complete = false
+        }
+      }
+    }
+    if (complete) qualifiedLifecycleContexts.add(contextId)
+  }
+  if (lifecycle.mount && lifecycle.read && lifecycle.reconnect && lifecycle.restart && qualifiedLifecycleContexts.size === 0) unknown.push('lifecycle-events-not-coherent-in-single-context')
+  const editAttributionInvalid = new Set()
   if (unexpectedWriteAttempts.length > 0) risk.push('unexpected-write-attempt')
   if (JSON.stringify(ev.markers?.before ?? null) !== JSON.stringify(ev.markers?.after ?? null) && Array.isArray(ev.markers?.before) && Array.isArray(ev.markers?.after)) risk.push('marker-state-changed')
   const oldWrites = timeline.filter(t => t.kind === 'mutate' && t.generation === 'old')
@@ -106,6 +156,9 @@ export function assessCutoverEvidence(ev) {
   // Successful ordinary new edits are inspected as the real ordered operation stream.
   const newOk = timeline.filter(t => t.kind === 'mutate' && t.generation === 'new' && t.outcome === 'ok').sort((a,b)=>String(a.timestamp).localeCompare(String(b.timestamp)))
   for (const m of newOk) {
+    const mountEvent = isStr(m.contextId) ? lifecycleMountByContext.get(m.contextId) : undefined
+    if (validTime(m.timestamp) && validTime(mountEvent?.timestamp) && Date.parse(m.timestamp) < Date.parse(mountEvent.timestamp)) { unknown.push('new-edit-before-lifecycle-mount'); editAttributionInvalid.add(m.requestId) }
+    if (!(isStr(m.contextId) && qualifiedLifecycleContexts.has(m.contextId))) { unknown.push('new-edit-context-lacks-lifecycle-evidence'); editAttributionInvalid.add(m.requestId) }
     const ops = Array.isArray(m.ops) ? m.ops : undefined
     const validOps = ops !== undefined && ops.length > 0 && ops.every(o => o && typeof o.op === 'string' && o.op.length > 0 && Array.isArray(o.path) && o.path.length > 0 && Object.hasOwn(o, 'value'))
     const modelOps = validOps ? ops.filter(o => o.op === 'set' && o.path.length === 1 && o.path[0] === 'models' && Array.isArray(o.value)) : []
@@ -146,6 +199,7 @@ export function assessCutoverEvidence(ev) {
   if (JSON.stringify(ev.finalConfig?.models) !== JSON.stringify(lastResponse ?? extFinal ?? ev.initialConfig?.models)) unknown.push('final-config-does-not-follow-evidence')
   const newZeroOk = ev.zeroWriteMount === true && ev.zeroWriteRead === true && ev.zeroWriteReconnect === true && ev.zeroWriteRestart === true
     && lifecycle.mount === true && lifecycle.read === true && lifecycle.reconnect === true && lifecycle.restart === true
+    && lifecycleInvalidKinds.size === 0 && qualifiedLifecycleContexts.size > 0 && editAttributionInvalid.size === 0
   const containment = risk.includes('marker-state-changed') || risk.includes('internal-temporary-widen-then-restored') || risk.includes('unexpected-write-attempt') ? 'FAIL' : (newZeroOk && ev.newVersionIndependent === true ? 'PASS' : 'UNKNOWN')
   for (const t of oldWrites) if (!validTime(t.timestamp)) unknown.push('old-write-invalid-timestamp')
   if (isStr(cut.oldWritersRetiredAt) && !validTime(cut.oldWritersRetiredAt)) unknown.push('retirement-invalid-timestamp')

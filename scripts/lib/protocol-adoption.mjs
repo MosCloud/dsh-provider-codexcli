@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import { ANCHOR_ALGORITHM, REQUIRED_ANCHOR_DIRECTORIES, checkCodexAnchor, digestDirectory, readCodexAnchor } from './codex-anchor.mjs'
 import { assembleUpgradeResult } from './upgrade-result.mjs'
+import ts from 'typescript'
 
 const TREE_FILES = Object.freeze({ 'probe/codex-schema': 'codex-schema', 'probe/app-server-ts': 'app-server-ts' })
 const SCHEMA_KEY_FILES = Object.freeze([
@@ -76,6 +77,24 @@ export function artifactTreeProblems(root, layout = 'artifacts') {
           else if (key.startsWith('codex_app_server_protocol.') && (parsed.definitions === null || typeof parsed.definitions !== 'object' || Array.isArray(parsed.definitions))) problems.push(`${treePath}: key entry ${key} lacks a definitions object`)
         } else if (readFileSync(file, 'utf8').trim().length === 0) problems.push(`${treePath}: key entry ${key} is empty`)
       } catch (error) { problems.push(`${treePath}: key entry ${key} is not readable (${error instanceof Error ? error.message : String(error)})`) }
+    }
+    if (expectedExtension === '.ts') {
+      for (const file of files) {
+        const display = `${treePath}/${relative(base, file.absolute).replaceAll('\\', '/')}`
+        let text
+        try { text = readFileSync(file.absolute, 'utf8') } catch (error) { problems.push(`${display}: not readable (${error instanceof Error ? error.message : String(error)})`); continue }
+        let diagnostics
+        try {
+          const result = ts.transpileModule(text, { fileName: file.absolute, reportDiagnostics: true, compilerOptions: { target: ts.ScriptTarget.Latest, module: ts.ModuleKind.ESNext, isolatedModules: true, noEmit: true } })
+          diagnostics = (result.diagnostics ?? []).filter(d => d.category === ts.DiagnosticCategory.Error)
+        } catch (error) { problems.push(`${display}: TypeScript syntax check failed (${error instanceof Error ? error.message : String(error)})`); continue }
+        for (const d of diagnostics) {
+          let location = '1:1'
+          if (d.file !== undefined && d.start !== undefined) { const pos = ts.getLineAndCharacterOfPosition(d.file, d.start); location = `${pos.line + 1}:${pos.character + 1}` }
+          const message = ts.flattenDiagnosticMessageText(d.messageText, ' ')
+          problems.push(`${display}:${location} TS${d.code} ${message}`)
+        }
+      }
     }
   }
   return problems
