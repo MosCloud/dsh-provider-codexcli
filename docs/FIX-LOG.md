@@ -6,7 +6,7 @@
 
 ### PR #23 复核集成收口（独立复核残余修正）
 
-- S2 独立复核发现 shell 合法单引号 `resources='…/B'` 可绕过模板识别并指向另一同版本安装；`dsh-runtime-source.mjs` 现拒绝所有非双引号模板形式的 `resources=` 赋值（含 export/单引号/未引号），保持合法 Desktop/ASAR/direct 模板不变，并在 `v024-dsh-source-check.mjs` 增加 B 安装实际未执行的负控（32 PASS）。
+- S2 独立复核发现 shell 合法单引号 `resources='…/B'`，随后又发现 `export resources="…/B"` / `readonly resources="…/B"` 可绕过模板识别并指向另一同版本安装；`dsh-runtime-source.mjs` 现拒绝任何含 `resources=` 且非精确 `resources="…"` 模板的赋值（单引号、未引号、任意前缀、前置/分号多赋值等一律 unprovable-entry；合法双引号值仍校验计算根归属），保持合法 Desktop/ASAR/direct 模板不变；`v024-dsh-source-check.mjs` 增加 B 安装实际未执行的负控（单引号/未引号/export/readonly 等，34 PASS）。
 - 合并各组文档时移除 `docs/DETAIL.md` 重复的 06c 条目；保留 B8/B9/B1–B7/B10/B11、S1–S8 的独立记录与验证结果。
 
 ### B8（实施记录）— 终态完整答复合并与冲突安全失败

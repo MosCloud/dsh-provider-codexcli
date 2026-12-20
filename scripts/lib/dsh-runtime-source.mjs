@@ -69,8 +69,7 @@ function wrapperEntry(realBin, explicitRoot) {
     const resources = resolve(dirname(realBin), '../../..')
     // Reject every resources assignment outside the single provable double-quoted template; shell accepts single quotes/unquoted forms that would make exec use another root.
     for (const line of activeText.split('\n')) {
-      const assignment = line.match(/^\s*(?:export\s+)?resources\s*=\s*(.*?)\s*$/)
-      if (assignment !== null && !/^"[^"]*"$/.test(assignment[1])) throw new DshSourceError('desktop launcher resources assignment is not the provable template form', 'unprovable-entry')
+      if (/^\s*[^#\n]*\bresources\s*=/.test(line) && !/^\s*resources="[^"]*"\s*$/.test(line)) throw new DshSourceError('desktop launcher resources assignment is not the provable template form', 'unprovable-entry')
     }
     const resourceAssignments = [...activeText.matchAll(/^\s*resources="([^"]*)"/gm)].map(match => match[1])
     for (const raw of resourceAssignments) {
