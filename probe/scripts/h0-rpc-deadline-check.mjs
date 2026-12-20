@@ -9,6 +9,7 @@ import { statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { PassThrough } from 'node:stream'
+import { EventEmitter } from 'node:events'
 import { CodexChatAdapter } from '../../lib/adapter.js'
 import { CodexAppServer } from '../../lib/appserver.js'
 import { validateNotification, validateRequest, validateResponse } from '../../scripts/lib/codex-schema.mjs'
@@ -32,6 +33,9 @@ const user = text => ({ role: 'user', content: [{ type: 'text', text }] })
 class SilentServer {
   constructor() {
     this.running = true
+    this.accepting = true
+    this.isolated = 0
+    this.isolationReason = undefined
     this.hangNextTurn = false
     this.turns = []
     this.calls = []
@@ -55,6 +59,13 @@ class SilentServer {
   async stop() {
     this.stopped = (this.stopped ?? 0) + 1
     this.running = false
+    this.accepting = false
+  }
+
+  isolate(reason) {
+    this.isolated += 1
+    this.accepting = false
+    this.isolationReason = reason
   }
 
   emit(method, params) {
@@ -112,15 +123,15 @@ class SilentServer {
   }
 }
 
-const server = new SilentServer()
+let server = new SilentServer()
 const runtime = {
   cwd: () => '/tmp',
   idleRecycleMs: () => 600_000,
   maxThreads: () => 8,
   enabledModels: () => [],
   sessionSurface: () => ({ mode: 'read-only', cwd: '/tmp' }),
-  // The plugin restarts a stopped child; the fake models that by reviving itself.
-  ensureServer: async () => { server.running = true; return server },
+  // A fresh fake instance serves after the first one is isolated; never revive the isolated instance.
+  ensureServer: async () => server,
 }
 const adapter = new CodexChatAdapter(
   { provider: 'codex-cli-chat', displayName: 'probe', serviceTier: 'default' },
@@ -133,7 +144,8 @@ const adapter = new CodexChatAdapter(
 )
 
 const session = 'deadline-session'
-server.hangNextTurn = true
+const firstServer = server
+firstServer.hangNextTurn = true
 const startedAt = Date.now()
 let error
 try {
@@ -147,41 +159,56 @@ const elapsed = Date.now() - startedAt
 check(error !== undefined && elapsed < 3_000, 'an unanswered turn/start does not park the turn',
   `-> ${elapsed} ms, ${error?.message ?? 'no error'}`)
 
-// The lock must be free again: one hung request must not make the session unusable.
+check(error?.code === 'TIMEOUT', 'hung turn/start reports the bounded TIMEOUT error', `-> ${error?.code ?? 'none'}`)
+// Shared child is isolated (not killed) so other admitted work drains; this turn stays unknown and is not replayed.
+check(firstServer.isolated === 1 && (firstServer.stopped ?? 0) === 0 && firstServer.accepting === false && firstServer.turns.filter(t => t.hung === true).length === 1
+  && firstServer.calls.filter(call => call === 'turn/start').length === 1,
+  'a timed-out ordinary turn isolates the shared child once without stopping or replaying it',
+  `-> isolated=${firstServer.isolated ?? 0} stopped=${firstServer.stopped ?? 0} turns=${firstServer.turns.length}`)
+
+// The session lock must be free again on a fresh instance; the isolated instance is not revived.
+server = new SilentServer()
+const replacement = server
 const second = []
 for await (const chunk of adapter.stream({ model: 'gpt-6.3-astra', messages: [user('one'), user('two')], sessionId: session })) {
   second.push(chunk.type)
 }
-check(second.includes('finish'), 'the session is usable after the deadline', `-> ${JSON.stringify(second)}`)
+check(second.includes('finish') && replacement.calls.includes('thread/start') && replacement.calls.includes('turn/start'),
+  'the session is usable on a fresh child after the deadline', `-> ${JSON.stringify(second)}`)
 
-// The thread is forgotten too: a child that answers late could still accept the orphan
-// turn into it, and the next request must not be folded into that.
-check(server.calls.filter(call => call === 'thread/start').length === 2,
-  'a timed-out turn forgets its thread', `-> ${server.calls.filter(call => call === 'thread/start').length} thread/start call(s)`)
+// The thread is forgotten too: the replacement starts its own thread; the hung turn was never replayed on it.
+check(firstServer.calls.filter(call => call === 'thread/start').length === 1 && replacement.calls.filter(call => call === 'thread/start').length === 1
+  && firstServer.calls.filter(call => call === 'turn/start').length === 1 && replacement.calls.filter(call => call === 'turn/start').length === 1,
+  'a timed-out turn forgets its thread; replacement starts fresh without replay',
+  `-> old thread/start=${firstServer.calls.filter(call => call === 'thread/start').length}, new thread/start=${replacement.calls.filter(call => call === 'thread/start').length}`)
 
-// A hung child still reports running, so nothing else replaces it. Stopping it is what
-// actually ends the work: an interrupt could arrive before the late turn is accepted.
-check(server.stopped === 1, 'a timed-out control call stops the child', `-> ${server.stopped ?? 0} stop(s)`)
-
-// 3. The unified request bound itself, without spawning anything: a transport wired to
-//    pipes nobody writes to never answers, which is exactly the shape being guarded.
+// 3. The unified request bound has two distinct contracts: a not-running server never sends;
+//    a running server with silent non-allowlisted request is bounded/named while still alive.
+{
+  const quiet = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} }
+  const stoppedServer = new CodexAppServer({ bin: 'unused', cwd: '/tmp', logger: quiet, clientVersion: '0' })
+  let notRunningError; const notRunningStart = Date.now()
+  try { await stoppedServer.request('test/guarded', {}, undefined, 60) } catch (error) { notRunningError = error }
+  check(notRunningError !== undefined && /not running/.test(String(notRunningError.message)) && Date.now() - notRunningStart < 50,
+    'a not-running AppServer rejects immediately before transport', `-> ${Date.now() - notRunningStart} ms, ${notRunningError?.message ?? 'no error'}`)
+}
 {
   const quiet = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} }
   const transport = new JsonRpcLineTransport(new PassThrough(), new PassThrough())
-  const server = new CodexAppServer({ bin: 'unused', cwd: '/tmp', logger: quiet, clientVersion: '0' })
-  Object.assign(server, { transport })
+  const runningServer = new CodexAppServer({ bin: 'unused', cwd: '/tmp', logger: quiet, clientVersion: '0', stopTimings: { termMs: 5, killMs: 10, waitMs: 100 } })
+  const child = new EventEmitter(); child.exitCode = null; child.signalCode = null
+  child.stdin = { end() { queueMicrotask(() => { if (child.exitCode === null) { child.exitCode = 0; child.emit('exit', 0, null) } }) } }
+  child.kill = () => {}
+  Object.assign(runningServer, { transport, alive: true, child })
   let boundError
   const startedAt = Date.now()
-  try {
-    await server.request('initialize', {}, undefined, 60)
-  } catch (error) {
-    boundError = error
-  }
+  try { await runningServer.request('test/guarded', {}, undefined, 60) } catch (error) { boundError = error }
   const elapsed = Date.now() - startedAt
-  check(boundError?.code === 'TIMEOUT' && elapsed < 1_000, 'every request is bounded and named',
-    `-> ${elapsed} ms, ${boundError?.code ?? 'no error'}`)
-  check(server.running === false, 'a request timeout leaves no live instance', `-> running ${server.running}`)
-  await server.stop().catch(() => {})
+  check(boundError?.code === 'TIMEOUT' && /test\/guarded/.test(String(boundError.message)) && elapsed >= 40 && elapsed < 1_000 && runningServer.running === true,
+    'running server bounds and names a silent non-allowlisted request without declaring the child dead',
+    `-> ${elapsed} ms, ${boundError?.code ?? 'no error'}, running=${runningServer.running}`)
+  await runningServer.stop().catch(() => {})
+  check(runningServer.running === false, 'explicit stop after the bounded request leaves no live instance', `-> running ${runningServer.running}`)
 }
 
 console.log(failed === 0 ? 'ALL PASS' : `${failed} CHECK(S) FAILED`)
