@@ -21,7 +21,7 @@ import type {
 import type { ResolvedRetryPolicy } from '@deepseek-ai/dsh-llm'
 import type { CodexAppServer } from './appserver.ts'
 import { rpcMessage } from './appserver.ts'
-import { AgentAnswerCollector, type AgentMessagePhase } from './agent-answer.ts'
+import { AgentAnswerCollector, type AgentAnswerSnapshotItem, type AgentAnswerTerminalView, type AgentMessagePhase } from './agent-answer.ts'
 import { SectionGuard } from './section-guard.ts'
 import {
   activityStepFromItem,
@@ -49,6 +49,29 @@ import {
 } from './request-projection.ts'
 import type { SessionCoordinator, SessionLease } from './session-coordinator.ts'
 import type { PlacementManager } from './placement-manager.ts'
+
+/** Normalize the protocol phase enum; unknown/missing values mean phase unknown. */
+function agentMessagePhase(raw: unknown): AgentMessagePhase | undefined {
+  return raw === 'commentary' || raw === 'partial_answer' || raw === 'final_answer' ? raw : undefined
+}
+
+/** Map Turn.itemsView to the collector's three terminal evidence classes. */
+function answerTerminalView(raw: unknown): AgentAnswerTerminalView {
+  return raw === 'full' ? 'full' : raw === 'summary' ? 'partial' : 'notLoaded'
+}
+
+/** Extract only agentMessage answer records from a full terminal snapshot. */
+function answerSnapshotItems(raw: unknown): AgentAnswerSnapshotItem[] {
+  if (!Array.isArray(raw)) return []
+  const items: AgentAnswerSnapshotItem[] = []
+  for (const entry of raw) {
+    if (typeof entry !== 'object' || entry === null) continue
+    const value = entry as Record<string, unknown>
+    if (value['type'] !== 'agentMessage' || typeof value['id'] !== 'string' || typeof value['text'] !== 'string') continue
+    items.push({ id: value['id'], text: value['text'], phase: agentMessagePhase(value['phase']) })
+  }
+  return items
+}
 
 /** Render a codex error payload as one line. */
 function describe(payload: unknown): string {
@@ -1010,11 +1033,7 @@ export class CodexChatAdapter extends LlmAdapter {
             const itemId = value['id']
             const completedText = value['text']
             if (typeof itemId === 'string' && typeof completedText === 'string') {
-              const rawPhase = value['phase']
-              const phase: AgentMessagePhase | undefined = rawPhase === 'commentary'
-                || rawPhase === 'partial_answer' || rawPhase === 'final_answer'
-                ? rawPhase
-                : undefined
+              const phase = agentMessagePhase(value['phase'])
               answers.noteCompleted(itemId, completedText, phase)
             }
           }
@@ -1033,9 +1052,7 @@ export class CodexChatAdapter extends LlmAdapter {
           const startedItem = params['item']
           const startedRecord = typeof startedItem === 'object' && startedItem !== null ? startedItem as Record<string, unknown> : undefined
           if (startedRecord?.['type'] === 'agentMessage' && typeof startedRecord['id'] === 'string') {
-            const rawPhase = startedRecord['phase']
-            const phase: AgentMessagePhase | undefined = rawPhase === 'commentary' || rawPhase === 'partial_answer' || rawPhase === 'final_answer' ? rawPhase : undefined
-            answers.noteStarted(startedRecord['id'], phase)
+            answers.noteStarted(startedRecord['id'], agentMessagePhase(startedRecord['phase']))
           }
           const step = agentMode ? activityStepFromItem(startedItem) : undefined
           if (step !== undefined && activityTurn !== undefined) {
@@ -1056,7 +1073,7 @@ export class CodexChatAdapter extends LlmAdapter {
         }
         case 'turn/completed': {
           if (done) return
-          const completed = params['turn'] as { id?: unknown; status?: unknown; error?: unknown } | undefined
+          const completed = params['turn'] as { id?: unknown; status?: unknown; error?: unknown; items?: unknown; itemsView?: unknown } | undefined
           // `TurnCompletedNotification` requires `turn.id`, so a completion without one is
           // not ours to act on. Accepting it was the old fail-open: the per-session lock
           // made it look harmless, but a late completion from an interrupted turn would end
@@ -1064,7 +1081,20 @@ export class CodexChatAdapter extends LlmAdapter {
           if (activeTurnId === undefined || completed?.id !== activeTurnId) return
           done = true
           const status = completed?.status
-          if (status === 'completed') terminal = { kind: 'stop' }
+          if (status === 'completed') {
+            const view = answerTerminalView(completed?.itemsView)
+            if (view === 'full') answers.noteTerminal(answerSnapshotItems(completed?.items), view)
+            const conflict = answers.conflictReason
+            if (conflict !== undefined) {
+              terminal = {
+                kind: 'error',
+                failure: {
+                  message: withPostDispatchHintText(`codex-cli: ${conflict}`),
+                  code: 'MALFORMED_RESPONSE',
+                },
+              }
+            } else terminal = { kind: 'stop' }
+          }
           else if (status === 'interrupted') {
             terminal = {
               kind: 'aborted',
@@ -1256,6 +1286,9 @@ export class CodexChatAdapter extends LlmAdapter {
           'TRANSPORT',
         )
       }
+      if (terminal?.kind === 'stop' && answers.conflictReason !== undefined) {
+        throw new LlmError(`codex-cli: ${answers.conflictReason}`, 'MALFORMED_RESPONSE')
+      }
       if (agentMode && terminal?.kind === 'stop' && !isAborted()) {
         const finalText = answers?.selectFinalAnswer()
         if (finalText === undefined || finalText.length === 0) {
@@ -1304,7 +1337,9 @@ export class CodexChatAdapter extends LlmAdapter {
       // of all, and it was reported as "no text" — the same lie as the error case, only
       // with the reader's own Ctrl-C behind it.
       if (terminal?.kind === 'error' || terminal?.kind === 'aborted') {
-        const code = terminal.failure.code === 'ABORTED' ? 'ABORTED' : 'SERVER'
+        const code = terminal.failure.code === 'ABORTED'
+          ? 'ABORTED'
+          : terminal.failure.code === 'MALFORMED_RESPONSE' ? 'MALFORMED_RESPONSE' : 'SERVER'
         throw new LlmError(terminal.failure.message, code)
       }
       // Otherwise a completed turn with no text is a degenerate completion, not an empty

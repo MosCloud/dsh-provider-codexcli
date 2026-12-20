@@ -97,7 +97,7 @@ DSH Agent loop
        ├─ turn/start：TurnEnvironment + 当轮动态 runtime/time + fresh/完整 projected transcript，
        │              model、cwd、sandboxPolicy、effort
        ├─ 消费 Codex 通知：agentMessage delta、token usage、turn completed 等
-       ├─ Work/Agent 共用 AgentAnswerCollector（itemId/started phase/delta/completed/空completed）
+       ├─ Work/Agent 共用 AgentAnswerCollector（itemId/started phase/delta/completed/空completed；full 终态 items 快照按 itemId/phase 合并、summary/notLoaded 不作权威、冲突 MALFORMED_RESPONSE）
        ├─ 17B：Work 缓冲不确定内容，成功终态后一次发布选中正文；Agent 同样仅终态交付
        ├─ 仅在 finish 完整交付成功后提交 binding+placement（durable ack）；失败/取消/提前断开不提交
        ├─ 已有受管 A 的替代候选 B 未确认：只向现有 placement.unresolved 追加 target_not_confirmed（S3，无 schema 升级）

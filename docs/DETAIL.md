@@ -82,18 +82,31 @@ no OAuth window, no second credential store, no separate refresh cycle.
   not). Child model selection is explicit and must exist in the enabled Codex catalog.
 - **Agent answers are terminal-only in this version.** Commentary/partial agentMessages
   are not streamed as DSH answers. The route waits for a successful terminal turn and
-  selects the final answer; commentary-only reports an error. Automatic provider retry is
-  zero on every route because native commands/file changes may already have taken effect.
-  This plugin does not request host automatic retries; CLI in-turn retry frames and explicit
-  user retries are separate. Cancel is best-effort and does not roll back completed work.
+  selects the final answer; commentary-only reports an error. A completed terminal with
+  `itemsView:'full'` folds its complete `items` snapshot into the same itemId/phase
+  evidence before selection, while `summary` (non-complete) and `notLoaded`/missing
+  snapshots are not authoritative answer sources. Identical replays are idempotent,
+  provable text-prefix extensions complete a truncated item, phase-unknown can be
+  corrected to a known phase, commentary/partial never replace `final_answer`, and
+  incompatible evidence fails the turn with `MALFORMED_RESPONSE` before text, finish or
+  binding commit. Automatic provider retry is zero on every route because native
+  commands/file changes may already have taken effect. This plugin does not request host
+  automatic retries; CLI in-turn retry frames and explicit user retries are separate.
+  Cancel is best-effort and does not roll back completed work.
 - **Work answers use strict 17B progress isolation.** Work buffers agentMessage
   deltas/started/completed evidence until a successful terminal, then publishes the selected
   final body once (`block-start → text-delta → block-end → finish`). Recognized commentary
   never enters the answer; an explicit empty completed snapshot is authoritative and does
-  not revive old deltas; multiple final answers choose the last explicit final. A lone
-  delta-only legacy item with no completed record remains a post-terminal compatibility
-  exception. Consumers therefore see first text only after terminal completion, and failed
-  or cancelled turns commit no partial body or binding.
+  not revive old deltas; multiple final answers choose the last explicit final. A completed
+  terminal with `itemsView:'full'` merges its complete item snapshot by itemId/phase before
+  selection; `summary` and `notLoaded`/missing snapshots do not supply authoritative
+  answer evidence, and a full snapshot disables the lone delta-only legacy fallback.
+  Duplicate/out-of-order evidence is idempotent or suffix-completed when provable, while
+  an unexplained contradiction fails with `MALFORMED_RESPONSE` and commits no answer or
+  binding. A lone delta-only legacy item with no completed record remains a post-terminal
+  compatibility exception for non-full terminals. Consumers therefore see first text only
+  after terminal completion, and failed or cancelled turns commit no partial body or
+  binding.
 - **Activity summaries are deliberately small.** Only command executable names and file
   change counts with states/times are stored; raw arguments, output, patches, paths and
   reasoning are omitted. Limits are 50 steps, 256 characters per label and 64 KiB per DSH

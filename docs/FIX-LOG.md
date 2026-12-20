@@ -4,6 +4,11 @@
 
 ## Unreleased 审查修复
 
+### B8（实施记录）— 终态完整答复合并与冲突安全失败
+
+- Astra 批准实施 B8。根因：`turn/completed` 忽略 `turn.items/itemsView`；`AgentAnswerCollector.noteCompleted` first-wins 丢弃同 itemId 后续完成；Work delta-only fallback 在完整终态前泄漏 `An`/`Progress`。修复：`agent-answer` 统一 `mergeCompleted`，新增 `noteTerminal(items, view)`（`full` 合并完整 `agentMessage` 快照；schema `summary`/非完整和 `notLoaded`/缺失不作权威）、phase rank（unknown→known 修正，commentary/partial 不覆盖 final）、相同重放幂等、前缀补齐、更短乱序不截断、非空前缀→空/非前缀文本冲突置 `conflictReason`，`full` 快照后禁用 Work lone delta-only legacy；`adapter` completed 终态读取 items/itemsView，冲突转 `MALFORMED_RESPONSE`，在交付正文/`finish`/绑定提交前失败，错误不写正文/绑定、agent activity 记 failed；保留 Work/Agent 正常增量与终态交付顺序。
+- 红绿证据：HEAD 旧 `lib/` 跑扩展用例，v024 既有 duplicate-conflict 断言 FAIL、`noteTerminal` 缺失；v020 扩展契约 23 FAIL（失败项含 full-only/prefix/prog/draft/partial/conflict、unknown→commentary、full delta fallback 等），真实 store 用例旧实现未产生全终帧绑定。实现并 `npm run build` 同步 `lib/` 后：`v020-agent-answer-check` **75 PASS**（含 full/partial/notLoaded、重复/乱序/phase 修正/冲突、真实 `BindingStore` 落盘摘要与冷续聊、冲突后磁盘字节/绑定不变）、`v024-work-answer-collector-check` **30 PASS**、`v024-chat-retry-check` 14 PASS、`v024-adapter-lastframe-check` 5 PASS、`npm run typecheck` 通过、`node scripts/check-probe-index.mjs` 通过、`git diff --check` 通过。外部 overlay 重放 `answer-full` 14/14 与 `answer-dupes` 10/10 全部符合目标（full/prefix/prog/draft/partial/conflict 均 `Answer.`；unknownToCommentary/knownToNull 为 `EMPTY_RESPONSE` 且无绑定）。未运行真实模型。
+
 ### Step 28（已验收 ACCEPTED：28A/28B/28C/28D）— U1a/U1b/U2a/U2b
 
 - **28B（U1a）**：28B-1 ACCEPTED（consumed surface validator 11 PASS/legacy88）；28B-2 ACCEPTED（diff21 PASS + 真实 fake-generator audit base/description/review正控、forward/reverse/initialization/dup/v2 req/full req/client rename等FAIL、unknownbranch REVIEW；Astra独立复跑确认锚点无变化）。28C/28D待做。
