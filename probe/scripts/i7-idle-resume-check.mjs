@@ -15,10 +15,12 @@ import { CodexChatAdapter } from '../../lib/adapter.js'
 import { turnEnvironmentPreface } from '../../lib/request-projection.js'
 import { codexBin, codexCliVersion } from '../../scripts/lib/codex-bin.mjs'
 import { createIsolatedCodexHome } from '../../scripts/lib/codex-probe-home.mjs'
+import { readCatalogPages, selectFirstVisibleModel, TurnBudget, guardTurnRequests } from './lib/live-model-selection.mjs'
+import { preflightLiveStart, PreflightError } from './lib/live-probe-contract.mjs'
 
 const CWD = resolve(import.meta.dirname, '..', '..')
 const USAGE = `Usage:
-  node probe/scripts/i7-idle-resume-check.mjs --live   two real turns in a temporary CODEX_HOME`
+  node probe/scripts/i7-idle-resume-check.mjs --live --authorized-by ID --budget-turns N   explicit-source turns (requires DSH_CODEXCLI_PROBE_SOURCE_HOME and absolute CODEX_BIN)`
 const sleep = ms => new Promise(resolveSleep => { setTimeout(resolveSleep, ms) })
 
 const args = process.argv.slice(2)
@@ -30,23 +32,33 @@ if (args.length === 0) {
   console.log(USAGE)
   process.exit(0)
 }
-const unknown = args.filter(arg => arg !== '--live')
-if (unknown.length > 0) {
-  console.error(`invalid arguments: ${unknown.join(' ')}\n\n${USAGE}`)
-  process.exitCode = 2
-} else if (args.includes('--live')) {
-  await live()
+if (args.includes('--live')) {
+  try { await live(args) } catch (error) { if (error instanceof PreflightError) { console.error(`live preflight refused: ${error.message}`); process.exitCode = 2 } else throw error }
+} else {
+  console.error(`invalid arguments: ${args.join(' ')}\n\n${USAGE}`); process.exitCode = 2
 }
 
-async function live() {
-  const bin = codexBin()
-  const version = codexCliVersion(bin)
+async function live(args) {
+  const preflight = preflightLiveStart(args, { requireAuth: true })
+  if (preflight.budgetTurns < 2) throw new PreflightError('i7 requires --budget-turns >= 2 (two-turn sequence) before any CLI start')
+  const probeHome = createIsolatedCodexHome('codex-cli-i7-', preflight.sourceHome)
+  const originalEnv = { ...process.env }
+  const allowEnv = /^(PATH|HOME|USER|LOGNAME|SHELL|LANG|LC_[A-Z_]+|TMPDIR|TEMP|TMP|V024_[A-Z0-9_]+)$/
+  for (const key of Object.keys(process.env)) if (!allowEnv.test(key)) delete process.env[key]
+  process.env.CODEX_HOME = probeHome.home
+  process.env.HOME = probeHome.home
+  const bin = preflight.codexBin
+  // Version child starts only after the whitelisted isolated HOME/CODEX_HOME environment is established.
+  let version
+  try { version = codexCliVersion(bin) } catch (error) {
+    probeHome.cleanup()
+    for (const key of Object.keys(process.env)) delete process.env[key]
+    Object.assign(process.env, originalEnv)
+    throw error
+  }
   console.log(`cli: codex-cli ${version}`)
-  const probeHome = createIsolatedCodexHome('codex-cli-i7-')
   const work = resolve(probeHome.home, 'work')
   mkdirSync(work)
-  const originalHome = process.env.CODEX_HOME
-  process.env.CODEX_HOME = probeHome.home
 
   let server
   let failures = 0
@@ -62,27 +74,35 @@ async function live() {
     let turnStartDispatches = 0
     let listSucceeded = false
     let appendStartedAfterListCompleted = false
+    let gateThreadId; let gateTurnId; let firstResumeOk = false; let firstListMatches = false; let gateTurnVerified = false
     const originalRequest = server.request.bind(server)
     server.request = async (method, params, signal, timeoutMs) => {
+      if (method === 'thread/start' && gateThreadId !== undefined) throw new Error('pre-dispatch gate refused a replacement thread/start after the first thread was created')
       if (method === 'turn/start') {
+        if (turnStartDispatches >= 1) {
+          if (!(gateTurnVerified && firstResumeOk && firstListMatches && typeof gateThreadId === 'string' && params?.threadId === gateThreadId)) throw new Error('pre-dispatch gate refused second turn/start: first turn/resume/turns-list evidence missing or mismatched')
+        }
         turnStartDispatches += 1
-        if (turnStartDispatches === 2) appendStartedAfterListCompleted = listSucceeded
+        if (turnStartDispatches === 2) appendStartedAfterListCompleted = listSucceeded && firstListMatches
       }
       const call = { method, params, result: undefined }
       calls.push(call)
       call.result = await originalRequest(method, params, signal, timeoutMs)
-      if (method === 'thread/turns/list') listSucceeded = true
+      if (method === 'thread/start' && gateThreadId === undefined) gateThreadId = call.result?.thread?.id
+      if (method === 'turn/start' && gateTurnId === undefined) gateTurnId = call.result?.turn?.id
+      if (method === 'thread/resume') firstResumeOk = call.params?.threadId === gateThreadId && call.result?.thread?.id === gateThreadId
+      if (method === 'thread/turns/list') { listSucceeded = true; const latest = Array.isArray(call.result?.data) ? call.result.data[0] : undefined; firstListMatches = call.params?.threadId === gateThreadId && typeof gateTurnId === 'string' && latest?.id === gateTurnId && latest?.status === 'completed' }
       return call.result
     }
     await server.start()
-    check(server.running === true, 'app-server started', server.userAgent ?? '')
+    check(server.running === true, 'app-server started', 'fields=userAgent,codexHome,platformFamily,platformOs')
 
-    const raw = await server.request('model/list', {})
-    const rows = Array.isArray(raw?.data) ? raw.data : []
-    const model = (rows.find(row => row?.hidden !== true && typeof row?.model === 'string')
-      ?? rows.find(row => typeof row?.model === 'string'))?.model
-    if (typeof model !== 'string' || model.length === 0) throw new Error('model/list returned no usable model')
+    const paged = await readCatalogPages(async (cursor, info) => await server.request('model/list', cursor === undefined ? {} : { cursor }, undefined, info.remainingMs), { maxPages: 20, budgetMs: 6000 })
+    const selectedModel = selectFirstVisibleModel(paged.rows)
+    const model = selectedModel.model
     console.log(`model: ${model}`)
+    const turnBudget = new TurnBudget(2) // hard cap: i7 sequence never permits a third turn/start even with larger requested budget
+    guardTurnRequests(server, turnBudget)
 
     const runtime = {
       cwd: () => work,
@@ -118,15 +138,20 @@ async function live() {
     const first = await turn([firstUser])
     check(first.finish?.kind === 'stop', 'turn 1 ended normally', String(first.finish?.kind))
     check(first.text.trim() === 'PONG1', 'turn 1 returned the exact requested text', JSON.stringify(first.text.trim().slice(0, 60)))
-
-    await sleep(25)
-    const second = await turn([
-      firstUser,
-      { role: 'assistant', content: [{ type: 'text', text: first.text }] },
-      { role: 'user', content: [{ type: 'text', text: 'Reply with exactly: PONG2' }] },
-    ])
-    check(second.finish?.kind === 'stop', 'turn 2 ended normally', String(second.finish?.kind))
-    check(second.text.trim() === 'PONG2', 'turn 2 returned the exact requested text', JSON.stringify(second.text.trim().slice(0, 60)))
+    gateTurnVerified = first.finish?.kind === 'stop' && first.text.trim() === 'PONG1'
+    let second
+    if (gateTurnVerified) {
+      await sleep(25)
+      second = await turn([
+        firstUser,
+        { role: 'assistant', content: [{ type: 'text', text: first.text }] },
+        { role: 'user', content: [{ type: 'text', text: 'Reply with exactly: PONG2' }] },
+      ])
+      check(second.finish?.kind === 'stop', 'turn 2 ended normally', String(second.finish?.kind))
+      check(second.text.trim() === 'PONG2', 'turn 2 returned the exact requested text', JSON.stringify(second.text.trim().slice(0, 60)))
+    } else {
+      console.log('SKIP second turn: first turn did not end normally with exact PONG1')
+    }
 
     const starts = calls.filter(call => call.method === 'thread/start')
     const resumes = calls.filter(call => call.method === 'thread/resume')
@@ -138,7 +163,8 @@ async function live() {
     const listed = lists[0]?.result
     const latestListed = Array.isArray(listed?.data) ? listed.data[0] : undefined
     const expectedSequence = [
-      'model/list', 'thread/start', 'turn/start',
+      ...Array.from({ length: paged.pageCount }, () => 'model/list'),
+      'thread/start', 'turn/start',
       'thread/resume', 'thread/turns/list', 'turn/start',
     ]
     const expectedSecondInput = [{
@@ -178,9 +204,9 @@ async function live() {
     failures += 1
   } finally {
     await server?.stop().catch(() => {})
-    if (originalHome === undefined) delete process.env.CODEX_HOME
-    else process.env.CODEX_HOME = originalHome
     probeHome.cleanup()
+    for (const key of Object.keys(process.env)) delete process.env[key]
+    Object.assign(process.env, originalEnv)
   }
 
   if (runError !== undefined) console.log(`FAILED TO RUN IDLE-RESUME PROBE:\n${runError}`)

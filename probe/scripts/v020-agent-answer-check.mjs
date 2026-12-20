@@ -13,6 +13,7 @@ if (statSync(join(root, 'src/adapter.ts')).mtimeMs > statSync(join(root, 'lib/ad
 }
 const { CodexChatAdapter } = await import('../../lib/adapter.js')
 const { AgentAnswerCollector } = await import('../../lib/agent-answer.js')
+const { AgentActivityStore } = await import('../../lib/agent-activity-store.js')
 
 let failed = 0
 const check = (ok, label, detail = '') => {
@@ -134,7 +135,7 @@ async function run(plan, mode = 'agent', hooks = {}) {
       if (chunk.type === 'finish') reason = chunk.reason
     }
   } catch (caught) { error = caught }
-  return { server, events, text, usageChunk, reason, error }
+  return { server, events, text, usageChunk, reason, error, bindings: adapter.exportBindings() }
 }
 
 // Pure collector boundary cases.
@@ -257,6 +258,24 @@ for (const [label, plan] of [
   ], 'agent', { sessionTurn: () => 1, activity: throwing })
   check(resilient.error === undefined && resilient.text === 'STILL_OK' && resilient.reason?.kind === 'stop',
     'throwing activity sink never changes the delivered answer or finish')
+  {
+    // Real AgentActivityStore: start put succeeds, step batch put rejects asynchronously, finish succeeds.
+    let putCalls = 0; let failedPuts = 0; const tableRows = new Map()
+    const failingDomain = { table: () => ({ entries: () => tableRows.entries(), put: async (k, v) => { putCalls += 1; await new Promise(r => setTimeout(r, 3)); if (putCalls === 2) { failedPuts += 1; throw new Error('async step batch disk unavailable') } tableRows.set(k, v) } }) }
+    const realStore = new AgentActivityStore(failingDomain)
+    const asyncFailingSink = { startTurn: i => { void realStore.startTurn(i).catch(() => {}) }, step: i => { void realStore.applyStep(i).catch(() => {}) }, finishTurn: i => { void realStore.finishTurn(i).catch(() => {}) } }
+    const plan = t => [started(t, runningCommand), completed(t, doneCommand), completed(t, msg('m', 'ASYNC_FAIL_SINK_OK', 'final_answer')), done(t)]
+    const withFailed = await run(plan, 'agent', { sessionTurn: () => 1, activity: asyncFailingSink })
+    const withoutSummary = await run(plan, 'agent', { sessionTurn: () => 1 })
+    await realStore.flush()
+    const turns = realStore.readSession('child-session').turns
+    const finishes = withFailed.events.filter(e => e.type === 'finish')
+    check(withFailed.error === undefined && withFailed.text === 'ASYNC_FAIL_SINK_OK' && withFailed.reason?.kind === 'stop' && finishes.length === 1
+      && withoutSummary.error === undefined && withFailed.text === withoutSummary.text && withFailed.reason?.kind === withoutSummary.reason?.kind
+      && withFailed.bindings['child-session']?.lastAnswerDigest === withoutSummary.bindings['child-session']?.lastAnswerDigest && withFailed.bindings['child-session']?.threadId === withoutSummary.bindings['child-session']?.threadId
+      && failedPuts === 1 && putCalls === 3 && turns.length === 1 && turns[0].state === 'completed' && turns[0].steps.length === 0,
+    'real activity store start-ok / step-batch async failure / finish-ok: one rejected put, empty steps, completed turn; delivered answer, unique stop finish and binding digest equal disabled summaries', JSON.stringify({ withFailed: { text: withFailed.text, reason: withFailed.reason, finishes: finishes.length, binding: withFailed.bindings['child-session'] }, without: { text: withoutSummary.text, binding: withoutSummary.bindings['child-session'] }, failedPuts, putCalls, turns }))
+  }
   const failedActivity = { starts: [], steps: [], finishes: [] }
   const failedSink = {
     startTurn: x => failedActivity.starts.push(x),
@@ -294,15 +313,46 @@ for (const [label, plan] of [
   check(r.error === undefined && r.text === 'RECOVERED' && r.reason?.kind === 'stop', 'willRetry:true keeps waiting for terminal completion')
 }
 
-// 8. Chat keeps live streaming before terminal completion.
+// 8. Signed 17B: Work buffers uncertain content and publishes selected text after terminal completion.
 {
   const r = await run(t => [
     { ...delta(t, 'm', 'ok'), delayMs: 10 },
     { ...done(t), delayMs: 60 },
   ], 'chat')
   const firstText = r.events.find(e => e.type === 'text-delta')
-  check(r.error === undefined && r.text === 'ok' && firstText !== undefined && firstText.afterTerminal === false, 'chat still streams text before the terminal completion', JSON.stringify({ firstText, error: r.error?.message, reason: r.reason, events: r.events }))
+  check(r.error === undefined && r.text === 'ok' && firstText !== undefined && firstText.afterTerminal === true, 'Work 17B publishes selected text only after terminal completion', JSON.stringify({ firstText, error: r.error?.message, reason: r.reason, events: r.events }))
 }
 
+// 9. Signed 17B Work: commentary is buffered and only completed final body is published after terminal.
+{
+  const r = await run(t => [
+    started(t, msg('progress', 'thinking out loud', 'commentary')),
+    { ...delta(t, 'progress', 'thinking out loud') },
+    completed(t, msg('progress', 'thinking out loud', 'commentary')),
+    started(t, msg('answer', 'An', 'final_answer')),
+    delta(t, 'answer', 'An'), completed(t, msg('answer', 'Answer.', 'final_answer')), done(t),
+  ], 'chat')
+  const deltas = r.events.filter(e => e.type === 'text-delta')
+  const bodyEvents = r.events.filter(e => ['block-start', 'text-delta', 'block-end', 'finish'].includes(e.type)).map(e => e.type)
+  check(r.error === undefined && r.text === 'Answer.' && deltas.length === 1 && deltas[0].afterTerminal === true && !r.text.includes('thinking') && JSON.stringify(bodyEvents) === JSON.stringify(['block-start', 'text-delta', 'block-end', 'finish']),
+    'Work 17B buffers commentary, ignores truncated delta prefix and publishes authoritative body with exactly one block-start/delta/block-end/finish', JSON.stringify({ text: r.text, deltas, bodyEvents, error: r.error?.message }))
+}
+// 10. Work explicit empty completion is authoritative and produces no successful answer.
+{
+  const r = await run(t => [
+    started(t, msg('e', 'draft', 'final_answer')), delta(t, 'e', 'draft'), completed(t, msg('e', '', 'final_answer')), done(t),
+  ], 'chat')
+  check(r.error?.code === 'EMPTY_RESPONSE' && r.text === '', 'Work explicit empty completed snapshot does not revive delta as a successful answer', JSON.stringify({ error: r.error, code: r.errorCode, text: r.text, reason: r.reason }))
+}
+// 11. Work multiple final items pick the last explicit final; different-turn frames are ignored.
+{
+  const r = await run(t => [
+    started(t, msg('first', 'first body', 'final_answer')), completed(t, msg('first', 'first body', 'final_answer')),
+    started(t, msg('second', 'second body', 'final_answer')), completed(t, msg('second', 'second body', 'final_answer')),
+    completed({ threadId: t.threadId, turnId: 'foreign-turn' }, msg('foreign', 'foreign body', 'final_answer')),
+    done(t),
+  ], 'chat')
+  check(r.error === undefined && r.text === 'second body' && !r.text.includes('foreign'), 'Work multiple final picks last explicit final and ignores a foreign-turn completion', JSON.stringify({ text: r.text, error: r.error?.message }))
+}
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)
 process.exitCode = failed === 0 ? 0 : 1

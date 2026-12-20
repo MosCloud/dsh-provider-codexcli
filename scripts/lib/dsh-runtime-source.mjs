@@ -1,0 +1,115 @@
+/** D1b: prove DSH launcher, entry, install root and host modules come from one runtime source. */
+import { execFileSync } from 'node:child_process'
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { readAsarFile } from './asar.mjs'
+
+export class DshSourceError extends Error { constructor(message, reason = 'unpaired') { super(message); this.name = 'DshSourceError'; this.code = 'DSH_SOURCE'; this.reason = reason } }
+const HOST_MODULES = ['dsh', 'dsh-llm', 'dsh-agent-preset', 'dsh-base', 'dsh-headless', 'dsh-sdk-protocol']
+function asarSplit(path) { let index = -1; for (let at = path.indexOf('.asar'); at >= 0; at = path.indexOf('.asar', at + 1)) { const after = path[at + 5]; if (after === undefined || after === '/' || after === '\\') { index = at; break } } if (index < 0) return undefined; const archive = path.slice(0, index + 5); const rest = path.slice(index + 6).replace(/^[/\\]+/, ''); return { archive, inner: rest.replaceAll('\\', '/') } }
+function virtualRead(path) { const split = asarSplit(path); if (split === undefined) { try { return readFileSync(path) } catch { return undefined } } if (!existsSync(split.archive)) return undefined; try { return readAsarFile(split.archive, split.inner) } catch { return undefined } }
+function virtualExists(path) { const split = asarSplit(path); if (split === undefined) return existsSync(path); return virtualRead(path) !== undefined }
+function realOrVirtual(path) { const split = asarSplit(path); if (split !== undefined) return `${realpathSync(split.archive)}/${split.inner}`.replace(/\/+$/, ''); return realpathSync(path) }
+function markerOk(root) { return HOST_MODULES.every(name => { const raw = virtualRead(join(root, name, 'package.json')); if (raw === undefined) return false; try { const pkg = JSON.parse(String(raw)); return typeof pkg.version === 'string' } catch { return false } }) }
+function nearestModules(start) {
+  let candidate = resolve(start)
+  for (let depth = 0; depth < 12; depth += 1) {
+    const nested = join(candidate, 'node_modules/@deepseek-ai')
+    if (markerOk(nested)) return nested
+    if (markerOk(candidate)) return candidate
+    const parent = dirname(candidate); if (parent === candidate) break
+    candidate = parent
+  }
+  return undefined
+}
+const rootFromModules = modulesRoot => resolve(modulesRoot, '..', '..')
+function realLauncher(path, label) {
+  let real; try { real = realpathSync(path) } catch { throw new DshSourceError(`${label} does not exist: ${path}`, 'missing-entry') }
+  let st; try { st = statSync(real) } catch { throw new DshSourceError(`${label} is unreadable: ${path}`, 'broken-entry') }
+  if (!st.isFile()) throw new DshSourceError(`${label} is not a regular executable file: ${path}`, 'broken-entry')
+  return real
+}
+function readVersion(realBin) {
+  let out
+  try { out = execFileSync(realBin, ['--version'], { encoding: 'utf8', timeout: 15_000, env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: '/nonexistent', CODEX_HOME: '/nonexistent' } }).trim() } catch { throw new DshSourceError('launcher --version failed', 'bad-version') }
+  if (!/^\d+\.\d+\.\d+(?:-rc\.\d+)?$/.test(out)) throw new DshSourceError(`launcher returned invalid exact version: ${JSON.stringify(out.slice(0, 80))}`, 'bad-version')
+  return out
+}
+function wrapperEntry(realBin, explicitRoot) {
+  const text = readFileSync(realBin, 'utf8')
+  const execLines = text.split('\n').map(line => line.trim()).filter(line => /^(?:ELECTRON_RUN_AS_NODE=1\s+)?exec\s/.test(line))
+  if (text.includes('# dsh-purge cli entry begin')) {
+    // Recognized template must use the launcher variables, never an arbitrary exec target.
+    const hasTemplate = /entry="[^"]*app\.asar[^"/]*\/dsh\/node_modules\/@deepseek-ai\/dsh-desktop-host\/lib\/cli\.js"/.test(text)
+      || /entry="[^"]*app\.asar\.unpacked\/dsh\/node_modules\/@deepseek-ai\/dsh-desktop-host\/lib\/cli\.js"/.test(text)
+      || /entry="[^"]*app\/dsh\/node_modules\/@deepseek-ai\/dsh-desktop-host\/lib\/cli\.js"/.test(text)
+    const execOk = execLines.length === 1 && /^(?:ELECTRON_RUN_AS_NODE=1\s+)?exec\s+"\$(?:executable|entry)"(?:\s+--expose-internals)?(?:\s+"\$entry")?(?:\s+"\$@")?$/.test(execLines[0])
+    if (!hasTemplate || !execOk) throw new DshSourceError('desktop launcher does not match the provable template/actual exec target', 'unprovable-entry')
+    const resources = resolve(dirname(realBin), '../../..')
+    const usesFileTests = /\[\s*!?\s*-f\s+"?\$entry"?\s*\]/.test(text)
+    const allowedRel = ['app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js', 'app.asar.unpacked/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js', 'app/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js']
+    if (usesFileTests) {
+      for (const rel of allowedRel) { const candidate = `${resources}/${rel}`; if (existsSync(candidate)) return candidate }
+      throw new DshSourceError('desktop launcher no filesystem-visible entry for shell -f selection', 'unprovable-entry')
+    }
+    // Direct template must name exactly one statically provable entry assignment; never guess another layout.
+    const assignments = [...text.matchAll(/^\s*entry="([^"]+)"/gm)].map(match => match[1])
+    if (assignments.length !== 1) throw new DshSourceError('direct virtual launcher must have exactly one static entry assignment', 'unprovable-entry')
+    const candidate = assignments[0].replaceAll('${resources}', resources).replaceAll('$resources', resources)
+    if (!candidate.startsWith('/') || candidate.includes('$') || !allowedRel.some(rel => candidate === `${resources}/${rel}`)) throw new DshSourceError('direct launcher entry assignment is not a provable known Desktop entry', 'unprovable-entry')
+    if (!virtualExists(candidate)) throw new DshSourceError('direct launcher assigned entry is absent', 'unprovable-entry')
+    return candidate
+  }
+  if (!text.startsWith('#!')) return realBin
+  if (/^#!\s*(?:\/bin\/|\/usr\/bin\/env\s+)?(?:ba|da|z|k)?sh\b/.test(text)) {
+    // Shell wrappers are supported only when a single statically absolute exec target is provable.
+    if (execLines.length !== 1 || !execLines[0].startsWith('exec ')) throw new DshSourceError('arbitrary shell launcher has no provable exec entry', 'unprovable-entry')
+    let target = execLines[0].slice(5).trim().split(/\s+/)[0].replace(/^['"]|['"]$/g, '')
+    target = target.replaceAll('$(dirname "$0")', dirname(realBin)).replaceAll('${0%/*}', dirname(realBin))
+    if (!target.startsWith('/') || target.includes('$')) throw new DshSourceError('shell launcher exec target is not statically provable', 'unprovable-entry')
+    const next = realLauncher(resolve(target), 'launcher exec target')
+    return next === realBin ? realBin : wrapperEntry(next, explicitRoot)
+  }
+  return realBin
+}
+function deriveFromEntry(entry) {
+  const modulesRoot = nearestModules(asarSplit(entry) !== undefined ? dirname(entry) : dirname(entry))
+  if (modulesRoot === undefined) throw new DshSourceError(`cannot derive complete modules root from actual entry ${entry}`, 'missing-modules')
+  const resolvedModules = realOrVirtual(modulesRoot); return { modulesRoot: resolvedModules, installRoot: rootFromModules(resolvedModules) }
+}
+export function resolveDshRuntimeSource({ bin, installDir, expectedVersion } = {}) {
+  const explicitBin = typeof bin === 'string' && bin.trim().length > 0 ? resolve(bin.trim()) : undefined
+  const explicitInstall = typeof installDir === 'string' && installDir.trim().length > 0 ? resolve(installDir.trim()) : undefined
+  if (expectedVersion !== undefined && !/^\d+\.\d+\.\d+(?:-rc\.\d+)?$/.test(expectedVersion)) throw new DshSourceError('expectedVersion must be exact X.Y.Z or X.Y.Z-rc.N', 'version-mismatch')
+  let explicitRoot
+  if (explicitInstall !== undefined) { try { explicitRoot = realOrVirtual(explicitInstall) } catch { throw new DshSourceError(`install directory does not exist: ${explicitInstall}`, 'missing-install') } }
+  let candidateBin
+  if (explicitBin !== undefined) candidateBin = realLauncher(explicitBin, 'launcher')
+  else if (explicitRoot !== undefined) {
+    // Install-only mode may use only a launcher whose parsed entry proves this exact root.
+    const probes = [join(explicitRoot, 'bin/dsh'), join(explicitRoot, 'bin/dsh.js'), join(explicitRoot, 'cli.js'), join(explicitRoot, 'dsh'), resolve(explicitRoot, '../../runtime/cli/bin/dsh')]
+    for (const probe of probes) { try { const real = realLauncher(probe, 'owned launcher'); const entry = wrapperEntry(real, explicitRoot); const derived = deriveFromEntry(entry); if (derived.installRoot === explicitRoot) { candidateBin = real; break } } catch {} }
+    if (candidateBin === undefined) throw new DshSourceError('install-only resolution has no launcher that proves this exact root; refusing PATH/Desktop fallback', 'missing-launcher')
+  } else {
+    const desktop = ['/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh']
+    for (const probe of desktop) { if (existsSync(probe)) { try { candidateBin = realLauncher(probe, 'desktop launcher'); break } catch {} } }
+    if (candidateBin === undefined) { try { const found = execFileSync('which', ['dsh'], { encoding: 'utf8' }).trim().split('\n')[0]; candidateBin = realLauncher(found, 'PATH dsh') } catch { throw new DshSourceError('no provable default launcher found', 'missing-launcher') } }
+  }
+  const entry = wrapperEntry(candidateBin, explicitRoot)
+  const derived = deriveFromEntry(entry)
+  if (explicitRoot !== undefined && derived.installRoot !== explicitRoot) throw new DshSourceError(`launcher actual entry ${entry} belongs to install root ${derived.installRoot}, not declared ${explicitRoot}`, 'mixed-source')
+  const modulesRoot = derived.modulesRoot; const installRoot = derived.installRoot
+  const version = readVersion(candidateBin)
+  if (expectedVersion !== undefined && version !== expectedVersion) throw new DshSourceError(`launcher version ${version} differs from explicit expected ${expectedVersion}`, 'version-mismatch')
+  const packageInfo = name => {
+    const pkgFile = join(modulesRoot, name, 'package.json'); const raw = virtualRead(pkgFile)
+    if (raw === undefined) throw new DshSourceError(`host package ${name} metadata missing`, 'missing-modules')
+    const realPkg = realOrVirtual(pkgFile); const expectedPrefix = `${installRoot}/node_modules/@deepseek-ai/${name}/`
+    if (!realPkg.startsWith(expectedPrefix)) throw new DshSourceError(`host package ${name} resolves outside the proved install root: ${realPkg}`, 'mixed-source')
+    try { return { version: JSON.parse(String(raw)).version, path: realPkg } } catch { throw new DshSourceError(`host package ${name} metadata corrupt`, 'missing-modules') }
+  }
+  const dshInfo = packageInfo('dsh'); const llmInfo = packageInfo('dsh-llm'); const dshVersion = dshInfo.version; const modulesVersion = llmInfo.version
+  if (dshVersion !== version || modulesVersion !== version) throw new DshSourceError(`version mismatch launcher=${version} dsh=${dshVersion} dsh-llm=${modulesVersion}`, 'mixed-version')
+  const layout = asarSplit(entry) !== undefined ? 'asar' : (entry !== candidateBin ? 'desktop-separated' : 'installation')
+  return { binRealpath: candidateBin, entryRealpath: entry, installRoot, modulesRoot, layout, ...(layout === 'asar' ? { asar: asarSplit(installRoot) } : {}), version, selectionReason: explicitBin && explicitInstall ? 'explicit-bin-and-install' : explicitBin ? 'explicit-bin-derived-root' : explicitInstall ? 'explicit-install-proven-launcher' : 'default-proven-source', pairingEvidence: { actualEntry: entry, derivedInstallRoot: installRoot, modulesVersion, dshHostVersion: dshVersion, packageOrigins: { dsh: dshInfo.path, 'dsh-llm': llmInfo.path } } }
+}

@@ -129,8 +129,10 @@ async function drain(a, extra) {
 }
 
 const defaultAdapter = adapter(undefined)
+const chatAdapter = adapter('chat')
 const agentAdapter = adapter('agent')
-check(defaultAdapter.providerRetryPolicy().maxRetries === 2, 'omitted mode keeps chat retry policy', `-> ${defaultAdapter.providerRetryPolicy().maxRetries}`)
+check(defaultAdapter.providerRetryPolicy().maxRetries === 0, 'omitted mode disables automatic provider retry', `-> ${defaultAdapter.providerRetryPolicy().maxRetries}`)
+check(chatAdapter.providerRetryPolicy().maxRetries === 0, 'explicit chat mode disables automatic provider retry', `-> ${chatAdapter.providerRetryPolicy().maxRetries}`)
 check(agentAdapter.providerRetryPolicy().maxRetries === 0, 'agent mode disables automatic retry', `-> ${agentAdapter.providerRetryPolicy().maxRetries}`)
 {
   const model = { provider: 'codex-cli-agent', id: 'gpt-6.3-astra', name: 'GPT-6.3-Astra' }
@@ -647,7 +649,7 @@ rmSync(bindDir, { recursive: true, force: true })
   const emptyDir = mkdtempSync(join(tmpdir(), 'v020-empty-routes-'))
   process.env.DSH_CODEXCLI_BINDINGS = join(emptyDir, 'bindings.json')
   const getters = {
-    codexBin: { get: () => 'codex' },
+    codexBin: { get: () => join(root, 'probe/scripts/v020-fake-codex.mjs') },
     cwd: { get: () => undefined },
     modelCacheTtlMinutes: { get: () => 60 },
     idleRecycleMinutes: { get: () => 10 },

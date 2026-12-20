@@ -9,8 +9,8 @@ import { chmodSync, copyFileSync, existsSync, mkdtempSync, rmSync } from 'node:f
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-export function createIsolatedCodexHome(prefix = 'codex-cli-probe-') {
-  const sourceHome = process.env.CODEX_HOME?.trim() || join(homedir(), '.codex')
+export function createIsolatedCodexHome(prefix = 'codex-cli-probe-', explicitSourceHome) {
+  const sourceHome = explicitSourceHome ?? (process.env.CODEX_HOME?.trim() || join(homedir(), '.codex'))
   const home = mkdtempSync(join(tmpdir(), prefix))
   const authSource = join(sourceHome, 'auth.json')
   let authCopied = false

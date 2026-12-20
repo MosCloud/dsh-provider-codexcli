@@ -34,9 +34,7 @@
     "docs/CHANGELOG.md",
     "README.md",
     "README.en.md",
-    "icon.svg",
-    "scripts/file-existing-threads.mjs",
-    "scripts/purge-probe-threads.mjs"
+    "icon.svg"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json && node scripts/embed-client-runtime.mjs && node scripts/sync-client-version.mjs",
@@ -48,8 +46,7 @@
     "smoke:client": "node probe/scripts/d0-client-render-smoke.mjs",
     "smoke:policy": "node probe/scripts/e0-model-policy-check.mjs",
     "verify": "node scripts/verify.mjs",
-    "file-existing-threads": "node scripts/file-existing-threads.mjs",
-    "purge-probe-threads": "node scripts/purge-probe-threads.mjs"
+    "candidate:check": "node scripts/candidate-evidence.mjs"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "^4.2.1",

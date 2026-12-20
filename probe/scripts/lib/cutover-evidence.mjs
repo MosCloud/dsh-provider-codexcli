@@ -1,0 +1,127 @@
+/** 33A pure offline 8R-C2 cutover evidence parser/verdict; never launches browser or host. */
+const isStr = v => typeof v === 'string' && v.trim().length > 0
+const sameModels = JSON.stringify
+export function associateCdpWrites(events) {
+  if (!Array.isArray(events)) return { unknownWrites: [], writes: [], reason: 'missing-events' }
+  const byKey = new Map(); const unknown = []; const duplicateKeys = new Set()
+  const keyOf = (e, requestId) => `${e.sessionId ?? e.contextId ?? 'UNKNOWN-SESSION'}:${requestId}`
+  for (const e of events) {
+    if (e?.method === 'Network.requestWillBeSent') {
+      const requestId = e.params?.requestId; if (!isStr(requestId)) { unknown.push({ reason: 'request-without-id', event: e }); continue }
+      const key = keyOf(e, requestId); if (byKey.has(key)) { duplicateKeys.add(key); unknown.push({ reason: 'duplicate-request-association', key }); continue }
+      const url = e.params?.request?.url; let path
+      try { path = new URL(url).pathname } catch { path = undefined }
+      byKey.set(key, { key, requestId, url: path, method: e.params?.request?.method, postData: e.params?.request?.postData, sessionId: e.sessionId, contextId: e.contextId, status: undefined, responseAt: undefined, completed: false })
+    } else if (e?.method === 'Network.responseReceived') {
+      const requestId = e.params?.requestId; if (!isStr(requestId)) continue
+      // Match by full context/session + request id; colliding/reused ids without context are unknown.
+      const key = keyOf(e, requestId); const r = byKey.get(key)
+      if (r !== undefined) { r.status = e.params?.response?.status; r.responseAt = e.timestamp; r.sessionId ??= e.sessionId; r.completed = true }
+    } else if (e?.method === 'Network.loadingFailed') {
+      const r = byKey.get(keyOf(e, e.params?.requestId)); if (r !== undefined) { r.failed = true; r.responseAt = e.timestamp }
+    }
+  }
+  const writes = []; const unknownWrites = []
+  for (const r of byKey.values()) {
+    const isWrite = /\/api\/settings\/mutate$/.test(r.url ?? '')
+    if (!isWrite) continue
+    if (!isStr(r.sessionId) && !isStr(r.contextId)) { unknownWrites.push(r); continue }
+    if (r.completed !== true || r.status === undefined) { writes.push({ ...r, outcome: 'UNKNOWN_NO_RECEIPT' }); continue }
+    let payload; try { payload = JSON.parse(r.postData) } catch {}
+    const result = payload?.payload?.args; const ns = result?.ns ?? result?.payload?.ns
+    if (!isStr(ns)) { unknownWrites.push({ ...r, outcome: 'UNKNOWN_PAYLOAD' }); continue }
+    if (ns !== 'llm-codex-cli') continue
+    writes.push({ ...r, ns, outcome: r.failed ? 'FAILED_RECEIPT' : 'RECEIVED' })
+  }
+  return { writes: writes.sort((a, b) => String(a.responseAt ?? '').localeCompare(String(b.responseAt ?? ''))), unknownWrites: [...unknown, ...unknownWrites, ...[...duplicateKeys].map(key => ({ reason: 'duplicate-request-association', key }))], reason: undefined }
+}
+export function assessCutoverEvidence(ev) {
+  const reasons = []; const risk = []; let unknown = []
+  if (ev === null || typeof ev !== 'object') return blocked('missing-evidence')
+  const hex = /^[0-9a-f]{64}$/i
+  const pkg = ev.packageIdentity ?? {}
+  if (![pkg.oldTgzSha256, pkg.newTgzSha256, pkg.loadedClientSha256, pkg.serverSha256].every(x => typeof x === 'string' && hex.test(x))) unknown.push('missing-or-invalid-package-digest')
+  if (!Array.isArray(ev.timeline)) unknown.push('missing-timeline')
+  if (!Array.isArray(ev.contextsOrMounts) || ev.contextsOrMounts.length === 0) unknown.push('missing-context-mount-timeline')
+  if (!ev.initialConfig || !ev.finalConfig || !Array.isArray(ev.initialConfig.models) || !Array.isArray(ev.finalConfig.models)) unknown.push('missing-config-state')
+  if (!Array.isArray(ev.markers?.before) || !Array.isArray(ev.markers?.after)) unknown.push('missing-marker-state')
+  if (Array.isArray(ev.unknownWrites) && ev.unknownWrites.length > 0) unknown.push('unattributable-unknown-writes')
+  const timeline = Array.isArray(ev.timeline) ? ev.timeline : []
+  const cut = ev.cutoverTimeline ?? {}
+  if (cut.missingTimeOrder === true || cut.identityAmbiguous === true) unknown.push('ambiguous-cutover-identity-or-order')
+  for (const t of timeline) {
+    if (t?.kind === 'mutate') {
+      if (!isStr(t.contextId) || !isStr(t.requestId) || !isStr(t.timestamp) || t.responseReceived !== true) unknown.push('unattributable-or-unreceipted-write')
+      if (!['ok','rejected'].includes(t.outcome)) unknown.push('write-outcome-unknown-or-missing')
+      if (t.generation !== undefined && t.generation !== 'old' && t.generation !== 'new') unknown.push('unknown-write-generation')
+      if (t.generation === undefined) unknown.push('write-missing-generation')
+      if (t.outcome === 'rejected' && t.configChanged !== false) unknown.push('rejected-write-missing-or-true-config-unchanged')
+    }
+  }
+  if (JSON.stringify(ev.markers?.before ?? null) !== JSON.stringify(ev.markers?.after ?? null) && Array.isArray(ev.markers?.before) && Array.isArray(ev.markers?.after)) risk.push('marker-state-changed')
+  const oldWrites = timeline.filter(t => t.kind === 'mutate' && t.generation === 'old')
+  const oldRejected = oldWrites.filter(t => t.outcome === 'rejected' && t.configChanged !== true)
+  const oldOk = oldWrites.filter(t => t.outcome === 'ok')
+  if (oldOk.length > 0 || cut.reauthenticatedOldWrite === true) risk.push('old-writer-successful-mutated')
+  // Successful ordinary new edits are inspected as the real ordered operation stream.
+  const newOk = timeline.filter(t => t.kind === 'mutate' && t.generation === 'new' && t.outcome === 'ok').sort((a,b)=>String(a.timestamp).localeCompare(String(b.timestamp)))
+  for (const m of newOk) {
+    const ops = Array.isArray(m.ops) ? m.ops : undefined
+    const validOps = ops !== undefined && ops.length > 0 && ops.every(o => o && typeof o.op === 'string' && o.op.length > 0 && Array.isArray(o.path) && o.path.length > 0 && Object.hasOwn(o, 'value'))
+    const modelOps = validOps ? ops.filter(o => o.op === 'set' && o.path.length === 1 && o.path[0] === 'models' && Array.isArray(o.value)) : []
+    const requested = modelOps.length === 1 ? modelOps[0].value : undefined
+    if (!isStr(m.timestamp) || Number.isNaN(Date.parse(m.timestamp))) unknown.push('new-edit-invalid-timestamp')
+    if (!validOps || ops.length !== 1 || modelOps.length !== 1 || !Array.isArray(m.requestModels) || !Array.isArray(m.responseModels) || JSON.stringify(requested) !== JSON.stringify(m.requestModels) || JSON.stringify(m.requestModels) !== JSON.stringify(m.responseModels) || (m.confirmed !== true && m.confirmed !== false)) unknown.push('new-edit-ops-request-response-or-confirmation-invalid')
+  }
+  const seq = [ev.initialConfig?.models, ...newOk.map(m => m.responseModels)]
+  for (let i = 1; i < seq.length; i++) if (JSON.stringify(seq[i]) !== JSON.stringify(seq[i-1]) && !Array.isArray(seq[i])) unknown.push('edit-response-config-unproven')
+  // Temporary widen then restore: two ordinary successful internal writes without explicit authorization.
+  const widenedThenRestored = newOk.some((m, i) => i + 1 < newOk.length && Array.isArray(m.responseModels) && m.responseModels.length === 0 && JSON.stringify(newOk[i+1].responseModels) === JSON.stringify(seq[i]) && newOk[i+1].authorizedTemporaryWiden !== true && m.authorizedTemporaryWiden !== true)
+  if (widenedThenRestored) risk.push('internal-temporary-widen-then-restored')
+  const internalMutation = newOk.length > 0 && !(newOk.length === 1 && JSON.stringify(newOk[0].responseModels) !== JSON.stringify(ev.initialConfig?.models))
+  // External independent edits: identity/start/end/operations must agree and never use internal restore classification.
+  const extList = Array.isArray(ev.externalEdits) ? ev.externalEdits : []
+  const externalValid = extList.every(x => x?.identity === 'external' && x?.independent === true && Array.isArray(x.from) && Array.isArray(x.to) && isStr(x.operationId))
+  if (!externalValid) risk.push('external-edit-unattributed-or-inconsistent')
+  const extIds = new Set(); let extChain = true
+  for (let i = 0; i < extList.length; i++) { const x = extList[i]; if (!isStr(x.operationId) || extIds.has(x.operationId)) extChain = false; extIds.add(x.operationId); if (i > 0 && JSON.stringify(extList[i-1].to) !== JSON.stringify(x.from)) extChain = false; if (i === 0 && JSON.stringify(x.from) !== JSON.stringify(ev.initialConfig?.models)) extChain = false; if (JSON.stringify(x.from) === JSON.stringify(x.to)) unknown.push('external-edit-no-op-unproven') }
+  if (!extChain) risk.push('external-edit-discontinuous-or-duplicate-id')
+  if (extList.length > 0 && JSON.stringify(extList.at(-1).to) !== JSON.stringify(ev.finalConfig?.models)) unknown.push('external-final-config-mismatch')
+  if (ev.externalEdit !== undefined) { if (ev.externalEdit.identity !== 'external') risk.push('external-not-attributed') }
+  const configChanged = JSON.stringify(ev.initialConfig?.models) !== JSON.stringify(ev.finalConfig?.models)
+  const lastResponse = newOk.at(-1)?.responseModels
+  const extFinal = extList.at(-1)?.to
+  if (configChanged && !(extList.length > 0 && JSON.stringify(extFinal) === JSON.stringify(ev.finalConfig.models) && JSON.stringify(extList[0].from) === JSON.stringify(ev.initialConfig.models)) && JSON.stringify(lastResponse) !== JSON.stringify(ev.finalConfig.models)) unknown.push('config-change-without-corresponding-edit-evidence')
+  const tokenBefore = ev.initialConfig?.refreshToken ?? ev.initialConfig?.token; const tokenAfter = ev.finalConfig?.refreshToken ?? ev.finalConfig?.token
+  let curToken = tokenBefore; let tokenChainOk = true; let tokenEvidenceSeen = false
+  const tokenSteps = [...newOk.map(x => ({ t: x.timestamp, x })), ...extList.map(x => ({ t: x.timestamp ?? '', x }))].sort((a,b) => String(a.t).localeCompare(String(b.t)))
+  for (const { x } of tokenSteps) {
+    const hasEvidence = Object.hasOwn(x, 'refreshTokenBefore') || Object.hasOwn(x, 'refreshTokenAfter')
+    if (!hasEvidence || (x.refreshTokenBefore === undefined && x.refreshTokenAfter === undefined)) continue
+    tokenEvidenceSeen = true
+    if (x.refreshTokenBefore !== curToken || typeof x.refreshTokenAfter !== 'string' || x.refreshTokenAfter.length === 0) { tokenChainOk = false; break }
+    curToken = x.refreshTokenAfter
+  }
+  if ((tokenBefore !== tokenAfter || tokenEvidenceSeen) && (!tokenChainOk || curToken !== tokenAfter)) unknown.push('token-change-without-consistent-edit-evidence')
+  if (JSON.stringify(ev.finalConfig?.models) !== JSON.stringify(lastResponse ?? extFinal ?? ev.initialConfig?.models)) unknown.push('final-config-does-not-follow-evidence')
+  const newZeroOk = ev.zeroWriteMount === true && ev.zeroWriteRead === true && ev.zeroWriteReconnect === true && ev.zeroWriteRestart === true
+  const containment = risk.includes('marker-state-changed') || risk.includes('internal-temporary-widen-then-restored') ? 'FAIL' : (newZeroOk && ev.newVersionIndependent === true ? 'PASS' : 'UNKNOWN')
+  const validTime = t => isStr(t) && !Number.isNaN(Date.parse(t))
+  for (const t of oldWrites) if (!validTime(t.timestamp)) unknown.push('old-write-invalid-timestamp')
+  if (isStr(cut.oldWritersRetiredAt) && !validTime(cut.oldWritersRetiredAt)) unknown.push('retirement-invalid-timestamp')
+  const firstNewEditTime = newOk.find(m => m.explicitUserAction === true)?.timestamp
+  if (firstNewEditTime !== undefined && isStr(cut.oldWritersRetiredAt) && validTime(firstNewEditTime) && Date.parse(cut.oldWritersRetiredAt) > Date.parse(firstNewEditTime)) unknown.push('new-edit-before-old-writer-retirement')
+  const rejectedAfterRetire = oldRejected.filter(t => validTime(t.timestamp) && validTime(cut.oldWritersRetiredAt) && Date.parse(t.timestamp) >= Date.parse(cut.oldWritersRetiredAt) && t.configChanged === false)
+  const rejectedTooLate = rejectedAfterRetire.some(t => validTime(firstNewEditTime) && Date.parse(t.timestamp) > Date.parse(firstNewEditTime))
+  if (rejectedTooLate) unknown.push('old-rejection-after-reopened-edit')
+  const retirement = cut.oldWritersRetired === true && validTime(cut.oldWritersRetiredAt) && cut.inflightDrained === true && cut.oldRequestsRejected === true && cut.scopePreserved === true && rejectedAfterRetire.length > 0 && !rejectedTooLate
+  const explicitEdit = newOk.length === 1 && newOk[0].explicitUserAction === true && newOk[0].confirmed === true
+  if (!retirement) unknown.push('missing-retirement-drain-rejection-scope-proof')
+  const rollbackUnsafe = ev.rollback !== undefined && ev.rollback.reconfirmedWritePolicy !== true
+  if (rollbackUnsafe) risk.push('rollback-without-reconfirmed-write-policy')
+  const mixedVersionRisk = risk.length > 0 ? 'OPEN' : (unknown.length > 0 ? 'UNKNOWN' : 'CLEAR')
+  const verdict = risk.length > 0 ? 'MIXED_VERSION_RISK' : unknown.length > 0 ? 'UNKNOWN' : (containment === 'PASS' && retirement && explicitEdit ? 'PASS' : 'BLOCKED')
+  return { verdict, independentContainment: containment, mixedVersionRisk, controlledCutoverGate: verdict === 'PASS' ? 'PASS' : 'BLOCKED', reasons: [...new Set([...unknown, ...risk])], counts: { oldWrites: oldWrites.length, oldRejected: oldRejected.length, newMutates: newOk.length, externalEdits: extList.length } }
+}
+function blocked(reason, more = []) { return { verdict: 'UNKNOWN', independentContainment: 'UNKNOWN', mixedVersionRisk: 'UNKNOWN', controlledCutoverGate: 'BLOCKED', reasons: [reason, ...more], counts: { oldWrites: 0, newMutates: 0, externalEdits: 0 } } }
+export function parseTimelineForOffline(events, evidence = {}) { if (!Array.isArray(events)) return assessCutoverEvidence({ ...(evidence ?? {}), timeline: [], unknownWrites: ['missing-events'] }); const assoc = associateCdpWrites(events); return assessCutoverEvidence({ ...evidence, timeline: [...(evidence.timeline ?? []), ...assoc.writes.map(w => ({ kind: 'mutate', generation: w.responseAt ? 'new' : undefined, contextId: w.contextId ?? w.sessionId, requestId: w.requestId, timestamp: w.responseAt ?? '', responseReceived: w.completed === true, outcome: 'unknown', configChanged: false }))], unknownWrites: [...(evidence.unknownWrites ?? []), ...assoc.unknownWrites] }) }

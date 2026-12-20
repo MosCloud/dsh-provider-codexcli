@@ -405,6 +405,10 @@ class FakeCodex {
           this.emit('item/agentMessage/delta', {
             threadId: params.threadId, turnId, itemId: `item-${turnId}`, delta: text,
           })
+          this.emit('item/completed', {
+            threadId: params.threadId, turnId, completedAtMs: Date.now(),
+            item: { type: 'agentMessage', id: `item-${turnId}`, text, phase: 'final_answer' },
+          })
         }
         this.emit('turn/completed', {
           threadId: params.threadId,
@@ -490,7 +494,7 @@ async function makeStack(options = {}) {
       world.sections.push({ id: 'sec-other', name: 'Other', appearance: null })
     }
   }
-  const env = { current: server, ensureCalls: 0, scopeName, logs }
+  const env = { current: server, ensureCalls: 0, scopeName, sectionEpoch: 0, logs }
   const manager = new PlacementManager({
     store, coordinator,
     logger: { warn: message => logs.push(String(message)), debug: () => {} },
@@ -498,13 +502,16 @@ async function makeStack(options = {}) {
     reconcileBudgetMs: options.reconcileBudgetMs ?? 1200,
     scopeName: () => env.scopeName,
   })
+  let adapterMode = 'chat'
   const runtime = {
     cwd: () => '/tmp/v011-display',
+    sessionRole: () => adapterMode === 'agent' ? 'subagent' : 'ordinary',
     idleRecycleMs: () => 3_600_000,
     maxThreads: () => 8,
     enabledModels: () => [],
     sessionSurface: () => ({ mode: 'read-only', cwd: '/tmp/v011-display' }),
     threadSection: () => env.scopeName,
+    threadSectionState: () => ({ name: env.scopeName, epoch: env.sectionEpoch, usable: true }),
     sessionCoordinator: coordinator,
     placementManager: manager,
     bindingsReady: async () => {},
@@ -517,9 +524,10 @@ async function makeStack(options = {}) {
   }
   return {
     name, filePath, store, loaded, coordinator, manager, env, runtime, world, logs,
-    makeAdapter() {
+    makeAdapter(mode = 'chat') {
+      adapterMode = mode
       return new CodexChatAdapter(
-        { provider: 'codex-cli-chat', displayName: 'probe', serviceTier: 'default' },
+        { provider: mode === 'agent' ? 'codex-cli-agent' : 'codex-cli-chat', displayName: 'probe', serviceTier: 'default', mode },
         () => env.current,
         {},
         runtime,
@@ -3202,6 +3210,316 @@ async function swapTokenBeforeNextRemoval(store, predicate) {
     abandoned: [...reloaded.manager.abandonedTokens.keys()],
     movesBeforeStage, movesAfterTargeted, stageMoves, afterStageToken,
     unrelatedSection: server.threads.get('unrelated-thread-id')?.section?.id }))
+}
+
+// 19b. Managed replacement B is actually staged H then fails; S3 unconfirmed issue keeps A intact; reopen C succeeds.
+{
+  const stack = await makeStack({ name: 'step19-managed-replacement-fails' })
+  const server = stack.env.current; const adapter = stack.makeAdapter(); const other = stack.makeAdapter()
+  server.enqueueTurn({ kind: 'complete', text: 'a1' })
+  const first = await drive(adapter, { sessionId: 's-s3', messages: [user('q1')] })
+  const before = placementOf(stack.store, 's-s3'); const beforeBinding = stack.store.getBindings()['s-s3']
+  // Another adapter's failed append dirties shared attempted state; this adapter's retry must rebuild B.
+  server.enqueueTurn({ kind: 'fail', message: 'dirty append attempt failed' })
+  await drive(other, { sessionId: 's-s3', messages: [user('q1'), assistant('a1'), user('q2')] })
+  server.enqueueTurn({ kind: 'fail', message: 'replacement B failed' })
+  const failed = await drive(adapter, { sessionId: 's-s3', messages: [user('q1'), assistant('a1'), user('q2')] })
+  const afterFail = placementOf(stack.store, 's-s3')
+  const bThread = 'thread-2'; const bIssue = afterFail.unresolved.find(x => x.threadId === bThread && x.reason === 'target_not_confirmed')
+  check(first.finish?.kind === 'stop' && failed.code === 'SERVER' && failed.finish === undefined
+    && stack.store.getBindings()['s-s3'].threadId === beforeBinding.threadId
+    && afterFail.generation === before.generation && afterFail.target.threadId === before.target.threadId && afterFail.target.lastTurnId === before.target.lastTurnId
+    && bIssue !== undefined && bIssue.generation === before.generation && afterFail.unresolved.filter(x => x.reason === 'target_not_confirmed').length === 1
+    && server.threads.get(bThread)?.section?.id === 'sec-hist' && stack.store.getInFlight().length === 0
+    && server.deleteCalls === 0,
+  'managed A→B staged H→B failure keeps A binding/target/generation; B exact ID has unique unconfirmed issue and token cleared', JSON.stringify({ failed, binding: stack.store.getBindings()['s-s3'], before, afterFail, bSection: server.threads.get(bThread)?.section?.id }))
+  const reloaded = await makeStack({ name: 'step19-reloaded', filePath: stack.filePath, server })
+  const adapter2 = reloaded.makeAdapter(); server.enqueueTurn({ kind: 'complete', text: 'c1' })
+  const recovered = await drive(adapter2, { sessionId: 's-s3', messages: [user('q1'), assistant('a1'), user('q2')] })
+  const afterC = placementOf(reloaded.store, 's-s3'); const finalBinding = reloaded.store.getBindings()['s-s3']
+  check(recovered.finish?.kind === 'stop' && recovered.text === 'c1' && finalBinding.threadId !== beforeBinding.threadId && finalBinding.threadId !== bThread
+    && afterC.target.threadId === finalBinding.threadId && afterC.confirmedCurrent?.threadId === finalBinding.threadId
+    && afterC.unresolved.some(x => x.threadId === bThread && x.reason === 'target_not_confirmed' && x.generation === before.generation)
+    && server.threads.get(bThread)?.section?.id === 'sec-hist' && server.deleteCalls === 0,
+  'reopen then replacement C succeeds with distinct ID while staged B remains unconfirmed, un-promoted and undeleted', JSON.stringify({ recovered, finalBinding, afterC, bSection: server.threads.get(bThread)?.section?.id, deletes: server.deleteCalls }))
+}
+
+// 19c. Same managed stage-H replacement failure/reopen path in Agent mode.; S3 unconfirmed issue keeps A intact; reopen C succeeds.
+{
+  const stack = await makeStack({ name: 'step19-managed-agent-fails' })
+  const server = stack.env.current; const adapter = stack.makeAdapter('agent'); const other = stack.makeAdapter('agent')
+  server.enqueueTurn({ kind: 'complete', text: 'a1' })
+  const first = await drive(adapter, { sessionId: 's-s3-agent', messages: [user('q1')] })
+  const before = placementOf(stack.store, 's-s3-agent'); const beforeBinding = stack.store.getBindings()['s-s3-agent']
+  // Another adapter's failed append dirties shared attempted state; this adapter's retry must rebuild B.
+  server.enqueueTurn({ kind: 'fail', message: 'dirty append attempt failed' })
+  await drive(other, { sessionId: 's-s3-agent', messages: [user('q1'), assistant('a1'), user('q2')] })
+  server.enqueueTurn({ kind: 'fail', message: 'replacement B failed' })
+  const failed = await drive(adapter, { sessionId: 's-s3-agent', messages: [user('q1'), assistant('a1'), user('q2')] })
+  const afterFail = placementOf(stack.store, 's-s3-agent')
+  const bThread = 'thread-2'; const bIssue = afterFail.unresolved.find(x => x.threadId === bThread && x.reason === 'target_not_confirmed')
+  check(first.finish?.kind === 'stop' && failed.code === 'SERVER' && failed.finish === undefined
+    && stack.store.getBindings()['s-s3-agent'].threadId === beforeBinding.threadId
+    && afterFail.generation === before.generation && afterFail.target.threadId === before.target.threadId && afterFail.target.lastTurnId === before.target.lastTurnId
+    && bIssue !== undefined && bIssue.generation === before.generation && afterFail.unresolved.filter(x => x.reason === 'target_not_confirmed').length === 1
+    && server.threads.get(bThread)?.section?.id === 'sec-hist' && stack.store.getInFlight().length === 0
+    && server.deleteCalls === 0,
+  'managed A→B staged H→B failure keeps A binding/target/generation; B exact ID has unique unconfirmed issue and token cleared', JSON.stringify({ failed, binding: stack.store.getBindings()['s-s3-agent'], before, afterFail, bSection: server.threads.get(bThread)?.section?.id }))
+  const reloaded = await makeStack({ name: 'step19-agent-reloaded', filePath: stack.filePath, server })
+  const adapter2 = reloaded.makeAdapter('agent'); server.enqueueTurn({ kind: 'complete', text: 'c1' })
+  const recovered = await drive(adapter2, { sessionId: 's-s3-agent', messages: [user('q1'), assistant('a1'), user('q2')] })
+  const afterC = placementOf(reloaded.store, 's-s3-agent'); const finalBinding = reloaded.store.getBindings()['s-s3-agent']
+  check(recovered.finish?.kind === 'stop' && recovered.text === 'c1' && finalBinding.threadId !== beforeBinding.threadId && finalBinding.threadId !== bThread
+    && afterC.target.threadId === finalBinding.threadId && afterC.confirmedCurrent?.threadId === finalBinding.threadId
+    && afterC.unresolved.some(x => x.threadId === bThread && x.reason === 'target_not_confirmed' && x.generation === before.generation)
+    && server.threads.get(bThread)?.section?.id === 'sec-hist' && server.deleteCalls === 0,
+  'reopen then replacement C succeeds with distinct ID while staged B remains unconfirmed, un-promoted and undeleted', JSON.stringify({ recovered, finalBinding, afterC, bSection: server.threads.get(bThread)?.section?.id, deletes: server.deleteCalls }))
+}
+
+// Step 20 (09c): in-turn threadSection authority can only shrink/revoke, never expand or take over (Work + Agent).
+for (const mode of ['chat', 'agent']) {
+{
+  const waitFor = async (pred, label) => { for (let i = 0; i < 500; i += 1) { if (pred()) return; await new Promise(r => setTimeout(r, 2)) } throw new Error('timeout waiting for ' + label) }
+  const heldCall = server => server.calls.findLast(c => c.method === 'turn/start' && typeof c.release === 'function' && c.released !== true)
+  // 1. Closed at entry, enabled mid-turn: binding-only, never staged/promoted in this turn.
+  {
+    const stack = await makeStack({ name: `step20-${mode}-closed-to-dsh`, scopeName: '' }); const server = stack.env.current; const adapter = stack.makeAdapter(mode)
+    server.enqueueTurn({ kind: 'hold', text: 'a1' }); const pending = drive(adapter, { sessionId: 's-open-mid', messages: [user('q1')] })
+    await waitFor(() => heldCall(server) !== undefined, 'turn hold'); stack.env.scopeName = 'DSH'; stack.env.sectionEpoch = 1; const call = heldCall(server); call.released = true; server.releaseTurn(call)
+    const result = await pending; const placement = placementOf(stack.store, 's-open-mid')
+    check(result.finish?.kind === 'stop' && result.text === 'a1' && stack.store.getBindings()['s-open-mid']?.threadId === 'thread-1' && placement === undefined && movesOf(server).length === 0 && server.threads.get('thread-1')?.section === null,
+      'closed entry→DSH mid-turn remains binding-only with zero stage/move and no takeover', JSON.stringify({ result, binding: stack.store.getBindings()['s-open-mid'], placement, moves: movesOf(server) }))
+  }
+  // 2. DSH at entry, disabled mid-turn: already staged H stays H; binding-only; no active placement.
+  {
+    const stack = await makeStack({ name: `step20-${mode}-dsh-to-closed` }); const server = stack.env.current; const adapter = stack.makeAdapter(mode)
+    server.enqueueTurn({ kind: 'hold', text: 'a1' }); const pending = drive(adapter, { sessionId: 's-close-mid', messages: [user('q1')] })
+    await waitFor(() => heldCall(server) !== undefined, 'turn hold'); stack.env.scopeName = ''; stack.env.sectionEpoch = 1; const call = heldCall(server); call.released = true; server.releaseTurn(call)
+    const result = await pending; const placement = placementOf(stack.store, 's-close-mid'); const moves = movesOf(server)
+    check(result.finish?.kind === 'stop' && stack.store.getBindings()['s-close-mid']?.threadId === 'thread-1' && placement === undefined && moves.length === 1 && moves[0].sectionId === 'sec-hist' && server.threads.get('thread-1')?.section?.id === 'sec-hist' && stack.store.getInFlight().length === 0,
+      'DSH→closed mid-turn keeps staged candidate in H and commits binding-only without promotion', JSON.stringify({ binding: stack.store.getBindings()['s-close-mid'], placement, moves }))
+  }
+  // 3. DSH→Other→DSH is conservative revocation: no Other history/create, stays staged H, binding-only.
+  {
+    const stack = await makeStack({ name: `step20-${mode}-aba` }); const server = stack.env.current; const adapter = stack.makeAdapter(mode)
+    server.enqueueTurn({ kind: 'hold', text: 'a1' }); const pending = drive(adapter, { sessionId: 's-aba', messages: [user('q1')] })
+    await waitFor(() => heldCall(server) !== undefined, 'turn hold'); stack.env.scopeName = 'Other'; stack.env.sectionEpoch = 1; stack.env.scopeName = 'DSH'; stack.env.sectionEpoch = 2; const call = heldCall(server); call.released = true; server.releaseTurn(call)
+    const result = await pending; const placement = placementOf(stack.store, 's-aba'); const moves = movesOf(server); const names = server.sections.map(x => x.name)
+    check(result.finish?.kind === 'stop' && placement === undefined && stack.store.getBindings()['s-aba']?.threadId === 'thread-1' && moves.length === 1 && moves[0].sectionId === 'sec-hist' && !names.includes('Other · 历史') && server.threads.get('thread-1')?.section?.id === 'sec-hist',
+      'DSH→Other→DSH in one turn stays revoked: no Other history create/move and binding-only', JSON.stringify({ placement, moves, names }))
+  }
+  // 4. Managed A append with mid-turn close: real binding/target update, suspended display_disabled, no new moves.
+  {
+    const stack = await makeStack({ name: `step20-${mode}-managed-close` }); const server = stack.env.current; const adapter = stack.makeAdapter(mode)
+    server.enqueueTurn({ kind: 'complete', text: 'a1' }); await drive(adapter, { sessionId: 's-man-close', messages: [user('q1')] }); const movesBefore = movesOf(server).length
+    server.enqueueTurn({ kind: 'hold', text: 'a2' }); const pending = drive(adapter, { sessionId: 's-man-close', messages: [user('q1'), assistant('a1'), user('q2')] })
+    await waitFor(() => heldCall(server) !== undefined, 'second turn hold'); stack.env.scopeName = ''; stack.env.sectionEpoch = 1; const call = heldCall(server); call.released = true; server.releaseTurn(call)
+    const result = await pending; const placement = placementOf(stack.store, 's-man-close'); const moves = movesOf(server)
+    check(result.finish?.kind === 'stop' && placement?.status === 'suspended' && placement.suspendedReason === 'display_disabled' && placement.target.threadId === 'thread-1' && placement.target.lastTurnId === 'turn-2' && stack.store.getBindings()['s-man-close']?.lastTurnId === 'turn-2' && placement.unresolved.some(x => x.reason === 'display_disabled') && moves.length === movesBefore,
+      'managed A append with mid-turn close updates real binding/target but suspends display_disabled without new move', JSON.stringify({ result, placement, movesBefore, moves }))
+  }
+  // 5. Managed A→B replacement with mid-turn rename: real B binding/generation 2 committed suspended scope_changed; B stays H, no promotion/retire/delete.
+  {
+    const stack = await makeStack({ name: `step20-${mode}-managed-replace-rename` }); const server = stack.env.current; const adapter = stack.makeAdapter(mode)
+    server.enqueueTurn({ kind: 'complete', text: 'a1' }); await drive(adapter, { sessionId: 's-man-name', messages: [user('q1')] }); const movesBefore = movesOf(server).length
+    server.enqueueTurn({ kind: 'hold', text: 'a2' }); const pending = drive(adapter, { sessionId: 's-man-name', system: 'renamed', messages: [user('q1'), assistant('a1'), user('q2')] })
+    await waitFor(() => heldCall(server) !== undefined, 'replacement hold'); stack.env.scopeName = 'Other'; stack.env.sectionEpoch = 1; const call = heldCall(server); call.released = true; server.releaseTurn(call)
+    const result = await pending; const placement = placementOf(stack.store, 's-man-name'); const binding = stack.store.getBindings()['s-man-name']; const moves = movesOf(server)
+    check(result.finish?.kind === 'stop' && result.text === 'a2' && binding?.threadId === 'thread-2' && placement?.status === 'suspended' && placement.suspendedReason === 'scope_changed' && placement.generation === 2 && placement.target.threadId === 'thread-2' && placement.target.lastTurnId === 'turn-2' && placement.confirmedCurrent?.threadId === 'thread-1' && placement.pendingPromotion === null && placement.unresolved.some(x => x.reason === 'scope_changed') && moves.length === movesBefore + 1 && server.threads.get('thread-2')?.section?.id === 'sec-hist' && server.deleteCalls === 0,
+      'managed A→B replacement with mid-turn rename commits real B suspended scope_changed, B stays H, A preserved, no promote/retire/delete', JSON.stringify({ result, binding, placement, movesBefore, moves }))
+  }
+}
+
+}
+// Step 20 wait-window work controls: pre-dispatch scope changes cannot expand authority.
+{
+  const waitFor = async (pred, label) => { for (let i = 0; i < 600; i += 1) { if (pred()) return; await new Promise(r => setTimeout(r, 2)) } throw new Error('timeout waiting for ' + label) }
+  // bindingsReady hold: entry closed, configuration enabled while awaiting readiness -> binding-only.
+  {
+    const stack = await makeStack({ name: 'step20-bindingsready-hold', scopeName: '' }); const server = stack.env.current; const adapter = stack.makeAdapter()
+    let entered = false; let release; const gate = new Promise(r => { release = r })
+    stack.runtime.bindingsReady = async () => { entered = true; await gate }
+    server.enqueueTurn({ kind: 'complete', text: 'a1' }); const pending = drive(adapter, { sessionId: 's-br-hold', messages: [user('q1')] })
+    await waitFor(() => entered, 'bindingsReady hold'); stack.env.scopeName = 'DSH'; stack.env.sectionEpoch = 1; release(); const result = await pending
+    check(result.finish?.kind === 'stop' && placementOf(stack.store, 's-br-hold') === undefined && movesOf(server).length === 0 && stack.store.getBindings()['s-br-hold']?.threadId === 'thread-1',
+      'bindingsReady hold with closed entry→DSH remains binding-only after release (no retroactive authority)', JSON.stringify({ result, placement: placementOf(stack.store, 's-br-hold'), moves: movesOf(server) }))
+  }
+  // ensureServer hold: entry closed, enabled during server wait -> binding-only.
+  {
+    const stack = await makeStack({ name: 'step20-ensureserver-hold', scopeName: '' }); const server = stack.env.current; const adapter = stack.makeAdapter()
+    let entered = false; let release; const gate = new Promise(r => { release = r }); const originalEnsure = stack.runtime.ensureServer
+    stack.runtime.ensureServer = async () => { entered = true; await gate; return await originalEnsure() }
+    server.enqueueTurn({ kind: 'complete', text: 'a1' }); const pending = drive(adapter, { sessionId: 's-es-hold', messages: [user('q1')] })
+    await waitFor(() => entered, 'ensureServer hold'); stack.env.scopeName = 'DSH'; stack.env.sectionEpoch = 1; release(); const result = await pending
+    check(result.finish?.kind === 'stop' && placementOf(stack.store, 's-es-hold') === undefined && movesOf(server).length === 0 && stack.store.getBindings()['s-es-hold']?.threadId === 'thread-1',
+      'ensureServer hold with closed entry→DSH remains binding-only after release', JSON.stringify({ result, placement: placementOf(stack.store, 's-es-hold'), moves: movesOf(server) }))
+  }
+  // First turn DSH→Other without ABA: staged H stays, no Other history created or moved, binding-only.
+  {
+    const stack = await makeStack({ name: 'step20-dsh-to-other' }); const server = stack.env.current; const adapter = stack.makeAdapter()
+    server.enqueueTurn({ kind: 'hold', text: 'a1' }); const pending = drive(adapter, { sessionId: 's-other-only', messages: [user('q1')] })
+    await waitFor(() => server.calls.some(c => c.method === 'turn/start' && typeof c.release === 'function' && !c.released), 'turn hold')
+    stack.env.scopeName = 'Other'; stack.env.sectionEpoch = 1
+    const call = server.calls.findLast(c => c.method === 'turn/start' && typeof c.release === 'function' && !c.released); call.released = true; server.releaseTurn(call)
+    const result = await pending; const moves = movesOf(server); const names = server.sections.map(x => x.name)
+    check(result.finish?.kind === 'stop' && placementOf(stack.store, 's-other-only') === undefined && stack.store.getBindings()['s-other-only']?.threadId === 'thread-1' && moves.length === 1 && moves[0].sectionId === 'sec-hist' && !names.includes('Other · 历史') && server.threads.get('thread-1')?.section?.id === 'sec-hist',
+      'first turn DSH→Other without revert keeps candidate in H binding-only and creates no Other history', JSON.stringify({ result, moves, names, binding: stack.store.getBindings()['s-other-only'] }))
+  }
+}
+
+// Step 20 journal ABA: stage token persisted, scope revokes before send → zero move, token cleared.
+{
+  const stack = await makeStack({ name: 'step20-journal-aba' }); const server = stack.env.current; const adapter = stack.makeAdapter()
+  const originalUpdateJournal = stack.store.updateJournal.bind(stack.store)
+  let enteredResolve; const entered = new Promise(r => { enteredResolve = r }); let release; const gate = new Promise(r => { release = r }); let armed = true
+  stack.store.updateJournal = async input => {
+    const ack = await originalUpdateJournal(input)
+    const add = input?.journal?.add
+    if (armed && add !== undefined && add.purpose === 'stage' && add.sessionId === 's-journal-aba') { armed = false; enteredResolve(); await gate }
+    return ack
+  }
+  server.enqueueTurn({ kind: 'complete', text: 'a1' }); const pending = drive(adapter, { sessionId: 's-journal-aba', messages: [user('q1')] })
+  await entered
+  // ABA while the durable stage token exists but before any send attempt.
+  stack.env.scopeName = 'Other'; stack.env.sectionEpoch = 1; stack.env.scopeName = 'DSH'; stack.env.sectionEpoch = 2
+  release(); const result = await pending
+  check(result.finish?.kind === 'stop' && movesOf(server).length === 0 && stack.store.getInFlight().length === 0 && placementOf(stack.store, 's-journal-aba') === undefined && stack.store.getBindings()['s-journal-aba']?.threadId === 'thread-1',
+    'journal ABA before move send: zero move RPC, unsent stage token discarded with no residue, binding-only commit', JSON.stringify({ result, moves: movesOf(server), inflight: stack.store.getInFlight(), placement: placementOf(stack.store, 's-journal-aba') }))
+}
+
+// Step 20 T1 ACK window: durable T1 commit succeeds, revocation before ACK leaves no active/pendingPromotion to auto-promote.
+{
+  const stack = await makeStack({ name: 'step20-t1-ack-revoke' }); const server = stack.env.current; const adapter = stack.makeAdapter()
+  const originalCommit = stack.store.commitBinding.bind(stack.store)
+  let enteredResolve; const entered = new Promise(r => { enteredResolve = r }); let release; const gate = new Promise(r => { release = r }); let armed = true
+  stack.store.commitBinding = async input => {
+    const ack = await originalCommit(input)
+    if (armed && input.sessionId === 's-t1-ack' && input.placement?.pendingPromotion) { armed = false; enteredResolve(); await gate }
+    return ack
+  }
+  server.enqueueTurn({ kind: 'complete', text: 'a1' }); const pending = drive(adapter, { sessionId: 's-t1-ack', messages: [user('q1')] })
+  await entered
+  // Scope revokes after durable initial placement write, before the adapter/manager receives its ACK.
+  stack.env.scopeName = 'Other'; stack.env.sectionEpoch = 1
+  release(); const result = await pending
+  const placement = placementOf(stack.store, 's-t1-ack')
+  const reloaded = await makeStack({ name: 'step20-t1-ack-reloaded', filePath: stack.filePath, server }); const persisted = placementOf(reloaded.store, 's-t1-ack')
+  check(result.finish?.kind === 'stop' && result.text === 'a1' && stack.store.getBindings()['s-t1-ack']?.threadId === 'thread-1'
+    && placement?.status === 'suspended' && placement.suspendedReason === 'scope_changed' && placement.pendingPromotion === null
+    && placement.target.threadId === 'thread-1' && placement.generation === 1
+    && persisted?.status === 'suspended' && persisted.pendingPromotion === null && persisted.suspendedReason === 'scope_changed'
+    && movesOf(server).length === 1 && server.deleteCalls === 0,
+  'T1 durable commit with revocation before ACK stays binding-successful but conditionally suspends and leaves no active/pendingPromotion after reopen', JSON.stringify({ result, placement, persisted, moves: movesOf(server) }))
+}
+
+// Step 20 managed persistence-window revocations and placement-only compensation.
+{
+  // A. Managed append: revocation while append commit ACK is in flight → real binding advanced, suspended display scope, no clean/reconcile promotion.
+  {
+    const stack = await makeStack({ name: 'step20-managed-append-revoke' }); const server = stack.env.current; const adapter = stack.makeAdapter()
+    server.enqueueTurn({ kind: 'complete', text: 'a1' }); await drive(adapter, { sessionId: 's-append-revoke', messages: [user('q1')] })
+    const originalCommit = stack.store.commitBinding.bind(stack.store)
+    let enteredResolve; const entered = new Promise(r => { enteredResolve = r }); let release; const gate = new Promise(r => { release = r }); let armed = true
+    stack.store.commitBinding = async input => {
+      const ack = await originalCommit(input)
+      if (armed && input.sessionId === 's-append-revoke' && input.binding?.lastTurnId === 'turn-2' && input.placement?.target?.threadId === 'thread-1') { armed = false; enteredResolve(); await gate }
+      return ack
+    }
+    server.enqueueTurn({ kind: 'complete', text: 'a2' }); const pending = drive(adapter, { sessionId: 's-append-revoke', messages: [user('q1'), assistant('a1'), user('q2')] })
+    await entered; stack.env.scopeName = 'Other'; stack.env.sectionEpoch = 1; release(); const result = await pending
+    const placement = placementOf(stack.store, 's-append-revoke'); const reloaded = await makeStack({ name: 'step20-append-reloaded', filePath: stack.filePath, server }); const persisted = placementOf(reloaded.store, 's-append-revoke')
+    check(result.finish?.kind === 'stop' && result.text === 'a2' && stack.store.getBindings()['s-append-revoke']?.lastTurnId === 'turn-2'
+      && placement?.status === 'suspended' && placement.suspendedReason === 'scope_changed' && placement.target.lastTurnId === 'turn-2' && placement.pendingPromotion === null
+      && persisted?.status === 'suspended' && persisted.suspendedReason === 'scope_changed' && persisted.target.lastTurnId === 'turn-2',
+      'managed append ACK-window ABA commits real binding turn-2 but compensates placement-only to suspended scope_changed', JSON.stringify({ result, placement, persisted }))
+  }
+  // B. Replacement verifyNewSource window: revocation while thread/list read held → real B binding generation2 committed, suspended, no pendingPromotion after reopen.
+  {
+    const stack = await makeStack({ name: 'step20-replacement-verify-revoke' }); const server = stack.env.current; const adapter = stack.makeAdapter()
+    server.enqueueTurn({ kind: 'complete', text: 'a1' }); await drive(adapter, { sessionId: 's-verify-revoke', messages: [user('q1')] })
+    const originalRequest = server.request.bind(server)
+    let enteredResolve; const entered = new Promise(r => { enteredResolve = r }); let release; const gate = new Promise(r => { release = r }); let armed = true
+    server.request = async (method, params) => {
+      const response = await originalRequest(method, params)
+      if (armed && method === 'thread/list' && Array.isArray(params?.includedThreadIds) && params.includedThreadIds.includes('thread-2')) { armed = false; enteredResolve(); await gate }
+      return response
+    }
+    server.enqueueTurn({ kind: 'complete', text: 'a2' }); const pending = drive(adapter, { sessionId: 's-verify-revoke', system: 'replace', messages: [user('q1'), assistant('a1'), user('q2')] })
+    await entered; stack.env.scopeName = 'MissingScope'; stack.env.sectionEpoch = 1; release(); const result = await pending
+    const placement = placementOf(stack.store, 's-verify-revoke'); const binding = stack.store.getBindings()['s-verify-revoke']; const reloaded = await makeStack({ name: 'step20-verify-reloaded', filePath: stack.filePath, server }); const persisted = placementOf(reloaded.store, 's-verify-revoke')
+    check(result.finish?.kind === 'stop' && result.text === 'a2' && binding?.threadId === 'thread-2' && binding.lastTurnId === 'turn-2'
+      && placement?.status === 'suspended' && placement.suspendedReason === 'scope_changed' && placement.generation === 2 && placement.target.threadId === 'thread-2' && placement.pendingPromotion === null
+      && persisted?.status === 'suspended' && persisted.pendingPromotion === null && persisted.generation === 2 && server.deleteCalls === 0,
+      'replacement verifyNewSource-window ABA commits real B generation2 but suspends scope_changed with no pendingPromotion after reopen', JSON.stringify({ result, binding, placement, persisted }))
+  }
+  // C. Initial ACK compensation must not overwrite a newer same-thread binding committed before ACK returns.
+  {
+    const stack = await makeStack({ name: 'step20-ack-newer-binding' }); const server = stack.env.current; const adapter = stack.makeAdapter()
+    const originalCommit = stack.store.commitBinding.bind(stack.store)
+    let enteredResolve; const entered = new Promise(r => { enteredResolve = r }); let release; const gate = new Promise(r => { release = r }); let armed = true
+    stack.store.commitBinding = async input => {
+      const ack = await originalCommit(input)
+      if (armed && input.sessionId === 's-newer-ack' && input.placement?.pendingPromotion) {
+        armed = false
+        const external = new BindingStore({ filePath: stack.filePath }); await external.load(); const cur = external.getPlacement('s-newer-ack')
+        const next = JSON.parse(JSON.stringify(cur)); next.revision = cur.revision + 1; next.target.lastTurnId = 'turn-later'
+        const rawBindings = JSON.parse((await import('node:fs')).readFileSync(stack.filePath, 'utf8')).bindings
+        const newer = { ...rawBindings['s-newer-ack'], lastTurnId: 'turn-later', lastUsed: rawBindings['s-newer-ack'].lastUsed + 1 }
+        const res = await external.commitBinding({ sessionId: 's-newer-ack', binding: newer, placement: next, expectedPlacement: { revision: cur.revision, generation: cur.generation } }); await external.flush(); external.close?.()
+        if (res.ok !== true) throw new Error('newer binding setup failed ' + res.code)
+        enteredResolve(); await gate
+      }
+      return ack
+    }
+    server.enqueueTurn({ kind: 'complete', text: 'a1' }); const pending = drive(adapter, { sessionId: 's-newer-ack', messages: [user('q1')] })
+    await entered; stack.env.scopeName = 'Other'; stack.env.sectionEpoch = 1; release(); const result = await pending
+    const doc = JSON.parse((await import('node:fs')).readFileSync(stack.filePath, 'utf8')); const sess = doc.placement.sessions['s-newer-ack']; const reloaded = await makeStack({ name: 'step20-ack-newer-reloaded', filePath: stack.filePath, server }); const persisted = placementOf(reloaded.store, 's-newer-ack')
+    check(result.finish?.kind === 'stop' && result.text === 'a1' && doc.bindings['s-newer-ack'].lastTurnId === 'turn-later' && sess.target.lastTurnId === 'turn-later' && sess.revision === 2 && sess.status === 'active' && persisted?.target.lastTurnId === 'turn-later',
+      'revoked T1 ACK compensation skips when newer same-thread turn-later binding exists; never overwrites newer binding', JSON.stringify({ result, binding: doc.bindings['s-newer-ack'], session: sess, persisted }))
+  }
+}
+
+// Step 20 sent-promote revocation: already-sent token completes by readback, but no clean grant or automatic recovery.
+{
+  const waitFor = async (pred, label) => { for (let i = 0; i < 800; i += 1) { if (pred()) return; await new Promise(r => setTimeout(r, 2)) } throw new Error('timeout waiting for ' + label) }
+  const stack = await makeStack({ name: 'step20-sent-promote-revoke', callTimeoutMs: 2000 }); const server = stack.env.current; const adapter = stack.makeAdapter()
+  server.movePlans.push({ kind: 'normal' }, { kind: 'hold' })
+  server.enqueueTurn({ kind: 'complete', text: 'a1' }); const pending = drive(adapter, { sessionId: 's-sent-promote', messages: [user('q1')] })
+  await waitFor(() => (server.heldMutations?.length ?? 0) === 1 && stack.store.getInFlight().some(op => op.purpose === 'promote'), 'held promote sent')
+  stack.env.scopeName = ''; stack.env.sectionEpoch = 1
+  const held = server.heldMutations[0]; held.apply(); held.resolveSuccess()
+  const result = await pending; await sleep(20)
+  const placement = placementOf(stack.store, 's-sent-promote'); const moves = movesOf(server)
+  const reloaded = await makeStack({ name: 'step20-sent-promote-reloaded', filePath: stack.filePath, server }); const persisted = placementOf(reloaded.store, 's-sent-promote')
+  check(result.finish?.kind === 'stop' && result.text === 'a1' && moves.length === 2 && moves[1].sectionId === 'sec-dsh'
+    && stack.store.getInFlight().length === 0
+    && placement !== undefined && placement.pendingPromotion === null
+    && placement.status === 'suspended' && placement.suspendedReason === 'display_disabled'
+    && placement.confirmedCurrent?.threadId !== 'thread-1'
+    && persisted?.status === 'suspended' && persisted.suspendedReason === 'display_disabled' && persisted.confirmedCurrent?.threadId !== 'thread-1',
+    'sent promote completes original token by readback but revocation withholds clean/confirmedCurrent and reopens suspended', JSON.stringify({ result, placement, persisted, moves, inflight: stack.store.getInFlight() }))
+}
+
+// Step 20 T2 ACK window: placement update becomes durable active, then revocation before ACK return → placement-only suspend, no clean.
+{
+  const waitFor = async (pred, label) => { for (let i = 0; i < 800; i += 1) { if (pred()) return; await new Promise(r => setTimeout(r, 2)) } throw new Error('timeout waiting for ' + label) }
+  const stack = await makeStack({ name: 'step20-t2-ack-revoke', callTimeoutMs: 2000 }); const server = stack.env.current; const adapter = stack.makeAdapter()
+  const originalUpdate = stack.store.updatePlacement.bind(stack.store)
+  let armed = true; let enteredResolve; const entered = new Promise(r => { enteredResolve = r }); let release; const gate = new Promise(r => { release = r })
+  stack.store.updatePlacement = async input => {
+    const ack = await originalUpdate(input)
+    if (armed && input.sessionId === 's-t2-ack' && input.placement?.confirmedCurrent?.threadId === 'thread-1' && input.journal?.removeToken !== undefined) { armed = false; enteredResolve(); await gate }
+    return ack
+  }
+  server.enqueueTurn({ kind: 'complete', text: 'a1' }); const pending = drive(adapter, { sessionId: 's-t2-ack', messages: [user('q1')] })
+  await entered; stack.env.scopeName = ''; stack.env.sectionEpoch = 1; release()
+  const result = await pending; await sleep(20)
+  const placement = placementOf(stack.store, 's-t2-ack'); const moves = movesOf(server)
+  const reloaded = await makeStack({ name: 'step20-t2-ack-reloaded', filePath: stack.filePath, server }); const persisted = placementOf(reloaded.store, 's-t2-ack')
+  check(result.finish?.kind === 'stop' && result.text === 'a1' && moves.length === 2 && stack.store.getInFlight().length === 0
+    && placement?.status === 'suspended' && placement.suspendedReason === 'display_disabled' && placement.confirmedCurrent === null && placement.pendingPromotion === null
+    && persisted?.status === 'suspended' && persisted.suspendedReason === 'display_disabled' && persisted.confirmedCurrent === null && persisted.pendingPromotion === null,
+    'T2 ACK-window close keeps sent move/readback/token cleanup but compensation suspends display_disabled with confirmedCurrent cleared and no clean', JSON.stringify({ result, placement, persisted, moves, inflight: stack.store.getInFlight() }))
 }
 
 check(finishViolations.length === 0,

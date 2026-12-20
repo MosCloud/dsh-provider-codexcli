@@ -11,6 +11,7 @@
  * misspelled adapter field that the schema alone would accept.
  */
 import { createRequire } from 'node:module'
+import { isDeepStrictEqual } from 'node:util'
 import { readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -159,3 +160,81 @@ export const validateNotification = (method, params) => defaultValidator.validat
 export const validateResponse = (method, result) => defaultValidator.validateResponse(method, result)
 export const validateNamed = (name, value) => defaultValidator.validateNamed(name, value)
 export const hasSchemaDefinition = name => defaultValidator.hasSchemaDefinition(name)
+
+/** Reverse response schemas keyed by the ten rc.4 ServerRequest methods (single source for methods too). */
+export const REVERSE_RESPONSE_SCHEMAS = Object.freeze({
+  'item/commandExecution/requestApproval': 'CommandExecutionRequestApprovalResponse',
+  'item/fileChange/requestApproval': 'FileChangeRequestApprovalResponse',
+  'item/tool/requestUserInput': 'ToolRequestUserInputResponse',
+  'mcpServer/elicitation/request': 'McpServerElicitationRequestResponse',
+  'item/permissions/requestApproval': 'PermissionsRequestApprovalResponse',
+  'item/tool/call': 'DynamicToolCallResponse',
+  'account/chatgptAuthTokens/refresh': 'ChatgptAuthTokensRefreshResponse',
+  'attestation/generate': 'AttestationGenerateResponse',
+  'applyPatchApproval': 'ApplyPatchApprovalResponse',
+  'execCommandApproval': 'ExecCommandApprovalResponse',
+})
+export const REVERSE_METHODS = Object.freeze(Object.keys(REVERSE_RESPONSE_SCHEMAS))
+
+/**
+ * Independent consumed-surface validator bound explicitly to candidate schema files.
+ * It never falls back to repository baseline files and keeps the legacy 88-check
+ * protocol validator separate from reverse/initialization coverage.
+ */
+export function createConsumedSurfaceValidator({ v2, full, v1Initialize, serverRequest, reverseResponses, jsonRpcError }) {
+  if (v2 === undefined || full === undefined || v1Initialize === undefined || serverRequest === undefined || jsonRpcError === undefined || reverseResponses === null || typeof reverseResponses !== 'object') throw new TypeError('candidate consumed-surface schema set is incomplete')
+  for (const method of REVERSE_METHODS) {
+    const schema = reverseResponses[method]
+    if (!Object.hasOwn(reverseResponses, method) || schema === null || typeof schema !== 'object' || Array.isArray(schema)) throw new TypeError(`candidate reverse response schema missing or invalid for ${method}`)
+  }
+  const legacy = createProtocolValidator(v2)
+  const ajv = new Ajv({ strict: false, allErrors: true, validateFormats: false })
+  ajv.addSchema(full, 'codex-full')
+  const compiled = new Map()
+  const compile = (id, schema) => { if (!compiled.has(id)) compiled.set(id, ajv.compile(schema)); return compiled.get(id) }
+  const validateSchema = (id, schema, value) => { const validator = compile(id, schema); const ok = validator(value); return ok ? [] : (validator.errors ?? []).map(error => `${id}${error.instancePath || '/'} ${error.message ?? 'is invalid'}`) }
+  const validateInitializeResponse = value => validateSchema('v1/InitializeResponse', v1Initialize, value)
+  const validateServerRequest = value => validateSchema('ServerRequest', serverRequest, value)
+  const validateJsonRpcError = value => validateSchema('JSONRPCError', jsonRpcError, value)
+  function validateFullNamed(name, value) {
+    if (!Object.hasOwn(full.definitions ?? {}, name)) return [`full aggregate definition ${name} is missing`]
+    const validator = ajv.getSchema(`codex-full#/definitions/${name}`)
+    if (validator === undefined) return [`full aggregate definition ${name} did not compile`]
+    if (validator(value)) return []
+    return (validator.errors ?? []).map(error => `${name}${error.instancePath || '/'} ${error.message ?? 'is invalid'}`)
+  }
+  const expectedDeclines = Object.freeze({
+    'item/commandExecution/requestApproval': { decision: 'decline' },
+    'item/fileChange/requestApproval': { decision: 'decline' },
+    'mcpServer/elicitation/request': { action: 'decline' },
+    'item/tool/call': { success: false, errorMessage: 'dynamic tool calls are unsupported by dsh-provider-codexcli' },
+    'applyPatchApproval': { decision: { denied: { rejection: 'unsupported' } } },
+    'execCommandApproval': { decision: { denied: { rejection: 'unsupported' } } },
+  })
+  const unsupported = new Set(['item/tool/requestUserInput', 'item/permissions/requestApproval', 'account/chatgptAuthTokens/refresh', 'attestation/generate'])
+  function validateReverseResponse(method, requestId, frame) {
+    if (!Object.hasOwn(REVERSE_RESPONSE_SCHEMAS, method)) return [`unknown reverse method ${String(method)}`]
+    if (frame === null || typeof frame !== 'object' || Array.isArray(frame)) return ['reverse frame must be an object']
+    const errors = []
+    if ((typeof requestId !== 'string' || requestId.length === 0) && !(typeof requestId === 'number' && Number.isSafeInteger(requestId))) errors.push('request id must be a string or safe integer')
+    if (!Object.hasOwn(frame, 'id') || !isDeepStrictEqual(frame.id, requestId)) errors.push(`reverse response id ${String(frame.id)} does not match request ${String(requestId)}`)
+    for (const key of Object.keys(frame)) if (!['id', 'jsonrpc', 'result', 'error'].includes(key)) errors.push(`reverse frame has unexpected top-level field "${key}"`)
+    if (Object.hasOwn(frame, 'jsonrpc') && frame.jsonrpc !== '2.0') errors.push('reverse frame jsonrpc must be "2.0" when present')
+    const hasResult = Object.hasOwn(frame, 'result'), hasError = Object.hasOwn(frame, 'error')
+    if (hasResult === hasError) errors.push('reverse response must have exactly one of result or error')
+    if (Object.hasOwn(expectedDeclines, method)) {
+      if (!hasResult || hasError) { errors.push(`method ${method} requires valid declining result, not an error`); return errors }
+      if (!isDeepStrictEqual(frame.result, expectedDeclines[method])) errors.push(`method ${method} result is not the exact approved declining object`)
+      errors.push(...validateSchema(`reverse/${method}`, reverseResponses[method], frame.result))
+      return errors
+    }
+    if (!hasError || hasResult) { errors.push(`unsupported method ${method} must return top-level error, never fabricated success`); return errors }
+    if (frame.error === null || typeof frame.error !== 'object' || Array.isArray(frame.error)) { errors.push('reverse error must be an object'); return errors }
+    for (const key of Object.keys(frame.error)) if (!['code', 'message'].includes(key)) errors.push(`reverse error has unexpected field "${key}"`)
+    errors.push(...validateJsonRpcError({ id: frame.id, error: frame.error }))
+    if (frame.error.code !== -32603) errors.push(`unsupported method ${method} error code must be -32603`)
+    if (unsupported.has(method) && frame.error.message !== `unsupported by dsh-provider-codexcli: ${method}`) errors.push(`unsupported method ${method} message is not fixed/sanitized`)
+    return errors
+  }
+  return { legacy, validateInitializeResponse, validateServerRequest, validateJsonRpcError, validateFullNamed, validateReverseResponse, validateNamedLegacy: legacy.validateNamed }
+}

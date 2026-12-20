@@ -11,15 +11,19 @@
  */
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs'
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { checkCodexAnchor, readCodexAnchor } from './lib/codex-anchor.mjs'
 import { codexBin } from './lib/codex-bin.mjs'
+import { makeStage, writeStageResult } from './lib/upgrade-result.mjs'
+import { createAdoptionManifest } from './lib/protocol-adoption.mjs'
+import { classifyConsumedSurface, canonicalize, stripSchemaDescriptions } from './lib/consumed-surface-diff.mjs'
+import { REVERSE_METHODS, REVERSE_RESPONSE_SCHEMAS } from './lib/codex-schema.mjs'
 import { runProtocolChecks } from './lib/codex-protocol-checks.mjs'
 import {
-  NOTIFICATION_SCHEMAS, REQUEST_SCHEMAS, RESPONSE_SCHEMAS, createProtocolValidator,
+  NOTIFICATION_SCHEMAS, REQUEST_SCHEMAS, RESPONSE_SCHEMAS, createProtocolValidator, createConsumedSurfaceValidator,
 } from './lib/codex-schema.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -35,12 +39,25 @@ if (args.includes('--help') || args.includes('-h')) {
   console.log(HELP)
   process.exit(0)
 }
-if (args.length > 0) {
-  console.error(`unknown argument: ${args[0]}\n\n${HELP}`)
-  process.exit(2)
+let evidenceDir
+for (let i = 0; i < args.length; i += 1) {
+  if (args[i] === '--evidence-dir') {
+    if (evidenceDir !== undefined) { console.error('duplicate --evidence-dir'); process.exit(2) }
+    const value = args[i + 1]; if (typeof value !== 'string' || value.length === 0 || value.startsWith('--')) { console.error('--evidence-dir requires an absolute repository-external new directory path'); process.exit(2) }
+    evidenceDir = resolve(value); i += 1
+  } else { console.error(`unknown argument: ${args[i]}\n\n${HELP}`); process.exit(2) }
+}
+if (evidenceDir !== undefined) {
+  let probe = evidenceDir; const tail = []
+  while (!existsSync(probe)) { const parent = dirname(probe); if (parent === probe) break; tail.unshift(probe.slice(parent.length).replace(/^\/+/, '')); probe = parent }
+  if (!existsSync(probe) || !statSync(probe).isDirectory()) { console.error('--evidence-dir parent must resolve to an existing directory (not a file)'); process.exit(2) }
+  const canonical = join(realpathSync(probe), ...tail); const rel = relative(realpathSync(root), canonical)
+  if (rel === '' || (rel !== '..' && !rel.startsWith('..' + sep) && !/^[A-Za-z]:/.test(rel) && !rel.startsWith('/'))) { console.error('--evidence-dir must resolve outside the repository (including symlink parents)'); process.exit(2) }
+  try { if (lstatSync(evidenceDir) !== undefined) { console.error('--evidence-dir must be a new directory (already exists)'); process.exit(2) } } catch (e) { if (e?.code !== 'ENOENT') { console.error('--evidence-dir cannot be inspected'); process.exit(2) } }
 }
 
 const sha256 = value => createHash('sha256').update(value).digest('hex')
+const normalizedSchemaEqual = (a, b) => JSON.stringify(canonicalize(stripSchemaDescriptions(a))) === JSON.stringify(canonicalize(stripSchemaDescriptions(b)))
 const readJson = path => JSON.parse(readFileSync(path, 'utf8'))
 
 function walk(directory, base = directory) {
@@ -73,7 +90,7 @@ function definitionChanges(before, after) {
     added: newNames.filter(name => !oldSet.has(name)).sort(),
     removed: oldNames.filter(name => !newSet.has(name)).sort(),
     changed: oldNames.filter(name => newSet.has(name)
-      && JSON.stringify(before.definitions[name]) !== JSON.stringify(after.definitions[name])).sort(),
+      && !normalizedSchemaEqual(before.definitions[name], after.definitions[name])).sort(),
   }
 }
 
@@ -128,7 +145,7 @@ function schemaImpact(before, after, oldRoots, newRoots) {
   const newDirect = directRefs(after, newRoots)
   return {
     changed: [...oldNames].filter(name => newNames.has(name)
-      && JSON.stringify(before.definitions[name]) !== JSON.stringify(after.definitions[name])).sort(),
+      && !normalizedSchemaEqual(before.definitions[name], after.definitions[name])).sort(),
     added: [...newNames].filter(name => !oldNames.has(name)).sort(),
     removed: [...oldNames].filter(name => !newNames.has(name)).sort(),
     addedDirect: [...newDirect].filter(name => !oldNames.has(name)).sort(),
@@ -162,7 +179,7 @@ function paramDefinitions(branches, methods) {
 
 function changedMethodBranches(before, after, methods) {
   return methods.filter(method => before.has(method) && after.has(method)
-    && JSON.stringify(before.get(method)) !== JSON.stringify(after.get(method))).sort()
+    && !normalizedSchemaEqual(before.get(method), after.get(method))).sort()
 }
 
 function binaryLabel(bin) {
@@ -207,9 +224,17 @@ function printCheckFailures(results) {
 }
 
 let workdir
+let ownWorkdir
+let auditedBin
 let exitCode = 0
+let stageStatus = 'ERROR'
+let stageReview = []
+let stageChanged = []
+let stageError = 'audit did not complete'
+let stageNeeded = false
+let stageVersion
 try {
-  const bin = codexBin()
+  const bin = codexBin(); auditedBin = bin
   const anchor = readCodexAnchor(root)
   const baselineProblems = checkCodexAnchor(root, anchor)
   console.log('Codex upgrade audit')
@@ -230,11 +255,19 @@ try {
       throw new Error(`cannot read an exact codex-cli X.Y.Z version from "${versionText}"`)
     }
     const candidateVersion = versionMatch[1]
+    stageVersion = candidateVersion
     console.log(`version   : ${candidateVersion}${candidateVersion === anchor.codexVersion
       ? ' (same as anchor; auditing identical version)' : ` (${anchor.codexVersion} → ${candidateVersion})`}`)
     console.log(`path      : ${binaryLabel(bin)}`)
 
-    workdir = mkdtempSync(join(tmpdir(), 'codex-upgrade-audit-'))
+    const candidateRoot = process.env.DSH_UPGRADE_CANDIDATE_ROOT
+    ownWorkdir = typeof candidateRoot === 'string' && candidateRoot.length > 0 ? undefined : mkdtempSync(join(tmpdir(), 'codex-upgrade-audit-'))
+    if (typeof candidateRoot === 'string' && candidateRoot.length > 0) {
+      let entries
+      try { entries = readdirSync(candidateRoot) } catch (error) { throw new Error(`DSH_UPGRADE_CANDIDATE_ROOT must exist as a dedicated empty directory: ${error.message}`) }
+      if (entries.length !== 0) throw new Error('DSH_UPGRADE_CANDIDATE_ROOT must be a dedicated empty directory')
+    }
+    workdir = ownWorkdir ?? candidateRoot
     const jsonDir = join(workdir, 'codex-schema')
     const tsDir = join(workdir, 'app-server-ts')
     execFileSync(bin, ['app-server', 'generate-json-schema', '--experimental', '--out', jsonDir], {
@@ -298,21 +331,71 @@ try {
     console.log(impactLine('responses', responseImpact))
     console.log(impactLine('notifications', notificationImpact))
 
-    const staticFailures = failedChecks.length + missingRequests.length + missingNotifications.length
+    const loadSurface = (schemaDir, schemaFile) => {
+      const read = rel => readJson(join(schemaDir, rel))
+      return { v2: read('codex_app_server_protocol.v2.schemas.json'), full: read('codex_app_server_protocol.schemas.json'), serverRequest: read('ServerRequest.json'), v1Initialize: read('v1/InitializeResponse.json'), jsonRpcError: read('JSONRPCError.json'), clientRequest: read('ClientRequest.json'), serverNotification: read('ServerNotification.json'), reverseResponses: Object.fromEntries(REVERSE_METHODS.map(method => [method, read(`${REVERSE_RESPONSE_SCHEMAS[method]}.json`)])) }
+    }
+    const baselineSurface = loadSurface(join(root, 'probe/codex-schema'), SCHEMA_FILE)
+    const candidateSurface = loadSurface(jsonDir, SCHEMA_FILE)
+    const consumedSurface = classifyConsumedSurface({ baseline: baselineSurface, candidate: candidateSurface })
+    console.log('\nConsumed surface (forward/init/reverse/transitive)')
+    console.log(`  status: ${consumedSurface.status}`)
+    if (consumedSurface.failures.length > 0) console.log(`  failures: ${consumedSurface.failures.join(', ')}`)
+    if (consumedSurface.reviewItems.length > 0) console.log(`  review items: ${consumedSurface.reviewItems.join(', ')}`)
+    console.log(`  description-only annotations: ${consumedSurface.descriptionOnly.length}${consumedSurface.descriptionOnly.length > 0 ? ` (${consumedSurface.descriptionOnly.slice(0, 8).join(', ')}${consumedSurface.descriptionOnly.length > 8 ? ', …' : ''})` : ''}`)
+    // Validate pre-collected real SDK/fake serialized reverse frames against candidate standalone + aggregate schemas.
+    const consumedValidator = createConsumedSurfaceValidator({ v2: candidateSurface.v2, full: candidateSurface.full, v1Initialize: candidateSurface.v1Initialize, serverRequest: candidateSurface.serverRequest, reverseResponses: candidateSurface.reverseResponses, jsonRpcError: candidateSurface.jsonRpcError })
+    const samples = readJson(join(root, 'probe/scripts/fixtures/reverse-serialized-samples.json'))
+    const consumedValidationErrors = []
+    const uniqueById = byId => new Map(byId.map(row => [row.id, row]))
+    if (uniqueById(samples.requests).size !== samples.requests.length) consumedValidationErrors.push('serialized sample request IDs are not unique')
+    if (uniqueById(samples.responses).size !== samples.responses.length) consumedValidationErrors.push('serialized sample response IDs are not unique')
+    for (const request of samples.requests) {
+      const known = REVERSE_METHODS.includes(request.method)
+      const matches = samples.responses.filter(item => item.id === request.id)
+      if (matches.length !== 1) { consumedValidationErrors.push(`sample request ${request.id} must pair with exactly one response`); continue }
+      const response = matches[0]
+      if (!known) {
+        for (const error of consumedValidator.validateJsonRpcError(response)) consumedValidationErrors.push(`unknown sample response ${request.id}: ${error}`)
+        for (const error of consumedValidator.validateFullNamed('JSONRPCError', response)) consumedValidationErrors.push(`unknown full sample response ${request.id}: ${error}`)
+        continue
+      }
+      for (const error of consumedValidator.validateServerRequest(request)) consumedValidationErrors.push(`sample request ${request.id}: ${error}`)
+      for (const error of consumedValidator.validateFullNamed('ServerRequest', request)) consumedValidationErrors.push(`full sample request ${request.id}: ${error}`)
+      for (const error of consumedValidator.validateReverseResponse(request.method, request.id, response)) consumedValidationErrors.push(`sample response ${request.id}: ${error}`)
+      if (response.error !== undefined) for (const error of consumedValidator.validateFullNamed('JSONRPCError', response)) consumedValidationErrors.push(`full sample error ${request.id}: ${error}`)
+      else for (const error of consumedValidator.validateFullNamed(REVERSE_RESPONSE_SCHEMAS[request.method], response.result)) consumedValidationErrors.push(`full sample result ${request.id}: ${error}`)
+    }
+    const initializeSample = { userAgent: 'codex-cli/0.179.0', codexHome: '/tmp/isolated-codex-home', platformFamily: 'unix', platformOs: 'macos' }
+    for (const error of consumedValidator.validateInitializeResponse(initializeSample)) consumedValidationErrors.push(`initialize response sample: ${error}`)
+    for (const error of consumedValidator.validateFullNamed('InitializeResponse', initializeSample)) consumedValidationErrors.push(`full aggregate initialize sample: ${error}`)
+    const staticFailures = failedChecks.length + missingRequests.length + missingNotifications.length + consumedSurface.failures.length + consumedValidationErrors.length
     const reviewNeeded = changedRequests.length > 0 || changedNotifications.length > 0
+      || consumedSurface.reviewItems.length > 0
       || [requestImpact, responseImpact, notificationImpact]
       .some(impact => impact.changed.length > 0 || impact.added.length > 0 || impact.removed.length > 0)
 
     console.log('')
+    stageNeeded = true
+    stageReview = [
+      ...changedRequests.map(n => `requests.branch:${n}`), ...changedNotifications.map(n => `notifications.branch:${n}`),
+      ...Object.entries({ requests: requestImpact, responses: responseImpact, notifications: notificationImpact }).flatMap(([kind, impact]) => ['changed', 'added', 'removed'].flatMap(change => impact[change].map(n => `${kind}.${change}:${n}`))),
+      ...consumedSurface.reviewItems,
+    ]
+    stageReview = [...new Set(stageReview)]
+    stageChanged = [...requestImpact.changed, ...responseImpact.changed, ...notificationImpact.changed, ...requestImpact.added, ...responseImpact.added, ...notificationImpact.added, ...requestImpact.removed, ...responseImpact.removed, ...notificationImpact.removed]
     if (staticFailures > 0) {
+      stageStatus = 'FAIL'
       console.log('STATIC RESULT: FAIL')
       console.log('Resolve the failed used-surface or protocol checks before promoting this candidate.')
       exitCode = 1
     } else if (reviewNeeded) {
+      stageStatus = 'PASS_WITH_REVIEW'
       console.log('STATIC RESULT: PASS_WITH_REVIEW')
       console.log('No used method or wire sample failed, but consumed definitions changed.')
       console.log('Review those changes and run real verification before changing runtime code or the anchor.')
     } else {
+      stageStatus = 'PASS'
       console.log('STATIC RESULT: PASS')
       console.log('No consumed protocol change detected. Run real handshake/turn checks before promotion.')
     }
@@ -332,8 +415,30 @@ try {
 } catch (error) {
   console.log(`\nSTATIC RESULT: ERROR`)
   console.log(`Could not audit candidate: ${error instanceof Error ? error.message : String(error)}`)
+  stageStatus = 'ERROR'; stageError = error instanceof Error ? error.message : String(error)
   exitCode = 2
 } finally {
-  if (workdir !== undefined) rmSync(workdir, { recursive: true, force: true })
+  if (evidenceDir !== undefined) {
+    try {
+      mkdirSync(evidenceDir, { recursive: true })
+      const jd = workdir === undefined ? undefined : join(workdir, 'codex-schema'); const td = workdir === undefined ? undefined : join(workdir, 'app-server-ts')
+      if (jd !== undefined && existsSync(jd)) cpSync(jd, join(evidenceDir, 'codex-schema'), { recursive: true })
+      if (td !== undefined && existsSync(td)) cpSync(td, join(evidenceDir, 'app-server-ts'), { recursive: true })
+      let baselineSha = null
+      try { const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim(); if (/^[0-9a-f]{40}$/i.test(head)) baselineSha = head } catch {}
+      const candidateSha = /^[0-9a-f]{40}$/i.test(process.env.DSH_UPGRADE_CANDIDATE_SHA ?? '') ? process.env.DSH_UPGRADE_CANDIDATE_SHA : baselineSha
+      let realBin = 'unknown'
+      try { let resolved = auditedBin; if (typeof resolved === 'string' && !resolved.includes('/') && !resolved.includes('\\')) resolved = execFileSync('which', [resolved], { encoding: 'utf8' }).trim(); realBin = realpathSync(resolve(resolved)) } catch {}
+      const manifest = createAdoptionManifest({ artifactsRoot: evidenceDir, baselineRoot: root, baselineSha, candidateSha, binary: { realpath: realBin, version: stageVersion ?? '0.0.0', source: process.env.DSH_UPGRADE_FIXTURE === '1' ? 'fixture' : 'unknown' }, generationArgs: [{ command: realBin, args: ['app-server', 'generate-json-schema', '--experimental', '--out', '<evidence>/codex-schema'] }, { command: realBin, args: ['app-server', 'generate-ts', '--out', '<evidence>/app-server-ts'] }], stages: { L0: makeStage({ status: stageStatus, source: process.env.DSH_UPGRADE_FIXTURE === '1' ? 'fixture' : 'unknown', ...(typeof stageVersion === 'string' ? { candidateVersion: stageVersion } : {}), changedDefinitions: stageChanged, reviewItems: stageStatus === 'PASS_WITH_REVIEW' ? stageReview : [], ...(stageStatus === 'ERROR' ? { error: stageError } : {}) }) }, approval: null })
+      writeFileSync(join(evidenceDir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n')
+    } catch (error) { console.error(`evidence retention failed: ${error instanceof Error ? error.message : String(error)}`); stageStatus = 'ERROR'; stageError = 'evidence retention failed'; exitCode = 2 }
+  }
+  if (typeof process.env.DSH_UPGRADE_STAGE_RESULT === 'string' && process.env.DSH_UPGRADE_STAGE_RESULT.length > 0) {
+    const source = process.env.DSH_UPGRADE_FIXTURE === '1' ? 'fixture' : 'unknown'
+    try {
+      writeStageResult(process.env.DSH_UPGRADE_STAGE_RESULT, { status: stageStatus, source, ...(typeof stageVersion === 'string' ? { candidateVersion: stageVersion } : {}), changedDefinitions: stageChanged, reviewItems: stageStatus === 'PASS_WITH_REVIEW' ? stageReview : [], evidence: [], ...(stageStatus === 'PASS_WITH_REVIEW' ? { exitCode: 0 } : {}), ...(stageStatus === 'ERROR' ? { error: stageError, exitCode: 2 } : {}) })
+    } catch { /* protocol write failure leaves parent with missing/corrupt ERROR */ }
+  }
+  if (ownWorkdir !== undefined) rmSync(ownWorkdir, { recursive: true, force: true })
 }
 if (exitCode !== 0 || process.exitCode === undefined) process.exitCode = exitCode

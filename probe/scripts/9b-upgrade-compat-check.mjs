@@ -18,12 +18,14 @@ import { PlacementManager } from '../../lib/placement-manager.js'
 import { SessionCoordinator } from '../../lib/session-coordinator.js'
 import { codexBin, codexCliVersion } from '../../scripts/lib/codex-bin.mjs'
 import { createIsolatedCodexHome } from '../../scripts/lib/codex-probe-home.mjs'
+import { readCatalogPages, selectFirstVisibleModel, TurnBudget, guardTurnRequests } from './lib/live-model-selection.mjs'
+import { preflightLiveStart, PreflightError } from './lib/live-probe-contract.mjs'
 
 const CWD = resolve(import.meta.dirname, '..', '..')
 const SECTION = 'DSH'
 const USAGE = `Usage:
   node probe/scripts/9b-upgrade-compat-check.mjs --self-test   no model call, no CLI start
-  node probe/scripts/9b-upgrade-compat-check.mjs --live        one real turn in a temporary CODEX_HOME`
+  node probe/scripts/9b-upgrade-compat-check.mjs --live --authorized-by ID --budget-turns N  one explicit-source turn (requires DSH_CODEXCLI_PROBE_SOURCE_HOME and absolute CODEX_BIN)`
 
 function makeRuntime(server, {
   cwd = CWD, idleRecycleMs = 600_000, threadSection = SECTION,
@@ -79,8 +81,8 @@ function turnVerdicts({ finished, text, deltas }) {
     { ok: finished?.kind === 'stop', label: 'the turn ended normally', detail: String(finished?.kind) },
     { ok: deltas > 0, label: 'the answer arrived as a stream', detail: `${deltas} chunk(s)` },
     {
-      ok: answer.length > 0,
-      label: 'the answer carried text',
+      ok: answer === 'COMPAT_OK',
+      label: 'the answer carried the exact requested text',
       detail: JSON.stringify(answer.slice(0, 40)),
     },
   ]
@@ -141,9 +143,11 @@ async function selfTest() {
 
   check(failedLabels(turnVerdicts({ finished: { kind: 'stop' }, text: 'COMPAT_OK', deltas: 2 })).length === 0,
     'self-test: complete streamed turn passes')
-  check(failedLabels(turnVerdicts({ finished: { kind: 'stop' }, text: '', deltas: 0 })).includes('the answer carried text')
+  check(failedLabels(turnVerdicts({ finished: { kind: 'stop' }, text: '', deltas: 0 })).includes('the answer carried the exact requested text')
     && failedLabels(turnVerdicts({ finished: { kind: 'stop' }, text: '', deltas: 0 })).includes('the answer arrived as a stream'),
   'self-test: empty answer is rejected')
+  check(failedLabels(turnVerdicts({ finished: { kind: 'stop' }, text: 'wrong', deltas: 1 })).includes('the answer carried the exact requested text'),
+    'self-test: non-empty wrong answer is rejected by exact text check')
   check(failedLabels(turnVerdicts({ finished: { kind: 'error' }, text: 'x', deltas: 1 })).includes('the turn ended normally'),
     'self-test: an error finish is rejected')
   check(failedLabels(storeVerdicts(baseStore)).length === 0,
@@ -190,13 +194,24 @@ function quoteSql(value) {
   return `'${String(value).replaceAll("'", "''")}'`
 }
 
-async function live() {
-  const bin = codexBin()
-  const version = codexCliVersion(bin)
-  const probeHome = createIsolatedCodexHome('codex-cli-9b-')
-  const DB = resolve(probeHome.home, 'state_5.sqlite')
-  const originalHome = process.env.CODEX_HOME
+async function live(args) {
+  const preflight = preflightLiveStart(args, { requireAuth: true, tools: ['sqlite3'] })
+  const probeHome = createIsolatedCodexHome('codex-cli-9b-', preflight.sourceHome)
+  const originalEnv = { ...process.env }
+  const allowEnv = /^(PATH|HOME|USER|LOGNAME|SHELL|LANG|LC_[A-Z_]+|TMPDIR|TEMP|TMP|V024_[A-Z0-9_]+)$/
+  for (const key of Object.keys(process.env)) if (!allowEnv.test(key)) delete process.env[key]
   process.env.CODEX_HOME = probeHome.home
+  process.env.HOME = probeHome.home
+  const bin = preflight.codexBin
+  // Version child starts only after the whitelisted isolated HOME/CODEX_HOME environment is established.
+  let version
+  try { version = codexCliVersion(bin) } catch (error) {
+    probeHome.cleanup()
+    for (const key of Object.keys(process.env)) delete process.env[key]
+    Object.assign(process.env, originalEnv)
+    throw error
+  }
+  const DB = resolve(probeHome.home, 'state_5.sqlite')
   console.log(`cli: codex-cli ${version}`)
   console.log(`isolated CODEX_HOME: temporary (auth ${probeHome.authCopied ? 'copied privately' : 'not present'})`)
 
@@ -220,17 +235,14 @@ async function live() {
     failures += report([{
       ok: server.running === true,
       label: 'app-server started',
-      detail: server.userAgent ?? '',
+      detail: 'fields=userAgent,codexHome,platformFamily,platformOs',
     }])
-
-    const raw = await server.request('model/list', {})
-    const rows = Array.isArray(raw?.data) ? raw.data : []
-    const model = (rows.find(row => row?.hidden !== true && typeof row?.model === 'string')
-      ?? rows.find(row => typeof row?.model === 'string'))?.model
-    if (typeof model !== 'string' || model.length === 0) {
-      throw new Error('model/list returned no usable model')
-    }
+    const paged = await readCatalogPages(async (cursor, info) => await server.request('model/list', cursor === undefined ? {} : { cursor }, undefined, info.remainingMs), { maxPages: 20, budgetMs: 6000 })
+    const chosen = selectFirstVisibleModel(paged.rows)
+    const model = chosen.model
     console.log(`model: ${model}`)
+    const turnBudget = new TurnBudget(Math.min(preflight.budgetTurns, 1))
+    guardTurnRequests(server, turnBudget)
 
     // Filing into the configured section is owned by PlacementManager now, not by
     // the adapter itself. A runtime without it silently skips the DSH group and
@@ -304,9 +316,9 @@ async function live() {
     await server?.stop().catch(() => {})
     await bindingStore?.flush().catch(() => {})
     bindingStore?.close()
-    if (originalHome === undefined) delete process.env.CODEX_HOME
-    else process.env.CODEX_HOME = originalHome
     probeHome.cleanup()
+    for (const key of Object.keys(process.env)) delete process.env[key]
+    Object.assign(process.env, originalEnv)
   }
 
   if (runError !== undefined) console.log(`FAILED TO RUN 9B LIVE PROBE:\n${runError}`)
@@ -315,16 +327,16 @@ async function live() {
 }
 
 const args = process.argv.slice(2)
-const unknown = args.filter(arg => !['--self-test', '--live', '--help', '-h'].includes(arg))
 if (args.includes('--help') || args.includes('-h')) {
   console.log(USAGE)
-} else if (unknown.length > 0 || args.includes('--self-test') && args.includes('--live')) {
-  console.error(`invalid arguments: ${unknown.join(' ') || '--self-test and --live are exclusive'}\n\n${USAGE}`)
-  process.exitCode = 2
+} else if (args.includes('--self-test') && args.includes('--live')) {
+  console.error(`invalid arguments: --self-test and --live are exclusive\n\n${USAGE}`); process.exitCode = 2
 } else if (args.includes('--self-test')) {
-  await selfTest()
+  if (args.some(arg => arg !== '--self-test')) { console.error('invalid arguments'); process.exitCode = 2 } else await selfTest()
 } else if (args.includes('--live')) {
-  await live()
+  try { await live(args) } catch (error) { if (error instanceof PreflightError) { console.error(`live preflight refused: ${error.message}`); process.exitCode = 2 } else throw error }
+} else if (args.length > 0) {
+  console.error(`invalid arguments: ${args.join(' ')}\n\n${USAGE}`); process.exitCode = 2
 } else {
   console.log(USAGE)
 }

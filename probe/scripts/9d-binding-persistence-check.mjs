@@ -7,7 +7,10 @@
 // recycle, and the field-complete export→save→load→import round trip.
 //
 // Run: node probe/scripts/9d-binding-persistence-check.mjs
-import { readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { lstat as fsLstat, mkdir as fsMkdir, open as fsOpen, readFile as fsReadFile, rename as fsRename, rm as fsRm, writeFile as fsWriteFile } from 'node:fs/promises'
 import { isDeepStrictEqual } from 'node:util'
 import { CodexChatAdapter } from '../../lib/adapter.js'
 import { BindingStore } from '../../lib/binding-store.js'
@@ -24,7 +27,22 @@ import {
 import { validateNotification, validateRequest, validateResponse } from '../../scripts/lib/codex-schema.mjs'
 import { threadResumeResponse, threadStartResponse } from '../../scripts/lib/codex-fixtures.mjs'
 
-const FILE = '/tmp/codexcli-bindings-check.json'
+const TEMP_ROOT = mkdtempSync(join(tmpdir(), 'v024-9d-binding-'))
+let testRootCleaned = false
+const cleanupTestRoot = () => {
+  if (testRootCleaned) return
+  testRootCleaned = true
+  try { rmSync(TEMP_ROOT, { recursive: true, force: true }) } catch { /* own root only; best effort during exit */ }
+}
+process.on('exit', cleanupTestRoot)
+process.on('SIGINT', () => { cleanupTestRoot(); process.exit(130) })
+process.on('SIGTERM', () => { cleanupTestRoot(); process.exit(143) })
+process.on('uncaughtException', error => { cleanupTestRoot(); console.error(error); process.exit(1) })
+process.on('unhandledRejection', error => { cleanupTestRoot(); console.error(error); process.exit(1) })
+if (process.env.V024_9D_PRINT_ROOT === '1') console.log(`V024_9D_ROOT=${TEMP_ROOT}`)
+const testHoldMs = Number(process.env.V024_9D_HOLD_MS ?? 0)
+if (Number.isFinite(testHoldMs) && testHoldMs > 0) await new Promise(resolve => setTimeout(resolve, testHoldMs))
+const FILE = join(TEMP_ROOT, 'codexcli-bindings-check.json')
 process.env.DSH_CODEXCLI_BINDINGS = FILE
 rmSync(FILE, { force: true })
 
@@ -314,11 +332,11 @@ const digestMessage = message => ({
 const digestWith = (systemText, messages) => projectedHistoryDigest(
   BASE(systemText), messages.map(digestMessage), PROJECTION_POLICY_VERSION,
 )
-const MANAGED_FILE = '/tmp/codexcli-binding-lifecycle-check.json'
+const MANAGED_FILE = join(TEMP_ROOT, 'codexcli-binding-lifecycle-check.json')
 
-async function makeManagedAdapter(server, { file = MANAGED_FILE, scope = 'DSH', reset = false } = {}) {
+async function makeManagedAdapter(server, { file = MANAGED_FILE, scope = 'DSH', reset = false, io } = {}) {
   if (reset) rmSync(file, { force: true })
-  const store = new BindingStore({ filePath: file, timeoutMs: 500 })
+  const store = new BindingStore({ filePath: file, timeoutMs: 500, ...(io === undefined ? {} : { io }) })
   const loaded = await store.load()
   if (!loaded.storeReadable) throw new Error('managed probe store unreadable')
   const coordinator = new SessionCoordinator(store)
@@ -422,7 +440,7 @@ async function makeManagedAdapter(server, { file = MANAGED_FILE, scope = 'DSH', 
       lastAnswerDigest: 'b'.repeat(64), lastTurnId: 'turn-old', lastUsed: Date.now() - 30 * 24 * 60 * 60 * 1000,
     },
   } }))
-  check(Object.keys(await loadBindings()).length === 0, 'expired v2 record is dropped')
+  check(Object.keys(await loadBindings()).slice(0,1).join(',') === 'old', 'idle v2 record older than seven days remains loadable under policy A')
 }
 
 // --- 2. multi-user turns, complete round trip, restart and append ------------------
@@ -563,7 +581,9 @@ let restartBinding
   await turn(adapter, [user('base')], 'session-fail')
   const before = adapter.exportBindings()['session-fail']
   server.failTurns = 1
-  const failed = await turn(adapter, [user('base'), assistant('ok'), user('add')], 'session-fail')
+  let failed
+  // Signed 17B: failed Work turn has no delivered partial body; report the terminal SERVER as error.
+  try { failed = await turn(adapter, [user('base'), assistant('ok'), user('add')], 'session-fail') } catch (error) { failed = error?.failure?.code === 'SERVER' ? 'error' : error?.code }
   check(failed === 'error' && isDeepStrictEqual(adapter.exportBindings()['session-fail'], before),
     'a failed accepted turn does not replace the committed frontier')
   await turn(adapter, [user('base'), assistant('ok'), user('add')], 'session-fail')
@@ -578,16 +598,18 @@ let restartBinding
   abortServer.holdTurnForAbort = true
   const controller = new AbortController()
   let abortError
-  try {
-    for await (const chunk of abortAdapter.stream({
-      model: 'gpt-6.3-astra', messages: [user('base'), assistant('ok'), user('abort')],
-      sessionId: 'session-abort', signal: controller.signal,
-    })) {
-      if (chunk.type === 'text-delta') controller.abort()
-    }
-  } catch (error) {
-    abortError = error
-  }
+  const draining = (async () => {
+    try {
+      for await (const chunk of abortAdapter.stream({
+        model: 'gpt-6.3-astra', messages: [user('base'), assistant('ok'), user('abort')],
+        sessionId: 'session-abort', signal: controller.signal,
+      })) { if (chunk.type === 'text-delta') controller.abort() }
+    } catch (error) { abortError = error }
+  })()
+  // Signed 17B: no Work text-delta arrives before terminal; abort once dispatched.
+  await new Promise(resolve => { setTimeout(resolve, 30) })
+  controller.abort()
+  await draining
   await new Promise(resolve => setTimeout(resolve, 40))
   check(abortError?.code === 'ABORTED' && isDeepStrictEqual(abortAdapter.exportBindings()['session-abort'], committed),
     'an aborted accepted turn leaves the committed frontier intact',
@@ -691,7 +713,7 @@ let restartBinding
 {
   const server = makeServer()
   const managed = await makeManagedAdapter(server, {
-    file: '/tmp/codexcli-binding-ack-failure-check.json', reset: true,
+    file: join(TEMP_ROOT, 'codexcli-binding-ack-failure-check.json'), reset: true,
   })
   const { adapter, store } = managed
   const origCommit = store.commitBinding.bind(store)
@@ -746,7 +768,7 @@ let restartBinding
   store.close()
 }
 {
-  const file = '/tmp/codexcli-binding-ledger-mismatch-check.json'
+  const file = join(TEMP_ROOT, 'codexcli-binding-ledger-mismatch-check.json')
   rmSync(file, { force: true })
   const store = new BindingStore({ filePath: file, timeoutMs: 500 })
   await store.load()
@@ -839,6 +861,22 @@ let restartBinding
   'idle resume verifies the latest CLI turn and starts fresh instead of appending/deleting')
   check(inputOf(methodCalls(server, 'turn/start').at(-1)) === ENV('User: base\n\nAssistant: ok\n\nUser: next'),
     'fresh thread after an externally changed idle thread gets the whole transcript')
+}
+{
+  const server = makeServer()
+  const adapter = makeAdapter(server)
+  await turn(adapter, [user('base')], 'session-same-instance-eight-days')
+  const threadId = adapter.exportBindings()['session-same-instance-eight-days']?.threadId
+  const startsBefore = methodCalls(server, 'thread/start').length
+  const resumesBefore = methodCalls(server, 'thread/resume').length
+  const realNow = Date.now
+  Date.now = () => realNow() + 8 * 24 * 60 * 60 * 1000
+  try { await turn(adapter, [user('base'), assistant('ok'), user('next')], 'session-same-instance-eight-days') } finally { Date.now = realNow }
+  check(methodCalls(server, 'thread/resume').length === resumesBefore + 1
+    && methodCalls(server, 'thread/start').length === startsBefore
+    && methodCalls(server, 'thread/turns/list').length >= 1
+    && adapter.exportBindings()['session-same-instance-eight-days']?.threadId === threadId,
+  'same instance advancing clock eight days still resume/verifies original thread without new thread/start', JSON.stringify({ threadId, starts: methodCalls(server,'thread/start').length, resumes: methodCalls(server,'thread/resume').length, lists: methodCalls(server,'thread/turns/list').length }))
 }
 {
   const server = makeServer()
@@ -977,7 +1015,7 @@ for (const [label, options, expectRebuild] of [
 
 // --- 9. legacy v2 digest migrates through the real store/placement lifecycle -----
 {
-  const file = '/tmp/codexcli-binding-v2-migration-check.json'
+  const file = join(TEMP_ROOT, 'codexcli-binding-v2-migration-check.json')
   rmSync(file, { force: true })
   const server = makeServer()
   const first = await makeManagedAdapter(server, { file, reset: true })
@@ -1039,12 +1077,181 @@ for (const [label, options, expectRebuild] of [
   rmSync(file, { force: true })
 }
 
+// --- Step 5: legacy v1 through production PlacementManager/adapter lifecycle ------
+{
+  const { lstat: lstatBackup } = await import('node:fs/promises')
+  const file = join(TEMP_ROOT, `codexcli-v1-managed-lifecycle-${process.pid}.json`)
+  const backup = `${file}.legacy-v1.orig`
+  const now = 1_800_000_000_000
+  const row = { threadId: 'old-managed-thread', sentUserMessages: 2, awaitingFirstTurn: false, lastUsed: now - 1000, cwd: '', mode: 'read-only' }
+  const originalText = JSON.stringify({ v: 1, bindings: { 'managed-v1-session': row } }, null, 2)
+  rmSync(file, { force: true }); rmSync(backup, { force: true })
+  writeFileSync(file, originalText, { mode: 0o600 })
+  const original = await fsReadFile(file)
+  const events = []
+  const io = {
+    readFile: (path, encoding) => fsReadFile(path, encoding),
+    mkdir: (path, options) => fsMkdir(path, options),
+    writeFile: async (path, data, options) => { if (path !== file) events.push('store:write-temp'); return await fsWriteFile(path, data, options) },
+    rename: async (from, to) => { events.push('store:rename'); return await fsRename(from, to) },
+    rm: (path, options) => fsRm(path, options),
+    readFileBytes: path => fsReadFile(path),
+    lstat: path => fsLstat(path),
+    openExclusive: async (path, mode) => {
+      events.push('store:backup-open')
+      const handle = await fsOpen(path, 'wx', mode)
+      return {
+        write: async data => { events.push('store:backup-write'); return await handle.write(data) },
+        sync: async () => { events.push('store:backup-sync'); return await handle.sync() },
+        close: async () => { events.push('store:backup-close'); return await handle.close() },
+      }
+    },
+  }
+  // 1. Grouping ON, no H: backup -> create journal write/rename -> create RPC (thread/start), success binding+placement.
+  {
+    const server = makeServer()
+    const originalRequest = server.request.bind(server)
+    const originalDetached = server.requestDetached.bind(server)
+    server.request = async (method, params) => { events.push(`rpc:${method}`); return await originalRequest(method, params) }
+    server.requestDetached = (method, params) => { events.push(`detached:${method}`); return originalDetached(method, params) }
+    const managed = await makeManagedAdapter(server, { file, scope: 'DSH', io })
+    const loaded = managed.loaded
+    const warningsBefore = managed.warnings.length
+    await turn(managed.adapter, [user('hello')], 'managed-v1-session')
+    const backupBytes = await fsReadFile(backup)
+    const doc = JSON.parse(await fsReadFile(file, 'utf8'))
+    const backupClose = events.indexOf('store:backup-close')
+    const firstRename = events.indexOf('store:rename')
+    const firstCreate = events.indexOf('detached:threadSection/create')
+    check(loaded.storeReadable && loaded.storeDiagnostic === 'legacy-v1-pending' && backupBytes.equals(original)
+      && backupClose >= 0 && firstRename >= 0 && firstCreate >= 0 && firstRename > backupClose && firstCreate > firstRename
+      && server.calls.filter(c => c.method === 'thread/resume' || c.method === 'thread/delete').length === 0
+      && server.calls.every(c => c.params?.threadId !== 'old-managed-thread')
+      && doc.v === 2 && doc.bindings['managed-v1-session']?.threadId !== 'old-managed-thread'
+      && managed.store.getPlacement('managed-v1-session')?.status === 'active'
+      && managed.warnings.length === warningsBefore,
+    'managed v1 group-on no-H: backup, then journal create write/rename, then section create RPC; v2 binding+placement commit',
+    JSON.stringify({ events, backupClose: events.indexOf('store:backup-close'), firstRename: events.indexOf('store:rename'), firstCreate: events.indexOf('detached:threadSection/create'), backups: backupBytes.length, binding: doc.bindings['managed-v1-session'], placement: managed.store.getPlacement('managed-v1-session')?.status, warnings: managed.warnings }))
+    managed.store.close()
+    // 2. Grouping OFF first turn failure: zero writes/zero backup, no binding, one error finish only.
+    rmSync(file, { force: true }); rmSync(backup, { force: true }); writeFileSync(file, originalText, { mode: 0o600 })
+    const failServer = makeServer(); failServer.failTurns = 1
+    const failManaged = await makeManagedAdapter(failServer, { file, scope: '', io: undefined })
+    let failReason
+  try { failReason = await turn(failManaged.adapter, [user('hello')], 'managed-v1-fail') } catch (error) { failReason = error?.failure?.code === 'SERVER' ? 'error' : error?.code }
+    check(failReason === 'error' && !existsSync(backup)
+      && (await fsReadFile(file)).equals(original) && Object.keys(failManaged.store.getBindings()).length === 0
+      && failServer.calls.filter(c => c.method === 'turn/start').length === 1,
+    'grouping-off v1 first turn failure: zero persistence write/backup, no committed binding, single error finish',
+    JSON.stringify({ failReason, backup: existsSync(backup), fileEqual: (await fsReadFile(file)).equals(original), fileText: (await fsReadFile(file, 'utf8')).slice(0,100), originalText: original.toString('utf8').slice(0,100), stored: failManaged.store.getBindings(), calls: failServer.calls.map(c => c.method), pending: failManaged.store.getInFlight(), placement: failManaged.store.getPlacement('managed-v1-fail') }))
+    failManaged.store.close()
+  }
+  // 3. Backup failure blocks create RPC entirely (no thread/start/turn/start), original/backup untouched, store fenced.
+  {
+    rmSync(file, { force: true }); rmSync(backup, { force: true }); writeFileSync(file, originalText, { mode: 0o600 })
+    await fsWriteFile(backup, 'conflicting backup', { mode: 0o600 })
+    const conflictBefore = await fsReadFile(backup)
+    const server = makeServer()
+    const managed = await makeManagedAdapter(server, { file, scope: 'DSH' })
+    let threw
+    try { await turn(managed.adapter, [user('hello')], 'managed-v1-conflict') } catch (error) { threw = error }
+    check(threw !== undefined || managed.store.getMigrationFailure() !== undefined,
+      'backup conflict prevents managed first write', String(threw?.message ?? managed.store.getMigrationFailure()))
+    check(managed.store.getMigrationFailure()?.includes('legacy v1 migration failed') === true
+      && server.calls.filter(c => c.method === 'turn/start' || c.method === 'thread/section/move' || c.method === 'threadSection/create').length === 0
+      && (await fsReadFile(file)).equals(original) && (await fsReadFile(backup)).equals(conflictBefore),
+    'backup conflict fences migration before any create/move RPC and preserves original/conflicting backup',
+    JSON.stringify({ failure: managed.store.getMigrationFailure(), calls: server.calls.map(c => c.method) }))
+    managed.store.close()
+  }
+  // 4. Existing H: backup -> stage journal persisted -> move RPC; first journal content is stage op.
+  {
+    rmSync(file, { force: true }); rmSync(backup, { force: true }); writeFileSync(file, originalText, { mode: 0o600 })
+    const server = makeServer()
+    server.sections.push({ id: 'sec-s', name: 'DSH', appearance: null }, { id: 'sec-h', name: 'DSH · 历史', appearance: null })
+    const ev4 = []; const docsWritten = []
+    const io4 = {
+      readFile: (path, encoding) => fsReadFile(path, encoding), mkdir: (path, options) => fsMkdir(path, options),
+      writeFile: async (path, data, options) => { if (path !== file) { ev4.push('write-temp'); try { docsWritten.push(JSON.parse(data)) } catch {} } return await fsWriteFile(path, data, options) },
+      rename: async (from, to) => { ev4.push('rename'); return await fsRename(from, to) },
+      rm: (path, options) => fsRm(path, options), readFileBytes: path => fsReadFile(path), lstat: path => fsLstat(path),
+      openExclusive: async (path, mode) => { ev4.push('backup-open'); const h = await fsOpen(path, 'wx', mode); return { write: async d => { ev4.push('backup-write'); return await h.write(d) }, sync: async () => { ev4.push('backup-sync'); return await h.sync() }, close: async () => { ev4.push('backup-close'); return await h.close() } } },
+    }
+    const origDetached = server.requestDetached.bind(server)
+    server.requestDetached = (method, params) => { if (method === 'thread/section/move' || method === 'threadSection/create') ev4.push(`detached:${method}`); return origDetached(method, params) }
+    const managed = await makeManagedAdapter(server, { file, scope: 'DSH', io: io4 })
+    await turn(managed.adapter, [user('hello')], 'managed-v1-stage')
+    const backupClose4 = ev4.indexOf('backup-close'); const firstRename4 = ev4.indexOf('rename'); const firstMove4 = ev4.indexOf('detached:thread/section/move')
+    const firstDoc = docsWritten[0]
+    const stageEntry = firstDoc?.placement?.inFlight?.find(op => op.kind === 'move' && op.purpose === 'stage')
+    const moveCalls = server.calls.filter(c => c.method === 'thread/section/move')
+    check(backupClose4 >= 0 && firstRename4 > backupClose4 && firstMove4 > firstRename4
+      && firstDoc?.v === 2 && stageEntry !== undefined && stageEntry.threadId === 'thread-1' && stageEntry.targetSectionId === 'sec-h'
+      && moveCalls.some(c => c.params?.sectionId === 'sec-h')
+      && (await fsReadFile(backup)).equals(original),
+    'managed v1 existing-H: backup complete, first journal contains stage op, persistent write precedes move to H',
+    JSON.stringify({ ev4, firstDoc: firstDoc?.placement, moveCalls: moveCalls.map(c => c.params) }))
+    managed.store.close()
+  }
+  // 5. First-turn cancellation: no successful binding, no promotion/delete, original v1 or valid backup recoverable.
+  {
+    rmSync(file, { force: true }); rmSync(backup, { force: true }); writeFileSync(file, originalText, { mode: 0o600 })
+    const server = makeServer(); server.holdTurnForAbort = true
+    const managed = await makeManagedAdapter(server, { file, scope: '' })
+    const controller = new AbortController(); let abortError
+    const draining = (async () => {
+      try {
+        for await (const chunk of managed.adapter.stream({
+          model: 'gpt-6.3-astra', messages: [user('base'), user('cancel')], sessionId: 'managed-v1-cancel', signal: controller.signal,
+        })) { if (chunk.type === 'text-delta') controller.abort() }
+      } catch (error) { abortError = error }
+    })()
+    // Signed 17B: cancellation must be triggered after dispatch, not by early Work text.
+    await new Promise(resolve => { setTimeout(resolve, 30) })
+    controller.abort()
+    await draining
+    await new Promise(resolve => setTimeout(resolve, 40))
+    const backupExists = existsSync(backup)
+    const backupOk = !backupExists || (await fsReadFile(backup)).equals(original)
+    const reload = new BindingStore({ filePath: file, timeoutMs: 500 }); const reloaded = await reload.load()
+    check(abortError?.code === 'ABORTED' && Object.keys(managed.store.getBindings()).length === 0
+      && (await fsReadFile(file)).equals(original) && backupOk && reloaded.storeReadable && reloaded.storeDiagnostic === 'legacy-v1-pending'
+      && server.calls.every(c => c.method !== 'thread/delete' && c.method !== 'thread/section/move' && c.method !== 'threadSection/create'),
+    'managed v1 first-turn cancellation leaves no committed binding, no promotion/delete and original v1 recoverable',
+    JSON.stringify({ code: abortError?.code, backupExists, calls: server.calls.map(c => c.method), reloaded }))
+    managed.store.close(); reload.close()
+  }
+  // 6. Grouping off: finish already delivered, first migration failure publishes no binding and fences permanently with exactly one finish.
+  {
+    rmSync(file, { force: true }); rmSync(backup, { force: true }); writeFileSync(file, originalText, { mode: 0o600 })
+    await fsWriteFile(backup, 'conflicting backup', { mode: 0o600 })
+    const conflictBefore = await fsReadFile(backup)
+    const server = makeServer()
+    const managed = await makeManagedAdapter(server, { file, scope: '' })
+    const store = managed.store; const warnings = managed.warnings; const adapter = managed.adapter
+    const chunks = []; let streamError
+    try {
+      for await (const chunk of adapter.stream({ model: 'gpt-6.3-astra', messages: [user('hello')], sessionId: 'managed-v1-finish-fail' })) chunks.push(chunk)
+    } catch (error) { streamError = error }
+    const finishes = chunks.filter(c => c.type === 'finish')
+    const text = chunks.filter(c => c.type === 'text-delta').map(c => c.text).join('')
+    check(streamError === undefined && finishes.length === 1 && finishes[0].reason?.kind === 'stop' && text === 'ok'
+      && Object.keys(store.getBindings()).length === 0 && store.getMigrationFailure()?.includes('legacy v1 migration failed') === true
+      && !store.isReadable() && (await fsReadFile(file)).equals(original) && (await fsReadFile(backup)).equals(conflictBefore)
+      && server.calls.every(c => c.method !== 'thread/delete' && c.method !== 'thread/section/move'),
+    'grouping-off first migration failure after body+stop delivered: exactly one finish, no published binding, permanent fence, original/backup kept',
+    JSON.stringify({ finishes, text, streamError: streamError?.message, stored: store.getBindings(), failure: store.getMigrationFailure(), warnings }))
+    store.close()
+  }
+  rmSync(file, { force: true }); rmSync(backup, { force: true })
+}
+
 check(finishViolations.length === 0,
   'global single-finish invariant: every successful 9d turn emitted exactly one finish chunk',
   JSON.stringify(finishViolations))
 
 rmSync(FILE, { force: true })
 rmSync(MANAGED_FILE, { force: true })
-rmSync('/tmp/codexcli-binding-ack-failure-check.json', { force: true })
+cleanupTestRoot()
 console.log(failures === 0 ? '\nALL PASS' : `\n${failures} FAILED`)
 process.exitCode = failures === 0 ? 0 : 1

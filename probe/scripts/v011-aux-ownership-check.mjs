@@ -976,7 +976,7 @@ for (const [label, sessionSurface] of [
   server.enqueueTurn({ kind: 'hang', outerMs: 500 })
   const result = await drive(adapter, { sessionId: 'session-normal-timeout', messages: [user('normal timeout')] })
   check(result.code === 'TIMEOUT', 'ordinary chat timeout still reports TIMEOUT', `${result.code}: ${result.error}`)
-  check(server.stopCalls === 1, 'ordinary chat timeout keeps stopping its child', String(server.stopCalls))
+  check(server.stopCalls === 0, 'ordinary chat timeout isolates shared instance instead of stopping its child (Step 15c)', String(server.stopCalls))
 }
 
 // ---------------------------------------------------------------------------
