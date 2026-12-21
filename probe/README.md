@@ -42,7 +42,7 @@ v020-agent-activity-check.mjs     summary normalization, persistence and Remote 
 v020-agent-integration-check.mjs  isolated real host + fake CLI integration (requires host layer)
 v020-agent-ui-check.mjs           agent UI presentation states
 
-v023-ui-react-check.mjs           real React settings component rendering
+v023-ui-react-check.mjs           real React settings component rendering (incl. model TTL/on-demand validation, error states, CLI four states/cancel editing)
 v023-settings-integration-check.mjs  settings controller + bridge integration
 v023-catalog-refresh-check.mjs    catalogue refresh and TTL source behavior
 ```

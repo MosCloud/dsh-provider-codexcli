@@ -430,6 +430,7 @@ class SettingsController {
     cliNeedsReconfirm = false;
     cliDraftInvalidated = false;
     cliDraftCommitted = false;
+    confirmedCliRestores = 0;
     authEpoch = 0;
     now;
     constructor(host, options) {
@@ -438,6 +439,7 @@ class SettingsController {
         this.now = options.now ?? Date.now;
     }
     get epoch() { return this.epochValue; }
+    get cliRestoreSerial() { return this.confirmedCliRestores; }
     getState() {
         return {
             status: this.status,
@@ -813,6 +815,14 @@ class SettingsController {
         }
         this.enqueue('cli', target);
     }
+    cancelCliDraft() {
+        if (this.disposed || this.status !== 'ready' || this.cliDraftValue === undefined)
+            return;
+        this.clearCliDraft();
+        if (this.errors.cli?.code === 'external-edit')
+            this.clearError('cli');
+        this.notify();
+    }
     restoreCliInherited() {
         if (this.disposed || this.status !== 'ready' || !this.snapshot?.writable)
             return;
@@ -1131,7 +1141,7 @@ class SettingsController {
                         live = await this.options.validateModelsAsync(reply.value, Array.isArray(target) ? target : [], intent.baseline, intent.proof);
                     }
                     catch {
-                        live = 'models-context-changed';
+                        live = 'models-read-failed';
                     }
                     if (this.disposed || this.epochValue !== epoch || authEpoch !== this.authEpoch || (intent.field === 'cli' && intent.status !== 'pending'))
                         return;
@@ -1250,7 +1260,7 @@ class SettingsController {
                             live = await this.options.validateModelsAsync(check.value, Array.isArray(target) ? target : [], intent.baseline, intent.proof);
                         }
                         catch {
-                            live = 'models-context-changed';
+                            live = 'models-read-failed';
                         }
                         if (this.disposed || this.epochValue !== epoch || authEpoch !== this.authEpoch || (intent.field === 'cli' && intent.status !== 'pending'))
                             return;
@@ -1487,6 +1497,8 @@ class SettingsController {
                 return;
             }
             intent.status = 'confirmed';
+            if (intent.target === null)
+                this.confirmedCliRestores += 1;
             const key = cliStateKey(latest);
             const draftOwnedByIntent = this.cliDraftValue !== undefined && (this.cliDraftIntent === intent || this.cliDraftPredecessor === intent);
             const draftSubmittedByIntent = this.cliDraftIntent === intent;
@@ -2001,22 +2013,29 @@ exports.CatalogViewGate = CatalogViewGate;
       enableModelPrefix: '启用模型',
       refreshUnsupported: '当前浏览器不支持安全刷新，已禁用。',
       refreshStorageUnavailable: '浏览器存储不可用，已禁用刷新。',
-      modelsTemporarilyReadOnly: '为避免更改模型范围，获取可用模型与模型开关已暂时停用；当前设置保持不变。',
-      catalogNotReady: '当前目录暂不可用于编辑，模型开关保持只读；可点击“获取可用模型”重新读取现有目录。（当前目录尚未就绪）',
-      catalogPartial: '当前目录暂不可用于编辑，模型开关保持只读；可点击“获取可用模型”重新读取现有目录。（当前目录证据不完整，绝不自动归一范围）',
-      catalogStale: '当前目录暂不可用于编辑，模型开关保持只读；可点击“获取可用模型”重新读取现有目录。（当前目录证据已过期）',
-      catalogFailed: '当前目录暂不可用于编辑，模型开关保持只读；可点击“获取可用模型”重新读取现有目录。（目录读取失败或权限已撤销）',
-      catalogEmpty: '当前目录暂不可用于编辑，模型开关保持只读；可点击“获取可用模型”重新读取现有目录。（当前目录没有可确认的可见模型）',
+      modelsTemporarilyReadOnly: '当前仅可查看，无法修改模型。',
+      catalogNotReady: '模型列表尚未加载完成，请稍后重试。',
+      catalogPartial: '模型列表尚未加载完成，请稍后重试。',
+      catalogStale: '模型列表已过期，请重新获取。',
+      catalogFailed: '暂时无法获取模型，请重试。',
+      catalogEmpty: '当前没有可用的模型。',
       legacyRecordNotice: '浏览器保存了一条旧版刷新记录：当前为“不限（全部启用）”，记录的中断前范围为 {models}。这只是历史记录，不能证明当前不限范围是误操作；只有你明确点击恢复才会更改。',
       legacyRestoreAction: '恢复为 {models}',
       legacyRestoreBusy: '恢复中…',
       legacyRestoreStale: '恢复未执行：设置或记录已变化，已重新读取；请核对后再决定。',
       legacyRestoreUnknown: '恢复结果未知，已重新读取；请核对当前范围后再决定。',
-      cliInheritedNote: '当前 CLI 继承基础设置，上层修改基础值时会跟随。',
-      cliBaseValueNote: '当前 CLI 值已等于继承基础值，但配置中仍保留显式 codexBin；同一插件的其他覆盖存在时，不会随上层修改自动变化。',
+      cliInheritedNote: '使用上层设置，路径会自动跟随变化。',
+      cliBaseValueNote: '与上层路径相同，但不会自动跟随变化。',
+      cliExplicitNote: '当前使用自定义路径。',
+      cliUnknownNote: '暂时无法确认路径来源。',
+      cliBaseRestoredNote: '已恢复基础路径，但当前配置仍保留此路径，不会自动跟随上层变化。',
       retry: '重试',
-      restoreInherited: '恢复继承',
+      restoreBaseValue: '恢复基础值',
+      tryRestoreInherited: '尝试恢复继承',
+      cancelEdit: '取消编辑',
       pendingWrite: '写入中…',
+      modelSaving: '正在保存…',
+      modelChecking: '正在检查模型列表…',
       errorExternalEdit: '设置已被外部修改，请重新选择',
       errorRejected: '写入被拒绝，请重试',
       errorConflict: '设置版本冲突，请重试',
@@ -2027,7 +2046,14 @@ exports.CatalogViewGate = CatalogViewGate;
       errorStaleResponse: '收到过期响应，请重试',
       errorUnexpectedResponse: '写入结果与预期不符',
       errorModelRejected: '未能保存模型设置，请重试。',
-      errorModelConflict: '模型设置已在别处修改，请重新选择。',
+      errorModelConflict: '设置已在其他窗口修改，请重新选择。',
+      errorModelCatalogChanged: '模型列表已更新，请重新选择。',
+      errorModelCatalogPartial: '模型列表尚未加载完成，请稍后重试。',
+      errorModelCatalogStale: '模型列表已过期，请重新获取。',
+      errorModelCatalogEmpty: '当前没有可用的模型。',
+      errorModelReadFailed: '暂时无法获取模型，请重试。',
+      errorModelReadOnly: '当前仅可查看，无法修改。',
+      errorModelForbidden: '没有权限保存此次修改。',
       errorModelUncertain: '暂时无法确认模型设置，请稍后再试。',
       errorGeneric: '操作失败',
       fieldProfile: '第三方 Profile',
@@ -2096,22 +2122,29 @@ exports.CatalogViewGate = CatalogViewGate;
       enableModelPrefix: 'Enable model',
       refreshUnsupported: 'Safe refresh is disabled because this browser has no Web Locks.',
       refreshStorageUnavailable: 'Refresh is disabled because browser storage is unavailable.',
-      modelsTemporarilyReadOnly: 'To avoid changing the model scope, fetching available models and model switches are temporarily disabled; your current settings stay unchanged.',
-      catalogNotReady: 'The catalogue is not currently usable for editing; model switches stay read-only. You can click "Fetch available models" to re-read the existing catalogue. (catalogue not ready)',
-      catalogPartial: 'The catalogue is not currently usable for editing; model switches stay read-only. You can click "Fetch available models" to re-read the existing catalogue. (catalogue partial)',
-      catalogStale: 'The catalogue is not currently usable for editing; model switches stay read-only. You can click "Fetch available models" to re-read the existing catalogue. (catalogue stale)',
-      catalogFailed: 'The catalogue is not currently usable for editing; model switches stay read-only. You can click "Fetch available models" to re-read the existing catalogue. (catalogue failed)',
-      catalogEmpty: 'The catalogue is not currently usable for editing; model switches stay read-only. You can click "Fetch available models" to re-read the existing catalogue. (catalogue empty)',
+      modelsTemporarilyReadOnly: 'Model settings are read-only right now.',
+      catalogNotReady: "The model list hasn't finished loading. Try again shortly.",
+      catalogPartial: "The model list hasn't finished loading. Try again shortly.",
+      catalogStale: 'The model list is out of date. Fetch it again.',
+      catalogFailed: "Couldn't load models right now. Try again.",
+      catalogEmpty: 'No models are currently available.',
       legacyRecordNotice: 'A browser-saved legacy refresh record was found: the current scope is All (everything enabled), while the recorded prior scope was {models}. This is history only and does not prove the current All scope was a mistake; nothing changes unless you explicitly restore it.',
       legacyRestoreAction: 'Restore to {models}',
       legacyRestoreBusy: 'Restoring…',
       legacyRestoreStale: 'Restore not applied: settings or the record changed and were re-read; review before deciding again.',
       legacyRestoreUnknown: 'Restore outcome unknown; settings were re-read. Review the current scope before deciding again.',
-      cliInheritedNote: 'The CLI is inherited from the base settings and will follow later base changes.',
-      cliBaseValueNote: 'The CLI value equals the current inherited base, but an explicit codexBin is still stored; while sibling overrides remain, later upper-layer changes will not be followed automatically.',
+      cliInheritedNote: 'Uses the upper-layer setting and follows path changes automatically.',
+      cliBaseValueNote: "Matches the upper-layer path now, but won't follow later changes automatically.",
+      cliExplicitNote: 'A custom CLI path is currently in use.',
+      cliUnknownNote: 'The path source cannot be confirmed right now.',
+      cliBaseRestoredNote: "The base path was restored, but this path is still stored explicitly and won't follow later upper-layer changes.",
       retry: 'Retry',
-      restoreInherited: 'Restore inherited',
+      restoreBaseValue: 'Restore base value',
+      tryRestoreInherited: 'Try restoring inheritance',
+      cancelEdit: 'Cancel edit',
       pendingWrite: 'Writing…',
+      modelSaving: 'Saving…',
+      modelChecking: 'Checking the model list…',
       errorExternalEdit: 'Settings changed externally; choose again',
       errorRejected: 'The write was rejected; try again',
       errorConflict: 'Settings revision conflict; try again',
@@ -2122,7 +2155,14 @@ exports.CatalogViewGate = CatalogViewGate;
       errorStaleResponse: 'A stale response arrived; try again',
       errorUnexpectedResponse: 'The write result did not match the request',
       errorModelRejected: "Couldn't save model settings. Try again.",
-      errorModelConflict: 'Model settings changed elsewhere. Select again.',
+      errorModelConflict: 'Settings were changed in another window. Select again.',
+      errorModelCatalogChanged: 'The model list was updated. Select again.',
+      errorModelCatalogPartial: "The model list hasn't finished loading. Try again shortly.",
+      errorModelCatalogStale: 'The model list is out of date. Fetch it again.',
+      errorModelCatalogEmpty: 'No models are currently available.',
+      errorModelReadFailed: "Couldn't load models right now. Try again.",
+      errorModelReadOnly: 'These settings are read-only right now.',
+      errorModelForbidden: "You don't have permission to save this change.",
       errorModelUncertain: "Couldn't confirm the model settings. Try again later.",
       errorGeneric: 'Operation failed',
       fieldProfile: 'Third-party profile',
@@ -2461,11 +2501,18 @@ exports.CatalogViewGate = CatalogViewGate;
       if (error === undefined) return ''
       switch (error.code) {
         case 'settings/rejected': case 'rejected': return t('errorModelRejected')
-        case 'settings/conflict': case 'conflict': case 'external-edit': case 'models-context-changed': case 'stale-response': case 'unexpected-response': return t('errorModelConflict')
+        case 'settings/conflict': case 'conflict': case 'external-edit': return t('errorModelConflict')
+        case 'models-context-changed': case 'models-catalog-changed': case 'dependent-cancelled': return t('errorModelCatalogChanged')
+        case 'models-catalog-partial': return t('errorModelCatalogPartial')
+        case 'models-catalog-stale': return t('errorModelCatalogStale')
+        case 'models-catalog-empty': return t('errorModelCatalogEmpty')
+        case 'models-read-failed': return t('errorModelReadFailed')
+        case 'readonly': return t('errorModelReadOnly')
+        case 'settings/forbidden': return t('errorModelForbidden')
+        case 'stale-response': case 'unexpected-response': return t('errorModelUncertain')
         case 'last-model': return t('modelKeepOne')
         case 'enable-confirmed-first': return t('enableConfirmedFirst')
         case 'catalogue-required': case 'no-confirmed-model': return t('modelsNeedFetch')
-        case 'dependent-cancelled': return t('errorModelConflict')
         default: return t('errorModelUncertain')
       }
     }
@@ -2532,6 +2579,7 @@ exports.CatalogViewGate = CatalogViewGate;
       const [engine, setEngine] = React.useState(null)
       const composingRef = React.useRef(false)
       const blurPendingRef = React.useRef(false)
+      const cancelPendingRef = React.useRef(false)
       const listIdRef = React.useRef(null)
       if (listIdRef.current === null) {
         const doc = typeof document === 'undefined' ? undefined : document
@@ -2574,6 +2622,10 @@ exports.CatalogViewGate = CatalogViewGate;
           liveDisplay: undefined, liveProofExpired: false, liveContextKey: undefined, liveToken: undefined, liveUsable: false,
           fetchFailure: undefined, refreshAnnouncementCount: undefined, pendingRefreshAnnouncement: undefined, lastModelErrorSig: undefined,
           legacyRecovery: undefined, legacyRestoreBusy: false, legacyRestoreError: undefined,
+          modelPrepare: undefined,
+          modelNotice: undefined,
+          cliRestoreAttempt: undefined,
+          cliRestoreResult: undefined,
         }
         const uniqueIds = ids => [...new Set((Array.isArray(ids) ? ids : []).filter(id => typeof id === 'string' && id.length > 0))]
         const sameIdSet = (left, right) => left.length === right.length && left.every(id => right.includes(id))
@@ -2628,6 +2680,7 @@ exports.CatalogViewGate = CatalogViewGate;
         }
         let liveExpiryTimer
         let liveReadPending
+        let liveValidationPending
         let liveReadSeq = 0
         let liveEvidenceEpoch = 0
         const clearLiveExpiryTimer = () => {
@@ -2640,6 +2693,8 @@ exports.CatalogViewGate = CatalogViewGate;
           eng.liveContextKey = undefined
           eng.liveToken = undefined
           eng.liveUsable = false
+          eng.modelPrepare = undefined
+          eng.modelNotice = undefined
           eng.knownIds = []; eng.confirmedIds = []
           eng.confirmedFull = false; eng.confirmedContextKey = undefined; eng.confirmedToken = undefined; eng.confirmedSelectionKey = undefined
           eng.evidenceValid = false
@@ -2657,14 +2712,18 @@ exports.CatalogViewGate = CatalogViewGate;
           clearLiveExpiryTimer()
           if (liveGate !== undefined) liveGate.expireProof()
           eng.liveProofExpired = true
-          eng.evidenceValid = false
-          eng.confirmedFull = false
-          eng.confirmedIds = []
-          eng.confirmedContextKey = undefined; eng.confirmedToken = undefined; eng.confirmedSelectionKey = undefined
-          eng.liveUsable = false
           eng.catalogError = false
           const shownStatus = eng.liveDisplay?.view?.snapshot?.status
           eng.catalogStatus = shownStatus === undefined || shownStatus === 'ready' ? 'stale' : shownStatus
+        }
+        const CATALOG_MODEL_ERROR_CODES = ['models-context-changed', 'models-catalog-changed', 'models-read-failed', 'models-catalog-partial', 'models-catalog-stale', 'models-catalog-empty']
+        const clearCatalogModelErrors = () => {
+          if (eng.modelNotice !== undefined) eng.modelNotice = undefined
+          const controller = eng.controller
+          const error = controller?.getState().errors?.models
+          if (controller !== undefined && error !== undefined && CATALOG_MODEL_ERROR_CODES.includes(error.code)) {
+            try { controller.clearFieldError('models') } catch {}
+          }
         }
         const applyLiveView = view => {
           clearLiveExpiryTimer()
@@ -2674,6 +2733,7 @@ exports.CatalogViewGate = CatalogViewGate;
             eng.liveDisplay = undefined; eng.liveProofExpired = false; eng.liveContextKey = undefined; eng.liveToken = undefined
             eng.catalogStatus = 'failed'; eng.catalogError = true; eng.evidenceValid = false; eng.confirmedFull = false; eng.confirmedIds = []; eng.knownIds = []; eng.liveUsable = false
             eng.confirmedContextKey = undefined; eng.confirmedToken = undefined; eng.confirmedSelectionKey = undefined
+            clearCatalogModelErrors()
             return
           }
           const snap = view.snapshot
@@ -2700,6 +2760,7 @@ exports.CatalogViewGate = CatalogViewGate;
           eng.liveUsable = sets.usableForConversion === true && hasPublicChatRoute
           eng.catalogStatus = snap.status === 'ready' ? 'ready' : snap.status
           eng.catalogError = snap.status === 'failed'
+          clearCatalogModelErrors()
           liveExpiryTimer = setTimeout(() => {
             if (!alive || liveGate === undefined) return
             if (liveGate.current(liveGate.connectionGen) === undefined) { expireLiveProof(); force() }
@@ -2709,6 +2770,13 @@ exports.CatalogViewGate = CatalogViewGate;
           if (liveGate === undefined) return
           const start = snapshotContext(eng.controller?.getState().snapshot)
           const startGen = liveGate.connectionGen
+          if (liveValidationPending !== undefined
+            && liveValidationPending.gateGen === startGen && liveValidationPending.contextKey === start.contextKey && liveValidationPending.token === start.token) {
+            const joinedSeq = liveReadSeq
+            eng.catalogPending = true; force()
+            try { await liveValidationPending.task } finally { if (alive && joinedSeq === liveReadSeq) { eng.catalogPending = false; force() } }
+            return
+          }
           if (liveReadPending !== undefined
             && liveReadPending.gateGen === startGen && liveReadPending.contextKey === start.contextKey && liveReadPending.token === start.token) {
             return liveReadPending.task
@@ -2735,24 +2803,92 @@ exports.CatalogViewGate = CatalogViewGate;
               try { raw = await readRawLive() } catch { readFailed = true }
               if (!alive || gen !== liveGate.connectionGen || seq !== liveReadSeq || evidenceEpoch !== liveEvidenceEpoch) return
               if (!stillCurrentContext()) return
-              if (readFailed) {
-                liveGate.invalidate(); liveEvidenceEpoch += 1; applyLiveView(undefined); return
-              }
               const parsed = runtime.catalogClient.parseRemoteCatalogView(raw)
-              if (parsed === undefined) { liveGate.invalidate(); liveEvidenceEpoch += 1; applyLiveView(undefined); return }
+              if (readFailed || parsed === undefined || parsed.snapshot.status === 'failed') {
+                liveGate.invalidate(); liveEvidenceEpoch += 1; applyLiveView(undefined)
+                pendingRecord.outcome = 'read-failed'
+                return
+              }
               view = liveGate.accept(parsed, gen)
-              if (view === undefined) { liveGate.invalidate(); liveEvidenceEpoch += 1; applyLiveView(undefined); return }
+              if (view === undefined) { liveGate.invalidate(); liveEvidenceEpoch += 1; applyLiveView(undefined); pendingRecord.outcome = 'read-failed'; return }
               if (!alive || gen !== liveGate.connectionGen || seq !== liveReadSeq || evidenceEpoch !== liveEvidenceEpoch || !stillCurrentContext()) { view = undefined; return }
               applyLiveView(view)
+              pendingRecord.outcome = 'applied'
             } finally {
               if (liveReadPending === pendingRecord) liveReadPending = undefined
               if (alive && seq === liveReadSeq) { eng.catalogPending = false; force() }
             }
           })()
-          pendingRecord = { task, gateGen: gen, contextKey: start.contextKey, token: start.token, seq }
+          pendingRecord = { task, gateGen: gen, contextKey: start.contextKey, token: start.token, seq, outcome: 'pending' }
           liveReadPending = pendingRecord
           return task
         }
+        const displayedLiveFor = snapshot => {
+          const context = snapshotContext(snapshot)
+          return eng.liveDisplay?.contextKey === context.contextKey && eng.liveDisplay?.token === context.token
+            ? eng.liveDisplay.view : undefined
+        }
+        const catalogFailureCode = view => {
+          if (view === undefined) return eng.catalogStatus === 'failed' ? 'models-read-failed' : 'models-catalog-changed'
+          const snap = view.snapshot
+          if (snap.status === 'failed') return 'models-read-failed'
+          if (snap.status === 'empty' || snap.status === 'all-hidden') return 'models-catalog-empty'
+          if (snap.status === 'stale') return 'models-catalog-stale'
+          if (snap.status === 'partial' || snap.status === 'not-ready' || snap.status === 'refreshing') return 'models-catalog-partial'
+          if (snap.status === 'ready') {
+            if (snap.complete !== true) return 'models-catalog-partial'
+            if (snap.fresh !== true) return 'models-catalog-stale'
+          }
+          return undefined
+        }
+        const toggleModelFromUi = async (id, desired) => {
+          if (!alive || liveGate === undefined || typeof props.readCatalog !== 'function') return
+          const session = eng.session
+          if (!session || !session.active || session.controller !== eng.controller) return
+          if (eng.modelPrepare !== undefined) return
+          const controller = session.controller
+          const before = controller.getState()
+          const snapshot = before.snapshot
+          if (snapshot === undefined || snapshot.writable !== true || before.pending.models === true) return
+          const freshView = liveView()
+          const baselineView = freshView ?? displayedLiveFor(snapshot)
+          if (baselineView === undefined || baselineView.snapshot.status !== 'ready' || baselineView.snapshot.complete !== true || baselineView.snapshot.fresh !== true) return
+          if (freshView !== undefined && liveContextMatches(snapshot) && eng.liveUsable === true) {
+            controller.setModelEnabled(id, desired)
+            return
+          }
+          if (eng.liveUsable !== true) return
+          const gen = liveGate.connectionGen
+          const epoch = eng.connectionGen
+          const prepare = { id, desired, contextKey: contextKeyOf(snapshot), token: snapshot.value.refreshToken, selection: selectionKeyOf(snapshot), gen, epoch }
+          eng.modelPrepare = prepare
+          force()
+          try {
+            await refreshLiveCatalog()
+            if (eng.modelPrepare !== prepare) return
+            if (!alive || liveGate === undefined || eng.connectionGen !== epoch || eng.session !== session || !session.active) return
+            const after = controller.getState()
+            const current = after.snapshot
+            if (current === undefined || current.writable !== true || after.pending.models === true) return
+            if (contextKeyOf(current) !== prepare.contextKey || current.value.refreshToken !== prepare.token || selectionKeyOf(current) !== prepare.selection) return
+            const view = liveView()
+            if (liveGate.connectionGen !== gen) {
+              if (view === undefined && eng.catalogStatus === 'failed') { eng.modelNotice = 'models-read-failed'; force() }
+              return
+            }
+            if (view === undefined || !liveContextMatches(current) || !runtime.catalogClient.sameCatalogEvidence(baselineView, view)) {
+              eng.modelNotice = view === undefined
+                ? (eng.catalogStatus === 'failed' ? 'models-read-failed' : 'models-catalog-changed')
+                : (catalogFailureCode(view) ?? 'models-catalog-changed')
+              force()
+              return
+            }
+            controller.setModelEnabled(id, desired)
+          } finally {
+            if (eng.modelPrepare === prepare) { eng.modelPrepare = undefined; force() }
+          }
+        }
+        eng.toggleModel = toggleModelFromUi
         const makeCatalog = () => runtime.bridge.createRefreshCatalog(props.models, ROW_ID, eng.getPublicIds)
         let storage
         try { storage = window.localStorage } catch { storage = undefined }
@@ -3133,6 +3269,10 @@ exports.CatalogViewGate = CatalogViewGate;
               updateLegacyHint(state.snapshot)
             }
             const latestState = session.controller.getState()
+            if (eng.modelPrepare !== undefined && latestState.snapshot !== undefined
+              && (latestState.snapshot.writable !== true || selectionKeyOf(latestState.snapshot) !== eng.modelPrepare.selection)) {
+              eng.modelPrepare = undefined
+            }
             if (latestState.optimistic.models !== undefined || latestState.pending.models === true || latestState.errors?.models !== undefined) {
               eng.refreshAnnouncementCount = undefined
             }
@@ -3143,6 +3283,22 @@ exports.CatalogViewGate = CatalogViewGate;
               eng.lastModelErrorSig = sig
             } else {
               eng.lastModelErrorSig = undefined
+            }
+            const cliStateNow = latestState.status === 'ready' && latestState.snapshot?.cliOrigin !== undefined
+              ? runtime.controller.cliRestoreKind(latestState.snapshot) : undefined
+            if (eng.cliRestoreAttempt !== undefined) {
+              const attempt = eng.cliRestoreAttempt
+              if (latestState.pending.cli === true) attempt.sawPending = true
+              if (attempt.sawPending && session.controller.cliRestoreSerial > attempt.baseSerial && latestState.errors?.cli === undefined) {
+                eng.cliRestoreAttempt = undefined
+                if (cliStateNow === 'base-value') eng.cliRestoreResult = 'base-value'
+              } else if (attempt.sawPending && latestState.pending.cli !== true) {
+                eng.cliRestoreAttempt = undefined
+              }
+            }
+            if (eng.cliRestoreResult !== undefined
+              && (cliStateNow !== 'base-value' || latestState.errors?.cli !== undefined || latestState.cliDraft !== undefined)) {
+              eng.cliRestoreResult = undefined
             }
           }
           syncCatalogContext()
@@ -3262,63 +3418,95 @@ exports.CatalogViewGate = CatalogViewGate;
               const context = current === undefined ? undefined : contextKeyOf(current)
               const view = liveView()
               if (view !== undefined && liveContextMatches(current)) return runtime.controller.catalogInfoFromSnapshot(view.snapshot)
+              const displayed = current === undefined ? undefined : displayedLiveFor(current)
+              if (displayed !== undefined && liveContextIdentityMatches(current)
+                && displayed.snapshot.status === 'ready' && displayed.snapshot.complete === true && displayed.snapshot.fresh === true) {
+                return runtime.controller.catalogInfoFromSnapshot(displayed.snapshot)
+              }
               // No live owner Remote evidence: retain the 8S read-only refusal.
               return { ids: [], full: false, generation: eng.catalogGen, ...(context === undefined ? {} : { contextKey: context }) }
             },
             validateModels: (snapshot, target, baseline, proof) => {
               if (liveGate === undefined) return false
-              if (!liveContextMatches(snapshot)) return 'models-context-changed'
-              const view = liveView()
-              if (view === undefined) return 'models-context-changed'
+              if (!liveContextIdentityMatches(snapshot)) return 'models-context-changed'
+              const view = liveView() ?? displayedLiveFor(snapshot)
+              const failure = catalogFailureCode(view)
+              if (failure !== undefined) return failure
               const info = runtime.controller.catalogInfoFromSnapshot(view.snapshot)
               const verdict = runtime.controller.validateCatalogToggleProof(info, snapshot, target, baseline, proof)
               return verdict === true ? true : verdict
             },
             validateModelsAsync: async (snapshot, target, baseline, proof) => {
               if (liveGate === undefined || typeof props.readCatalog !== 'function') return 'models-context-changed'
-              if (!liveContextMatches(snapshot)) return 'models-context-changed'
-              const previous = liveView()
-              if (previous === undefined) return 'models-context-changed'
+              if (!liveContextIdentityMatches(snapshot)) return 'models-context-changed'
+              const previous = liveView() ?? displayedLiveFor(snapshot)
+              const previousFailure = catalogFailureCode(previous)
+              if (previousFailure !== undefined) return previousFailure
               const gen = liveGate.connectionGen
-              const proofEpoch = ++liveEvidenceEpoch
               const start = snapshotContext(snapshot)
-              const requestCurrent = () => {
-                if (!alive || liveGate === undefined || gen !== liveGate.connectionGen || proofEpoch !== liveEvidenceEpoch) return false
+              const contextCurrent = () => {
+                if (!alive || liveGate === undefined || gen !== liveGate.connectionGen) return false
                 const latest = eng.controller?.getState().snapshot
                 if (latest === undefined) return false
                 const now = snapshotContext(latest)
                 return now.contextKey === start.contextKey && now.token === start.token
               }
-              let raw
-              let readFailed = false
-              try { raw = await readRawLive() } catch { readFailed = true }
-              // A newer proof/display read or a connection/source change owns the
-              // live view now: discard this request's result without clearing it.
-              if (!requestCurrent()) return 'models-context-changed'
-              const latest = eng.controller?.getState().snapshot
-              if (!liveContextIdentityMatches(latest)) return 'models-context-changed'
-              const parsed = readFailed ? undefined : runtime.catalogClient.parseRemoteCatalogView(raw)
-              // Same-source failure clear is independent of proof freshness: a failed
-              // DTO or throw crossing TTL is still a real failure for the current request.
-              if (readFailed || parsed === undefined || parsed.snapshot.status === 'failed') {
-                liveGate.invalidate(); liveEvidenceEpoch += 1; applyLiveView(undefined); force()
-                return 'models-context-changed'
+              const validateAgainst = view => {
+                const failure = catalogFailureCode(view)
+                if (failure !== undefined) return failure
+                if (!runtime.catalogClient.sameCatalogEvidence(previous, view)) return 'models-catalog-changed'
+                const info = runtime.controller.catalogInfoFromSnapshot(view.snapshot)
+                return runtime.controller.validateCatalogToggleProof(info, snapshot, target, baseline, proof)
               }
-              // Only a success response needs a fresh proof to authorize a write.
-              if (liveView() !== previous) {
-                if (eng.liveProofExpired !== true) expireLiveProof()
-                force()
-                return 'models-context-changed'
+              // A same-context refresh is already reading the catalogue: wait for
+              // that fresh read instead of starting a competing read that would
+              // invalidate it. The refresh itself owns display/proof application.
+              if (liveReadPending !== undefined
+                && liveReadPending.gateGen === gen && liveReadPending.contextKey === start.contextKey && liveReadPending.token === start.token) {
+                const joined = liveReadPending
+                await joined.task
+                if (joined.outcome === 'read-failed') return 'models-read-failed'
+                if (!contextCurrent()) return 'models-context-changed'
+                const latest = eng.controller?.getState().snapshot
+                if (!liveContextIdentityMatches(latest)) return 'models-context-changed'
+                return validateAgainst(liveView())
               }
-              if (!runtime.catalogClient.sameCatalogEvidence(previous, parsed)) {
-                expireLiveProof(); force()
-                return 'models-context-changed'
-              }
-              const current = liveGate.accept(parsed, gen)
-              if (current === undefined) { liveGate.invalidate(); liveEvidenceEpoch += 1; applyLiveView(undefined); force(); return 'models-context-changed' }
-              applyLiveView(current); force()
-              const info = runtime.controller.catalogInfoFromSnapshot(current.snapshot)
-              return runtime.controller.validateCatalogToggleProof(info, snapshot, target, baseline, proof)
+              // This validation owns the fresh read. A manual refresh starting
+              // meanwhile joins this task instead of superseding it.
+              const proofEpoch = ++liveEvidenceEpoch
+              const requestCurrent = () => contextCurrent() && proofEpoch === liveEvidenceEpoch
+              const task = (async () => {
+                let raw
+                let readFailed = false
+                try { raw = await readRawLive() } catch { readFailed = true }
+                // A newer proof/display read or a connection/source change owns the
+                // live view now: discard this request's result without clearing it.
+                if (!requestCurrent()) return 'models-context-changed'
+                const latest = eng.controller?.getState().snapshot
+                if (!liveContextIdentityMatches(latest)) return 'models-context-changed'
+                const parsed = readFailed ? undefined : runtime.catalogClient.parseRemoteCatalogView(raw)
+                // Same-source failure clear is independent of proof freshness: a failed
+                // DTO or throw crossing TTL is still a real failure for the current request.
+                if (readFailed || parsed === undefined || parsed.snapshot.status === 'failed') {
+                  liveGate.invalidate(); liveEvidenceEpoch += 1; applyLiveView(undefined); force()
+                  return 'models-read-failed'
+                }
+                const current = liveGate.accept(parsed, gen)
+                if (current === undefined) { liveGate.invalidate(); liveEvidenceEpoch += 1; applyLiveView(undefined); force(); return 'models-context-changed' }
+                const failure = catalogFailureCode(current)
+                if (failure !== undefined) { applyLiveView(current); force(); return failure }
+                // A natural local TTL expiry while this request-owned read is in flight
+                // does not invalidate same-evidence proof. Changed evidence updates the
+                // displayed catalogue but still refuses this write.
+                if (!runtime.catalogClient.sameCatalogEvidence(previous, parsed)) {
+                  applyLiveView(current); force()
+                  return 'models-catalog-changed'
+                }
+                applyLiveView(current); force()
+                return validateAgainst(current)
+              })()
+              liveValidationPending = { gateGen: gen, contextKey: start.contextKey, token: start.token, task }
+              try { return await task } finally { if (liveValidationPending?.task === task) liveValidationPending = undefined }
             },
           })
           const coordinator = new runtime.coordinator.SettingsRefreshCoordinator(controller, storage, makeCatalog(), { ns: ROW_ID })
@@ -3332,7 +3520,7 @@ exports.CatalogViewGate = CatalogViewGate;
           eng.catalogGen += 1
           if (liveExpiryTimer !== undefined) { clearTimeout(liveExpiryTimer); liveExpiryTimer = undefined }
           if (eng.catalogGate !== undefined) eng.catalogGate.invalidate()
-          liveReadSeq += 1; liveEvidenceEpoch += 1; liveReadPending = undefined; eng.catalogPending = false
+          liveReadSeq += 1; liveEvidenceEpoch += 1; liveReadPending = undefined; liveValidationPending = undefined; eng.catalogPending = false
           eng.liveDisplay = undefined; eng.liveProofExpired = false; eng.liveContextKey = undefined; eng.liveToken = undefined; eng.liveUsable = false
           eng.knownIds = []; eng.confirmedIds = []; eng.catalogError = false
           eng.catalogRoutesKey = undefined; eng.catalogCliKey = undefined; eng.catalogSelectionKey = undefined; eng.catalogTokenKey = undefined
@@ -3342,6 +3530,10 @@ exports.CatalogViewGate = CatalogViewGate;
           eng.refreshConnGen = undefined; eng.refreshContextKey = undefined
           eng.fetchFailure = undefined; eng.refreshAnnouncementCount = undefined; eng.pendingRefreshAnnouncement = undefined; eng.lastModelErrorSig = undefined
           eng.legacyRecovery = undefined; eng.legacyRestoreBusy = false; eng.legacyRestoreError = undefined
+          eng.modelPrepare = undefined
+          eng.modelNotice = undefined
+          eng.cliRestoreAttempt = undefined
+          eng.cliRestoreResult = undefined
           const old = eng.session
           if (old) {
             old.active = false
@@ -3427,6 +3619,10 @@ exports.CatalogViewGate = CatalogViewGate;
         && engine.liveContextKey === snapshotContextKey && engine.liveToken === snapshotToken
       const liveTrusted = liveView !== undefined && liveContextMatches
         && liveView.snapshot.status === 'ready' && liveView.snapshot.complete === true && liveView.snapshot.fresh === true
+      const displayContextMatches = engine.liveContextKey === snapshotContextKey && engine.liveToken === snapshotToken
+      const displayTrusted = liveGate !== undefined && shownLiveView !== undefined && displayContextMatches
+        && shownLiveView.snapshot.status === 'ready' && shownLiveView.snapshot.complete === true && shownLiveView.snapshot.fresh === true
+        && engine.liveUsable === true
       const routes = snapshot.value.routes ?? {}
       const routeRank = id => id === 'codex-cli-work' ? 0 : id === 'codex-cli-agent' ? 1 : 2
       const entries = Object.entries(routes).sort(([left], [right]) => routeRank(left) - routeRank(right))
@@ -3478,17 +3674,35 @@ exports.CatalogViewGate = CatalogViewGate;
       const isOn = id => unrestricted ? true : modelIds.includes(id)
       const catalogFailed = engine.catalogStatus === 'failed'
       const refreshUnavailable = liveGate === undefined
-      const modelsBusy = state.refreshing || engine.refreshInFlight || engine.recoveryCheckInFlight || engine.catalogPending === true
+      const modelsBusy = state.refreshing || engine.refreshInFlight || engine.recoveryCheckInFlight || engine.catalogPending === true || engine.modelPrepare !== undefined
       const fullEvidence = engine.evidenceValid === true && engine.confirmedFull === true
-      // 8R-B: switches unlock only with live trusted owner Remote evidence; absent evidence keeps 8S read-only.
-      const modelsLocked = !(writable && liveTrusted && liveGate !== undefined && engine.liveUsable === true)
-      const modelsPending = state.pending.models === true
+      // Healthy display evidence keeps switches usable after the local proof TTL;
+      // a click revalidates before writing. Real failure/stale/partial/revoked
+      // views clear displayTrusted and keep the read-only fallback.
+      const modelsLocked = !(writable && displayTrusted)
+      const modelsSaving = state.pending.models === true
+      const modelsChecking = engine.modelPrepare !== undefined
+      const modelsPending = modelsSaving || modelsChecking
+      const pendingReason = modelsChecking ? t('modelChecking') : modelsSaving ? t('modelSaving') : undefined
       const modelSwitchesLocked = modelsLocked || modelsPending
       const profileOn = state.optimistic.profile !== undefined ? Boolean(state.optimistic.profile) : Boolean(snapshot.value.injectThirdPartyProfile)
       const cli = state.cliDraft !== undefined ? state.cliDraft : (snapshot.value.codexBin ?? '')
-      const cliRestoreState = snapshot.cliOrigin === undefined ? undefined : SETTINGS_RUNTIME.controller.cliRestoreKind(snapshot)
-      const cliRestoreStatus = snapshot.baseCodexBin !== undefined && (cliRestoreState === 'inherited' || cliRestoreState === 'base-value')
-        ? cliRestoreState : undefined
+      const cliRestoreState = snapshot.cliOrigin === undefined ? 'unknown' : SETTINGS_RUNTIME.controller.cliRestoreKind(snapshot)
+      const cliHasDraft = state.cliDraft !== undefined && state.pending.cli !== true
+      const cliStatusText = engine.cliRestoreResult === 'base-value' && cliRestoreState === 'base-value' && state.errors.cli === undefined
+        ? t('cliBaseRestoredNote')
+        : cliRestoreState === 'inherited' ? t('cliInheritedNote')
+        : cliRestoreState === 'base-value' ? t('cliBaseValueNote')
+        : cliRestoreState === 'explicit' ? t('cliExplicitNote')
+        : t('cliUnknownNote')
+      const cliRestoreLabel = cliRestoreState === 'base-value' ? t('tryRestoreInherited') : t('restoreBaseValue')
+      const restoreCli = () => {
+        if (!writable) return
+        engine.cliRestoreResult = undefined
+        engine.cliRestoreAttempt = { baseSerial: controller.cliRestoreSerial, sawPending: false }
+        controller.restoreCliInherited()
+        forceView()
+      }
       const sw = (checked, label, action, key, locked, describedBy, softDisabled = false, title) => {
         const inactive = Boolean(locked) || Boolean(softDisabled)
         return h('button', {
@@ -3538,7 +3752,7 @@ exports.CatalogViewGate = CatalogViewGate;
         'aria-describedby': modelsHelpId,
         onClick: () => { if (canRefreshLive) engine.runRefresh() },
       }, t('fetchModels'))
-      const modelFieldError = state.errors.models
+      const modelFieldError = engine.modelNotice !== undefined ? { code: engine.modelNotice } : state.errors.models
       const modelsErrorView = (() => {
         if (!hasPublicRoute) return null
         if (modelFieldError !== undefined) return { text: modelErrorText(t, modelFieldError), error: true, kind: 'write' }
@@ -3554,24 +3768,28 @@ exports.CatalogViewGate = CatalogViewGate;
         : (view.snapshot.status === 'empty' || view.snapshot.status === 'all-hidden') ? t('catalogEmpty')
         : t('catalogNotReady')
       const liveStatusNote = liveGate === undefined ? undefined
-        : engine.liveProofExpired === true ? ((shownLiveView === undefined ? undefined : liveNoteFor(shownLiveView)) ?? t('catalogStale'))
         : liveView !== undefined ? liveNoteFor(liveView)
         : engine.catalogStatus === 'failed' ? t('catalogFailed')
+        : engine.liveProofExpired === true ? (shownLiveView === undefined || shownLiveView.snapshot.status === 'ready' ? undefined : (liveNoteFor(shownLiveView) ?? t('catalogStale')))
         : shownLiveView !== undefined ? (liveNoteFor(shownLiveView) ?? t('catalogStale'))
         : t('catalogNotReady')
       const refreshBlockedNote = liveGate === undefined ? (hasPublicRoute ? t('modelsTemporarilyReadOnly') : undefined) : liveStatusNote
       const needFetch = hasPublicRoute && !refreshUnavailable && unrestricted && !fullEvidence && !modelsBusy && catalogFailed !== true
       const readonlyHelp = unrestricted ? t('modelsHelpAuto') : t('modelsHelpDisabled')
-      const normalNote = routeNote ?? refreshBlockedNote ?? readonlyHelp
+      const busyNote = modelsChecking ? t('modelChecking') : modelsSaving ? t('modelSaving') : undefined
+      const normalNote = busyNote ?? routeNote ?? refreshBlockedNote ?? readonlyHelp
       const noteText = modelsErrorView === null ? normalNote : modelsErrorView.text
       const retryTarget = state.retry.models
       const retryNeedsFull = Array.isArray(retryTarget) && retryTarget.length === 0
       const modelsRetryExecutable = writable && hasPublicRoute && !modelsBusy && !engine.pendingRecovery && engine.catalogStatus !== 'failed'
         && engine.evidenceValid === true && (!retryNeedsFull || fullEvidence)
       const canRetryModels = liveGate !== undefined && writable && liveTrusted && !modelsBusy && retryTarget !== undefined
-      const politeStatus = !modelsBusy && !engine.pendingRecovery && engine.refreshAnnouncementCount !== undefined
-        ? t('modelsUpdated').replace('{n}', String(engine.refreshAnnouncementCount))
-        : ''
+      const busyAnnouncement = modelsChecking ? t('modelChecking') : modelsSaving ? t('modelSaving') : ''
+      const politeStatus = busyAnnouncement !== ''
+        ? busyAnnouncement
+        : !modelsBusy && !engine.pendingRecovery && engine.refreshAnnouncementCount !== undefined
+          ? t('modelsUpdated').replace('{n}', String(engine.refreshAnnouncementCount))
+          : ''
       // Merge the current visible model error with other field errors, de-duplicated.
       const alertParts = Object.entries(state.errors).flatMap(([field, error]) => {
         if (field === 'models') {
@@ -3624,11 +3842,11 @@ exports.CatalogViewGate = CatalogViewGate;
             const unavailableHistorical = missing || (unrestricted && !checked && fullEvidence && !engine.confirmedIds.includes(id))
             const soft = missing ? false : (unavailableHistorical ? true : lastProtected(id))
             const softReason = modelsPending ? modelsHelpId : unconfirmed ? unconfirmedId : missing ? unavailableId : unavailableHistorical ? unavailableId : soft ? keepOneId : undefined
-            const softTitle = modelsPending ? t('pendingWrite') : unconfirmed ? t('modelUnconfirmed') : unavailableHistorical ? t('modelUnavailable') : soft ? t('modelKeepOne') : undefined
-            const lockTitle = modelsLocked ? t('modelsTemporarilyReadOnly') : modelsPending ? t('pendingWrite') : undefined
+            const softTitle = modelsPending ? pendingReason : unconfirmed ? t('modelUnconfirmed') : unavailableHistorical ? t('modelUnavailable') : soft ? t('modelKeepOne') : undefined
+            const lockTitle = modelsLocked ? t('modelsTemporarilyReadOnly') : modelsPending ? pendingReason : undefined
             return h('div', { key: id, className: 'dsh-cx023-row', style: row },
               h('div', { style: { minWidth: 0 } }, h('code', { style: { fontFamily: T.code, fontSize: 13.5 } }, id)),
-              h('div', { className: 'dsh-cx023-side' }, sw(checked, `${t('enableModelPrefix')} ${id}`, () => controller.setModelEnabled(id, !checked), id, modelSwitchesLocked, softReason ?? (modelSwitchesLocked ? modelsHelpId : undefined), soft, softTitle ?? lockTitle)))
+              h('div', { className: 'dsh-cx023-side' }, sw(checked, `${t('enableModelPrefix')} ${id}`, () => { if (typeof engine.toggleModel === 'function') void engine.toggleModel(id, !checked) }, id, modelSwitchesLocked, softReason ?? (modelSwitchesLocked ? modelsHelpId : undefined), soft, softTitle ?? lockTitle)))
           })) : null,
           collapsible ? h('div', { style: { padding: '10px 0', borderBottom: `${T.hairline} solid ${T.border}` } },
             h('button', { type: 'button', className: 'dsh-cx023-link', 'aria-expanded': engine.modelsExpanded, 'aria-controls': listId, onClick: () => { engine.modelsExpanded = !engine.modelsExpanded; forceView() } }, engine.modelsExpanded ? t('modelsShowLess') : t('modelsShowAll').replace('{n}', String(rowIds.length)))) : null,
@@ -3645,14 +3863,18 @@ exports.CatalogViewGate = CatalogViewGate;
           h('div', { className: 'dsh-cx023-row dsh-cx023-cli-row', style: row },
             h('div', { style: { minWidth: 0 } }, h('div', { style: { fontSize: 14, fontWeight: 550 } }, t('codexBin'), pending('cli')), h('div', { id: cliHelpId, style: desc }, t('codexBinHelp'))),
             h('div', { className: 'dsh-cx023-side' }, h('input', { type: 'text', className: 'dsh-cx023-input', value: cli, spellCheck: false, autoComplete: 'off', 'aria-label': t('codexBin'), 'aria-describedby': cliHelpId, placeholder: 'PATH', disabled: !writable,
-              onChange: event => controller.editCli(event.target.value),
-              onFocus: () => { blurPendingRef.current = false },
+              onChange: event => { engine.cliRestoreResult = undefined; controller.editCli(event.target.value) },
+              onFocus: () => { cancelPendingRef.current = false; blurPendingRef.current = false },
               onCompositionStart: () => { composingRef.current = true; blurPendingRef.current = false },
               onCompositionEnd: () => {
                 composingRef.current = false
                 if (blurPendingRef.current) { blurPendingRef.current = false; commitCli(false) }
               },
-              onBlur: () => {
+              onBlur: event => {
+                const target = event?.relatedTarget
+                const cliActionTarget = target !== null && target !== undefined && typeof target.closest === 'function'
+                  && target.closest('[data-dsh-cx-cli-cancel],[data-dsh-cx-cli-restore]') !== null
+                if (cancelPendingRef.current || cliActionTarget) { cancelPendingRef.current = false; blurPendingRef.current = false; return }
                 if (composingRef.current) { blurPendingRef.current = true; return }
                 blurPendingRef.current = false
                 commitCli(false)
@@ -3662,12 +3884,27 @@ exports.CatalogViewGate = CatalogViewGate;
                   event.preventDefault(); commitCli()
                 }
               },
-              style: { padding: '6px 9px', border: `${T.hairline} solid ${T.border}`, borderRadius: T.radiusSm, background: 'transparent', color: T.label } }),
-            h('button', { type: 'button', className: 'dsh-cx023-control dsh-cx023-button', 'data-dsh-cx-cli-restore': true, disabled: !writable, title: t('restoreInherited'), style: { marginLeft: 8 }, onClick: () => controller.restoreCliInherited() }, t('restoreInherited')))),
-          cliRestoreStatus === undefined ? null : h('div', {
-            'data-dsh-cx-cli-status': cliRestoreStatus, role: 'status',
-            style: { marginTop: 4, color: T.secondary, fontSize: 12, lineHeight: '18px' },
-          }, cliRestoreStatus === 'inherited' ? t('cliInheritedNote') : t('cliBaseValueNote')),
+              style: { padding: '6px 9px', border: `${T.hairline} solid ${T.border}`, borderRadius: T.radiusSm, background: 'transparent', color: T.label } }))),
+          h('div', {
+            style: { marginTop: 4, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', color: T.secondary, fontSize: 12, lineHeight: '18px' },
+          },
+            h('span', { 'data-dsh-cx-cli-status': cliRestoreState, role: 'status' }, cliStatusText),
+            h('span', { style: { marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+              cliHasDraft ? h('button', {
+                type: 'button', className: 'dsh-cx023-control dsh-cx023-button', 'data-dsh-cx-cli-cancel': true,
+                onMouseDown: event => { cancelPendingRef.current = true; event.preventDefault() },
+                onMouseUp: () => { cancelPendingRef.current = false },
+                onMouseLeave: () => { cancelPendingRef.current = false },
+                onClick: () => { cancelPendingRef.current = false; controller.cancelCliDraft() },
+              }, t('cancelEdit')) : null,
+              cliRestoreState === 'inherited' ? null : h('button', {
+                type: 'button', className: 'dsh-cx023-control dsh-cx023-button', 'data-dsh-cx-cli-restore': true,
+                disabled: !writable, title: cliRestoreLabel,
+                onMouseDown: event => { cancelPendingRef.current = true; event.preventDefault() },
+                onMouseUp: () => { cancelPendingRef.current = false },
+                onMouseLeave: () => { cancelPendingRef.current = false },
+                onClick: () => { cancelPendingRef.current = false; restoreCli() },
+              }, cliRestoreLabel))),
           errorBox('cli')))])
     }
 
