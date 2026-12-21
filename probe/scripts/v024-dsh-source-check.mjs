@@ -413,6 +413,31 @@ ELECTRON_RUN_AS_NODE=1 exec "$executable" --expose-internals "$entry" "$@"
         check(nearRejected.status === 'mixed-source' && ranOf(na, nb).length === 0, 'R5 Desktop nearer dsh symlink to B is rejected mixed-source before execution', JSON.stringify({ status: nearRejected.status, ran: ranOf(na, nb) }))
         rmSync(join(nearDir, 'dsh'))
         const dshDir = join(na.appRoot, 'node_modules/@deepseek-ai/dsh'); const dist = join(dshDir, 'dist/bin.js'); mkdirSync(dirname(dist), { recursive: true })
+        {
+          const manifestPath = join(dshDir, 'package.json'); const originalManifest = readFileSync(manifestPath)
+          const runNearStrict = (label, action) => {
+            const baseEnv = { ...process.env, DSH_BIN: na.bin }; delete baseEnv.DSH_INSTALL_DIR
+            clearOf(na, nb)
+            const direct = statusOf(() => resolveDshRuntimeSource({ bin: na.bin, installDir: na.appRoot, expectedVersion: ver }))
+            check(action(direct) && ranOf(na, nb).length === 0, `R5 near manifest ${label} rejected directly with zero execution`, JSON.stringify({ status: direct.status, ran: ranOf(na, nb) }))
+            for (const [mode, args, env] of [
+              ['host', ['--host', '--strict-runtime'], { ...baseEnv, DSH_INSTALL_DIR: na.appRoot }],
+              ['candidate', ['--candidate-host', '--strict-runtime', '--expected-version', ver, '--install-dir', na.appRoot], baseEnv],
+            ]) {
+              clearOf(na, nb)
+              const child = spawnSync(process.execPath, [join(process.cwd(), 'scripts/check-versions.mjs'), ...args], { cwd: process.cwd(), encoding: 'utf8', env, timeout: 20_000 })
+              check(child.status !== 0 && ranOf(na, nb).length === 0, `R5 near manifest ${label} rejected by --${mode} --strict-runtime with zero execution`, JSON.stringify({ exit: child.status, ran: ranOf(na, nb) }))
+            }
+          }
+          rmSync(manifestPath); symlinkSync(join(nb.appRoot, 'node_modules/@deepseek-ai/dsh/package.json'), manifestPath)
+          runNearStrict('symlink to B manifest', result => result.status === 'mixed-source')
+          rmSync(manifestPath); writeFileSync(manifestPath, originalManifest)
+          const nearPkg = join(nearDir, 'dsh'); mkdirSync(join(nearPkg, 'lib'), { recursive: true })
+          writeFileSync(join(nearPkg, 'package.json'), JSON.stringify({ ...JSON.parse(originalManifest.toString()), version: '0.1.0' }))
+          writeFileSync(join(nearPkg, 'lib/bin.js'), readFileSync(join(dshDir, 'lib/bin.js')))
+          runNearStrict('version mismatch', result => result.status === 'mixed-version')
+          rmSync(nearPkg, { recursive: true, force: true }); writeFileSync(manifestPath, originalManifest)
+        }
         writeFileSync(join(dshDir, 'package.json'), JSON.stringify({ version: ver, type: 'module', bin: { dsh: 'lib/bin.js' }, exports: { './lib/*': './dist/*' } }))
         rmSync(dist, { force: true }); symlinkSync(join(dshDir, 'lib/bin.js'), dist)
         clearOf(na, nb)
@@ -441,6 +466,22 @@ ELECTRON_RUN_AS_NODE=1 exec "$executable" --expose-internals "$entry" "$@"
         for (const [label, offset, size, data] of [
           ['size beyond data tail', 0, 11, '0123456789'], ['offset plus size beyond tail', 1, 10, '0123456789'], ['negative offset', -1, 1, 'x'], ['negative size', 0, -1, 'x'], ['fractional offset', 0.5, 1, 'x'], ['fractional size', 0, 1.5, 'x'], ['non-numeric offset string', 'abc', 1, 'x'], ['scientific size string', 0, '1e1', '0123456789'], ['unsafe integer', Number.MAX_SAFE_INTEGER + 1, 1, 'x'], ['missing size', 0, undefined, 'x'],
         ]) { writeArchive(offset, size, data); check(readAsarFile(boundsAsar, 'a.txt') === undefined, `R5 ASAR rejects ${label}`) }
+        // Chromium Pickle headers include 0-3 alignment bytes after the unpadded JSON string;
+        // offset 4 is the complete header pickle size from offset 8, offset 12 is unpadded JSON length.
+        const pickleArchive = (wantPad, truncate = 0, data = '0123456789') => {
+          let marker = 0
+          while (marker < 8 && (4 - (Buffer.byteLength(JSON.stringify({ files: { 'a.txt': { offset: '0', size: Buffer.byteLength(data) } }, ...(marker === 0 ? {} : { marker: 'x'.repeat(marker) }) })) % 4)) % 4 !== wantPad) marker += 1
+          const raw = Buffer.from(JSON.stringify({ files: { 'a.txt': { offset: '0', size: Buffer.byteLength(data) } }, ...(marker === 0 ? {} : { marker: 'x'.repeat(marker) }) }))
+          const padding = Buffer.alloc(wantPad, 0x20); const header = Buffer.concat([raw, padding]); const pre = Buffer.alloc(16)
+          pre.writeUInt32LE(4, 0); pre.writeUInt32LE(8 + header.length, 4); pre.writeUInt32LE(4 + header.length, 8); pre.writeUInt32LE(raw.length, 12)
+          const bytes = Buffer.concat([pre, header, Buffer.from(data)])
+          return truncate > 0 ? bytes.subarray(0, bytes.length - truncate) : bytes
+        }
+        for (const pad of [1, 2, 3]) {
+          writeFileSync(boundsAsar, pickleArchive(pad)); check(readAsarFile(boundsAsar, 'a.txt') === '0123456789', `R5 ASAR pickle ${pad}-byte padding preserves exact 10-byte content`)
+          writeFileSync(boundsAsar, pickleArchive(pad, 1)); check(readAsarFile(boundsAsar, 'a.txt') === undefined, `R5 ASAR pickle ${pad}-byte padding rejects tail truncated by one byte`)
+          writeFileSync(boundsAsar, pickleArchive(pad, 0, '')); check(readAsarFile(boundsAsar, 'a.txt') === '', `R5 ASAR pickle ${pad}-byte padding preserves legal zero-length file`)
+        }
       }
     }
   }

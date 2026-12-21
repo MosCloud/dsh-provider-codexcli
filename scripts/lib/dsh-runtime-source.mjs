@@ -150,7 +150,7 @@ function resolveRuntimeSubpath(manifest, subpath, packageName) {
  * prove the actually selected package root, manifest and mapped entry stay in the
  * launcher-proven installation before --version may run.
  */
-function proveDesktopDirectDependency(entry, installRoot) {
+function proveDesktopDirectDependency(entry, installRoot, expectedDshVersion) {
   const importer = entry
   let directory = dirname(importer)
   let packageRoot
@@ -168,10 +168,15 @@ function proveDesktopDirectDependency(entry, installRoot) {
   let realInstall
   try { realInstall = realOrVirtual(installRoot) } catch { throw new DshSourceError('proved install root is missing or unreadable', 'missing-modules') }
   if (!withinPath(realInstall, realRoot)) throw new DshSourceError(`Desktop direct import @deepseek-ai/dsh resolves outside the proved install root: ${realRoot}`, 'mixed-source')
-  const rawManifest = virtualRead(join(packageRoot, 'package.json'))
+  const manifestPath = join(packageRoot, 'package.json')
+  let manifestReal
+  try { manifestReal = realOrVirtual(manifestPath) } catch { throw new DshSourceError('Desktop direct import dsh package manifest is missing or unreadable', 'missing-modules') }
+  if (!withinPath(realRoot, manifestReal)) throw new DshSourceError(`Desktop direct import dsh manifest resolves outside its physical package: ${manifestReal}`, 'mixed-source')
+  const rawManifest = virtualRead(manifestPath)
   let manifest
   try { manifest = rawManifest === undefined ? undefined : JSON.parse(String(rawManifest)) } catch { manifest = undefined }
   if (manifest === null || typeof manifest !== 'object' || Array.isArray(manifest) || typeof manifest.version !== 'string') throw new DshSourceError('Desktop direct import dsh package manifest is missing or corrupt', 'missing-modules')
+  if (manifest.version !== expectedDshVersion) throw new DshSourceError(`Desktop direct import dsh package version ${manifest.version} differs from verified dsh version ${expectedDshVersion}`, 'mixed-version')
   const targets = resolveRuntimeSubpath(manifest, './lib/bin.js', 'dsh')
   if (targets.length === 0) throw new DshSourceError('Desktop direct import dsh/lib/bin.js has no provable runtime target', 'unprovable-entry')
   for (const target of targets) proveRuntimeEntry('dsh', realRoot, target)
@@ -499,7 +504,7 @@ export function resolveDshRuntimeSource({ bin, installDir, expectedVersion } = {
   }
   const entryRaw = virtualRead(entry)
   const entryText = entryRaw === undefined ? '' : String(entryRaw)
-  if (entryText.includes('@deepseek-ai/dsh/lib/bin.js')) proveDesktopDirectDependency(entry, installRoot)
+  if (entryText.includes('@deepseek-ai/dsh/lib/bin.js')) proveDesktopDirectDependency(entry, installRoot, hostInfos.dsh.version)
   if (explicitRoot !== undefined && installRoot !== explicitRoot) throw new DshSourceError(`launcher actual entry ${entry} belongs to install root ${installRoot}, not declared ${explicitRoot}`, 'mixed-source')
   const dshInfo = hostInfos.dsh; const llmInfo = hostInfos['dsh-llm']; const dshVersion = dshInfo.version; const modulesVersion = llmInfo.version
   const version = readVersion(candidateBin)

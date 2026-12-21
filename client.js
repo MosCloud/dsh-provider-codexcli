@@ -1005,7 +1005,6 @@ class SettingsController {
             const base = field === 'cli' ? cliStateKey(reply.value) : valueOf(reply.value, field);
             const writeChangedState = (snapshot) => !same(field, base, field === 'cli' ? cliStateKey(snapshot) : valueOf(snapshot, field));
             const baselineMatches = same(field, intent.baseline, base);
-            const explicitCliConflict = (failureCode, snapshot) => failureCode === 'settings/conflict' && field === 'cli' && cliRestoreKind(snapshot) === 'base-value';
             if (!baselineMatches && !targetMatches(reply.value, field, target)) {
                 this.reject(field, intent, 'external-edit');
                 return;
@@ -1062,7 +1061,7 @@ class SettingsController {
                 this.snapshot = check.value;
                 this.invalidateStaleRetries(check.value);
                 if (targetMatches(check.value, field, target, true)) {
-                    if (writeChangedState(check.value) && !explicitCliConflict(code, check.value)) {
+                    if (code !== 'settings/conflict' && writeChangedState(check.value)) {
                         this.settle(field, intent, true);
                         return;
                     }
@@ -1131,8 +1130,7 @@ class SettingsController {
                 if (finalCheck.ok && this.admit(finalCheck.value)) {
                     this.snapshot = finalCheck.value;
                     this.invalidateStaleRetries(finalCheck.value);
-                    if (targetMatches(finalCheck.value, field, target, true) && writeChangedState(finalCheck.value)
-                        && !explicitCliConflict(retryCode, finalCheck.value)) {
+                    if (retryCode !== 'settings/conflict' && targetMatches(finalCheck.value, field, target, true) && writeChangedState(finalCheck.value)) {
                         this.settle(field, intent, true);
                         return;
                     }

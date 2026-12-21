@@ -19,12 +19,24 @@ const PREAMBLE = 16
 function headerOf(archive) {
   const bytes = readFileSync(archive)
   if (bytes.length < PREAMBLE + 4) return undefined
-  const headerSize = bytes.readUInt32LE(12)
   const start = PREAMBLE
-  const end = start + headerSize
-  if (end > bytes.length) return undefined
+  const pickleSize = bytes.readUInt32LE(4)
+  const declaredStringLength = bytes.readUInt32LE(12)
+  let base
+  if (pickleSize === 0) {
+    // Legacy simplified fixtures wrote only the JSON length at offset 12.
+    base = start + declaredStringLength
+  } else {
+    // Chromium Pickle: offset 4 is the complete header-pickle size starting at
+    // offset 8 (including alignment padding after the JSON string).
+    if (pickleSize < 8) return undefined
+    base = 8 + pickleSize
+  }
+  if (base < start || base > bytes.length || declaredStringLength > base - start) return undefined
+  let textEnd = base
+  while (textEnd > start && bytes[textEnd - 1] <= 0x20) textEnd -= 1
   try {
-    return { tree: JSON.parse(bytes.subarray(start, end).toString('utf8')), base: end, bytes }
+    return { tree: JSON.parse(bytes.subarray(start, textEnd).toString('utf8')), base, bytes }
   } catch {
     return undefined
   }

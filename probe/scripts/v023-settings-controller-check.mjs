@@ -873,6 +873,27 @@ const proofValidator = (snapshot, target, baseline, proof, state) => {
       { calls: baseHost.calls.map(c => c.ops), err: out.errors, snap: out.snapshot, pending: out.pending })
     ctl.dispose()
   }
+  for (const retry of [false, true]) for (const eventFirst of [false, true]) {
+    // R5 residual: an explicit settings/conflict never proves /A applied even if readback equals /A; queued /B is not authorized.
+    const host = cliEvidenceHost(baseState('/old', '/old', '/base', 'explicit'))
+    const ctl = new SettingsController(host, { ns: host.ns, getCatalog: () => ['a'] })
+    await ctl.start(); ctl.editCli('/A'); ctl.commitCli(); await waitFor(() => host.pending.length === 1)
+    if (retry) {
+      host.bump(); host.pending[0].resolve({ ok: false, error: { code: 'settings/conflict' } })
+      await waitFor(() => host.pending.length === 2)
+    }
+    ctl.editCli('/B'); ctl.commitCli()
+    host.external({ ...baseState('/A', '/A', '/base', 'explicit'), writable: true })
+    if (eventFirst) ctl.acceptExternal(host.snapshot())
+    host.pending.at(-1).resolve({ ok: false, error: { code: 'settings/conflict' } })
+    await waitFor(() => !ctl.getState().busy)
+    const out = ctl.getState(); const ops = host.calls.map(c => c.ops[0].op === 'unset' ? null : c.ops[0].value)
+    check(JSON.stringify(ops) === JSON.stringify(Array(retry ? 2 : 1).fill('/A')) && out.errors.cli !== undefined
+      && out.snapshot?.value?.codexBin === '/A' && out.pending.cli !== true && out.optimistic.cli === undefined,
+      `R5 ${retry ? 'retry' : 'first'} explicit conflict at external /A never authorizes queued /B (${eventFirst ? 'event-first' : 'no-event'})`,
+      { ops, err: out.errors, snap: out.snapshot, pending: out.pending, optimistic: out.optimistic })
+    ctl.dispose()
+  }
   {
     const changedBase = { ns: 'llm-codex-cli', revision: 2, writable: true, ...baseState('/base', '/base', '/new-base', 'explicit') }
     const explicitOther = { ns: 'llm-codex-cli', revision: 2, writable: true, ...baseState('/base', '/other', '/base', 'explicit') }
