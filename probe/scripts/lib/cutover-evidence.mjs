@@ -145,7 +145,7 @@ export function assessCutoverEvidence(ev) {
       if (t.outcome === 'rejected' && t.configChanged !== false) unknown.push('rejected-write-missing-or-true-config-unchanged')
       const fieldInvalid = writeFieldInvalid(t)
       if (fieldInvalid) unknown.push('write-invalid-field-type')
-      if (t.outcome === 'ok' && (fieldInvalid || writeFailureSet(t))) {
+      if (t.outcome === 'ok' && (fieldInvalid || writeFailureSet(t) || t.policyRejected === true)) {
         invalidOutcomeOk.add(t)
         unknown.push('write-failure-contradicts-success')
         if (t.generation === 'new') invalidNewWrites.add(t)
