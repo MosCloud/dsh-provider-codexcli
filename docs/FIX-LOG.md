@@ -4,6 +4,10 @@
 
 ## Unreleased 审查修复
 
+### PR #23 第四轮独立复核补修（S2 默认包根入口）
+
+- 独立交叉复核发现：当受支持包 manifest 同时缺少有效 `main` 与非空 `exports` 根时，Node 按包根 `index.js` 解析；旧 `runtimeDeclarationTargets` 不产生该默认入口，A 的 `dsh-llm/index.js → B` 可绕过。现仅在该默认文件存在时纳入同一物理归属校验（ASAR/unpacked/separate一致），空/空白 `main` 视作无有效 main；无默认文件时锁定 `lib/index.js` 仍校验。新增同源 index.js 正控、无 main/exports 链接 B 负控、空 main fallback 链接 B 负控；source probe **112 PASS / 0 FAIL**。
+
 ### PR #23 第四轮复核修复（S3 policyRejected 成功写入矛盾）
 
 - **S3**：独立复核发现成功新写同时携带 `policyRejected:true`（即使 `outcome:'ok'`、`status:200`、`ok:true`、`configChanged:true`，或仅带该标记）仍得到三项 PASS。修复仅在既有成功写入矛盾条件纳入 `t.policyRejected === true`：`outcome:'ok' && (fieldInvalid || writeFailureSet(t) || t.policyRejected === true)`，复用现有 `invalidOutcomeOk`/`invalidNewWrites` 路径与 `write-failure-contradicts-success` 原因，不另建平行判定器。先加探针再在 f1f9563 记录红灯：**118 PASS / 4 FAIL**（新 `policyRejected:true` 叠 200/ok/configChanged 与仅 flag 两组各失败 verdict/gate 与 containment 两条断言）；修复后 **122 PASS / 0 FAIL**。`policyRejected` 缺省或 false 仍 PASS；null/字符串继续 `write-invalid-field-type` 拒绝；未授权新写（`explicitUserAction:false`）叠加该矛盾仍 `MIXED_VERSION_RISK`/OPEN/gate BLOCKED/containment FAIL（风险优先不被 UNKNOWN 掩盖）；旧代明确策略拒绝、409/503/临时错误与旧格式正控保持。`repro/s3.mjs` 复跑 `new flag true`/`new flag only` 均为 `UNKNOWN/BLOCKED` 且 reasons 含 `write-failure-contradicts-success`，其余旧正负控不变；`npm run typecheck`、`git diff --check`、`npm run verify -- --offline` 通过。仅离线合成夹具，无真实 cutover/模型调用。

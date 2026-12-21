@@ -61,7 +61,7 @@ function expandProvableEntry(raw, resources, realBin) {
   return candidate
 }
 function withinPath(root, path) { return path === root || path.startsWith(`${root.replace(/\/+$/, '')}/`) }
-function runtimeDeclarationTargets(name, manifest) {
+function runtimeDeclarationTargets(name, manifest, packageRoot) {
   const targets = []
   const addString = value => { if (typeof value === 'string' && !value.includes('*')) targets.push(value) }
   const unprovable = what => { throw new DshSourceError(`host package ${name} manifest declares an unprovable ${what} runtime shape`, 'unprovable-entry') }
@@ -69,7 +69,7 @@ function runtimeDeclarationTargets(name, manifest) {
   else if (manifest.bin !== null && typeof manifest.bin === 'object' && !Array.isArray(manifest.bin)) {
     for (const value of Object.values(manifest.bin)) addString(value)
   }
-  if (typeof manifest.main === 'string') addString(manifest.main)
+  if (typeof manifest.main === 'string' && manifest.main.trim().length > 0) addString(manifest.main)
   const collect = (value, kind) => {
     if (typeof value === 'string') { addString(value); return }
     if (Array.isArray(value)) {
@@ -93,6 +93,11 @@ function runtimeDeclarationTargets(name, manifest) {
     else if (!keys.some(key => key.startsWith('.'))) collect(exp, 'exports root')
     if (name === 'dsh' && Object.hasOwn(exp, './lib/bin.js')) collect(exp['./lib/bin.js'], 'exports ./lib/bin.js mapping')
   } else if (exp !== undefined) unprovable('exports root')
+  // With neither a runtime exports root nor a non-empty main, Node resolves the
+  // package root to ./index.js. If that file exists it is an actual runtime entry
+  // and must be owned by this package just like the locked/manifest entries.
+  const hasRuntimeMain = typeof manifest.main === 'string' && manifest.main.trim().length > 0
+  if (manifest.exports === undefined && !hasRuntimeMain && virtualExists(join(packageRoot, 'index.js'))) addString('index.js')
   return [...new Set(targets)]
 }
 function proveRuntimeEntry(name, packageRoot, target) {
@@ -128,7 +133,7 @@ function proveRuntimeEntry(name, packageRoot, target) {
 }
 function proveHostRuntimeEntries(name, manifest, modulesRoot) {
   const packageRoot = join(modulesRoot, name)
-  const targets = [...new Set([...(HOST_RUNTIME_ENTRIES[name] ?? []), ...runtimeDeclarationTargets(name, manifest)])]
+  const targets = [...new Set([...(HOST_RUNTIME_ENTRIES[name] ?? []), ...runtimeDeclarationTargets(name, manifest, packageRoot)])]
   for (const target of targets) proveRuntimeEntry(name, packageRoot, target)
 }
 function ownedTemplateEntry(candidate, resources) {

@@ -359,6 +359,15 @@ ELECTRON_RUN_AS_NODE=1 exec "$executable" --expose-internals "$entry" "$@"
         rmSync(alt)
       }
       r4WithManifest('dsh-base', { exports: [{ default: 42 }] }, () => r4CheckReject('R4 exports root array with unprovable candidate shape rejected before execution', 'unprovable-entry'))
+      {
+        const rootIndex = join(r4PkgDir(r4a, 'dsh-llm'), 'index.js'); const bRootIndex = join(r4PkgDir(r4b, 'dsh-llm'), 'index.js'); const original = Buffer.from('export {}\n'); writeFileSync(rootIndex, original); writeFileSync(bRootIndex, 'export const B_INDEX_LOADED = true\n')
+        r4WithManifest('dsh-llm', {}, () => { clearOf(r4a, r4b); const same = r4Status(); check(same.status === 'accepted' && JSON.stringify(ranOf(r4a, r4b)) === '["exe S2-R4-A","cli S2-R4-A"]', 'R4 manifest without main/exports accepts same-package default index.js runtime entry', JSON.stringify({ status: same.status, ran: ranOf(r4a, r4b) })) })
+        rmSync(rootIndex); symlinkSync(join(r4PkgDir(r4b, 'dsh-llm'), 'index.js'), rootIndex)
+        r4WithManifest('dsh-llm', {}, () => r4CheckReject('R4 manifest without main/exports default index.js symlinked to B rejected mixed-source', 'mixed-source'))
+        rmSync(rootIndex); symlinkSync(join(r4PkgDir(r4b, 'dsh-llm'), 'index.js'), rootIndex)
+        r4WithManifest('dsh-llm', { main: '' }, () => r4CheckReject('R4 empty main falls back to package-root index.js symlinked to B rejected mixed-source', 'mixed-source'))
+        rmSync(rootIndex); rmSync(bRootIndex)
+      }
       r4WithManifest('dsh-base', { exports: 42 }, () => r4CheckReject('R4 exports root scalar unprovable shape rejected before execution', 'unprovable-entry'))
       {
         const baseEnv = { ...process.env, DSH_BIN: r4a.bin }; delete baseEnv.DSH_INSTALL_DIR
