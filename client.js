@@ -539,13 +539,7 @@ class SettingsController {
                 this.setError(field, 'external-edit');
             }
         }
-        if (this.cliDraftValue !== undefined && cliChanged && this.pending.cli === true && this.cliDraftCommitted !== true
-            && this.cliBase !== undefined && !same('cli', cliStateKey(snapshot), this.cliBase)
-            && (this.cliDraftPredecessor === null || this.cliDraftPredecessor === undefined)) {
-            this.cliDraftInvalidated = true;
-            this.cliNeedsReconfirm = true;
-            this.setError('cli', 'external-edit');
-        }
+        this.invalidateIndependentCliDraft(snapshot);
         if (this.cliDraftValue !== undefined && !this.pending.cli && cliChanged) {
             this.clearCliDraft();
             this.setError('cli', 'external-edit');
@@ -583,6 +577,18 @@ class SettingsController {
                 this.clearError(field);
         }
     }
+    invalidateIndependentCliDraft(snapshot) {
+        if (this.cliDraftValue === undefined || this.pending.cli !== true || this.cliDraftCommitted === true)
+            return false;
+        if (!(this.cliDraftPredecessor === null || this.cliDraftPredecessor === undefined))
+            return false;
+        if (this.cliBase === undefined || same('cli', cliStateKey(snapshot), this.cliBase))
+            return false;
+        this.cliDraftInvalidated = true;
+        this.cliNeedsReconfirm = true;
+        this.setError('cli', 'external-edit');
+        return true;
+    }
     cancelForReadonly() {
         for (const intent of this.queue)
             if (intent.status === 'pending')
@@ -602,6 +608,7 @@ class SettingsController {
             this.cancelForReadonly();
             return false;
         }
+        this.invalidateIndependentCliDraft(snapshot);
         return true;
     }
     setProfile(target) { this.enqueue('profile', target); }
@@ -1387,6 +1394,7 @@ class SettingsController {
         if (this.admit(ack)) {
             this.snapshot = ack;
             this.invalidateStaleRetries(ack);
+            this.invalidateIndependentCliDraft(ack);
         }
         if (this.snapshot === undefined || cliStateKey(this.snapshot) !== cliStateKey(ack)) {
             this.failCliIntent(intent, 'external-edit');
@@ -1445,7 +1453,9 @@ class SettingsController {
             }
             intent.status = 'confirmed';
             const key = cliStateKey(latest);
-            this.cliBase = key;
+            const draftOwnedByIntent = this.cliDraftValue !== undefined && (this.cliDraftIntent === intent || this.cliDraftPredecessor === intent);
+            if (draftOwnedByIntent || this.cliDraftValue === undefined)
+                this.cliBase = key;
             for (const queued of this.queue)
                 if (queued.field === 'cli' && queued.predecessor === intent)
                     queued.baseline = key;
@@ -1453,10 +1463,11 @@ class SettingsController {
                 return;
             delete this.optimistic.cli;
             delete this.pending.cli;
-            this.clearError('cli');
+            if (this.cliDraftInvalidated !== true)
+                this.clearError('cli');
             if (this.cliDraftValue !== undefined && intent.target !== null && this.cliDraftValue.trim() === String(intent.target))
                 this.clearCliDraft();
-            else if (this.cliDraftValue !== undefined)
+            else if (draftOwnedByIntent)
                 this.cliBase = key;
             return;
         }

@@ -400,7 +400,11 @@ read-only states. The Profile switch, CLI input and model group carry per-instan
   CLI-write scenario, an uncommitted independent draft formed before that change
   keeps its text but becomes invalidated: neither
   ordinary blur nor an immediate Enter overwrites the newer source; the user must
-  edit again, which recaptures the current baseline. The committed current intent's
+  edit again, which recaptures the current baseline. The same invalidation applies
+  when the latest trusted snapshot arrives via a lost-ACK reconciliation read
+  (first attempt or conflict retry) or a writable ACK; when an older intent settles,
+  it does not advance an independent draft's baseline or clear its external-edit
+  error—only a draft that truly depends on that intent advances. The committed current intent's
   own matching `document-updated` event is not treated as an external edit. When an
   external third CLI value invalidates the displayed pending intent, the active intent
   becomes cancelled and its late success, explicit conflict, unknown receipt or

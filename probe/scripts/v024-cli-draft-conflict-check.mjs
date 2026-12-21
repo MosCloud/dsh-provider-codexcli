@@ -616,6 +616,52 @@ async function runR7ReactRetry(mode) {
  } finally { await ui.cleanup() }
 }
 for (const mode of ['set-retry-same', 'set-new-draft', 'set-empty', 'restore-retry-same', 'restore-new-draft', 'restore-empty', 'restore-whitespace', 'empty-target-retry-same']) await runR7ReactRetry(mode)
+// Step 7 B5-3 residual: reconciliation readbacks must invalidate an independent
+// draft when the latest Host source changed, and old settlement must not clear
+// that error or overwrite its baseline. models-only remains a positive control.
+async function runR7ReactLostAck({ retry, timing }) {
+ const s = new FakeSettings({ routes, models: ['a'], cli: '/old', base: { codexBin: '/base' }, user: { models: ['a'], codexBin: '/old' } })
+ const gateA = Promise.withResolvers(), entered = Promise.withResolvers()
+ let unsetCalls = 0
+ s.hook = { mutate(self, ns, ops, rev) {
+  if (ops[0]?.value === '/B') return self.doMutate(ns, ops, rev)
+  unsetCalls += 1
+  if (retry && unsetCalls === 1) return { ok: false, error: { code: 'settings/conflict' } }
+  entered.resolve(); return gateA.promise
+ } }
+ const ui = await mount({ settings: s, readCatalog: async () => view, settle: 30 })
+ const input = () => ui.query('input')
+ const ops = () => s.ops.map(row => row.ops[0].op === 'unset' ? 'unset' : row.ops[0].value)
+ const alert = () => ui.query('[data-dsh-cx-alert]')?.textContent ?? ''
+ const pull = async () => { const before = s.describes; await act(async () => { ui.emit('settings/document-updated', NS, s.revision); await new Promise(resolve => setTimeout(resolve, 20)) }); if (s.describes <= before) throw Error('no pull') }
+ try {
+  await ui.click(ui.query('[data-dsh-cx-cli-restore]')); await entered.promise
+  s.user.codexBin = '/base'; s.external({ codexBin: '/base' }); await pull()
+  await ui.type(input(), '/B')
+  if (timing === 'models') s.external({ models: ['b'] })
+  else { delete s.user.codexBin; delete s.user.models; s.value.codexBin = '/base'; s.value.models = ['a']; s.revision += 1 }
+  if (timing === 'event-first' || timing === 'models') await pull()
+  gateA.resolve({ ok: false, error: { code: 'gateway/internal' } }); await ui.tick(100)
+  if (timing === 'read-first') await pull()
+  const afterOld = { alert: alert(), input: input().value }
+  await ui.blur(input()); await ui.tick(80)
+  const final = { input: input().value, alert: alert(), pending: ui.text().includes('写入中…') }
+  const expectedOps = timing === 'models' ? [retry ? 'unset' : 'unset', ...(retry ? ['unset'] : []), '/B'] : (retry ? ['unset', 'unset'] : ['unset'])
+  const ok = timing === 'models'
+   ? JSON.stringify(ops()) === JSON.stringify(expectedOps) && s.value.codexBin === '/B' && final.input === '/B' && final.alert === '' && !final.pending
+   : JSON.stringify(ops()) === JSON.stringify(expectedOps) && s.value.codexBin === '/base' && !Object.hasOwn(s.user, 'codexBin')
+     && afterOld.alert !== '' && afterOld.input === '/B' && final.input === '/B' && final.alert !== '' && !final.pending
+  if (ok) passed += 1; else failed += 1
+  console.log(`${ok ? 'PASS' : 'FAIL'}  R7 React lost-ACK ${retry ? 'retry' : 'first'} ${timing}  ${JSON.stringify({ ops: ops(), expectedOps, afterOld, final, actual: s.value.codexBin, userBin: s.user.codexBin })}`)
+ } finally { gateA.resolve({ ok: false }); await ui.cleanup() }
+}
+for (const spec of [
+ { retry: false, timing: 'read-first' },
+ { retry: false, timing: 'event-first' },
+ { retry: false, timing: 'models' },
+ { retry: true, timing: 'read-first' },
+ { retry: true, timing: 'event-first' },
+]) await runR7ReactLostAck(spec)
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)
 console.log(`TOTAL ${passed + failed} PASSED ${passed} FAILED ${failed}`)
 process.exitCode = failed ? 1 : 0

@@ -218,6 +218,21 @@ function analyzeExplicitEntry(entry) {
     while (current !== undefined && ts.isParenthesizedExpression(current)) current = current.expression
     return current
   }
+  const isRequireCallee = callee => {
+    if (callee === undefined) return false
+    if (ts.isIdentifier(callee) && callee.text === 'require') return true
+    if (ts.isPropertyAccessExpression(callee) && callee.name.text === 'require') {
+      const object = unwrap(callee.expression)
+      return object !== undefined && ts.isIdentifier(object) && object.text === 'module'
+    }
+    if (ts.isElementAccessExpression(callee)) {
+      const object = unwrap(callee.expression)
+      const key = callee.argumentExpression
+      return object !== undefined && ts.isIdentifier(object) && object.text === 'module'
+        && key !== undefined && ts.isStringLiteralLike(key) && key.text === 'require'
+    }
+    return false
+  }
   const visit = node => {
     if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node))
       && node.moduleSpecifier !== undefined && ts.isStringLiteralLike(node.moduleSpecifier)) {
@@ -228,7 +243,7 @@ function analyzeExplicitEntry(entry) {
       const callee = unwrap(node.expression)
       if (argument !== undefined && ts.isStringLiteralLike(argument)) {
         if (callee !== undefined && callee.kind === ts.SyntaxKind.ImportKeyword) consider(argument.text, 'esm')
-        else if (callee !== undefined && ts.isIdentifier(callee) && callee.text === 'require') consider(argument.text, 'require')
+        else if (isRequireCallee(callee)) consider(argument.text, 'require')
       }
     }
     ts.forEachChild(node, visit)

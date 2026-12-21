@@ -560,13 +560,7 @@ export class SettingsController {
         this.cancelDependents(field); this.setError(field, 'external-edit')
       }
     }
-    if (this.cliDraftValue !== undefined && cliChanged && this.pending.cli === true && this.cliDraftCommitted !== true
-      && this.cliBase !== undefined && !same('cli', cliStateKey(snapshot), this.cliBase)
-      && (this.cliDraftPredecessor === null || this.cliDraftPredecessor === undefined)) {
-      this.cliDraftInvalidated = true
-      this.cliNeedsReconfirm = true
-      this.setError('cli', 'external-edit')
-    }
+    this.invalidateIndependentCliDraft(snapshot)
     if (this.cliDraftValue !== undefined && !this.pending.cli && cliChanged) {
       this.clearCliDraft()
       this.setError('cli', 'external-edit')
@@ -604,6 +598,17 @@ export class SettingsController {
       if (retry !== undefined && (field === 'cli' ? !same('cli', retry.baseline, cliStateKey(snapshot)) : !same(field, retry.baseline, valueOf(snapshot, field)))) this.clearError(field)
     }
   }
+  /** Latest trusted snapshots (event, reconciliation read or ACK) invalidate an
+   * independent uncommitted draft whose formation baseline no longer matches. */
+  private invalidateIndependentCliDraft(snapshot: SettingsSnapshot): boolean {
+    if (this.cliDraftValue === undefined || this.pending.cli !== true || this.cliDraftCommitted === true) return false
+    if (!(this.cliDraftPredecessor === null || this.cliDraftPredecessor === undefined)) return false
+    if (this.cliBase === undefined || same('cli', cliStateKey(snapshot), this.cliBase)) return false
+    this.cliDraftInvalidated = true
+    this.cliNeedsReconfirm = true
+    this.setError('cli', 'external-edit')
+    return true
+  }
   private cancelForReadonly(): void {
     for (const intent of this.queue) if (intent.status === 'pending') intent.status = 'cancelled'
     this.queue.length = 0
@@ -616,6 +621,7 @@ export class SettingsController {
     if (this.snapshot !== undefined && this.snapshot.writable !== snapshot.writable) this.authEpoch += 1
     this.snapshot = snapshot
     if (!snapshot.writable) { this.cancelForReadonly(); return false }
+    this.invalidateIndependentCliDraft(snapshot)
     return true
   }
 
@@ -1218,7 +1224,7 @@ export class SettingsController {
   private settleCliAck(intent: Intent, ack: SettingsSnapshot): void {
     if (!targetMatches(ack, 'cli', intent.target, true)) { this.reject('cli', intent, 'unexpected-response'); return }
     if (!ack.writable) { this.observeSnapshot(ack); this.reject('cli', intent, 'readonly'); return }
-    if (this.admit(ack)) { this.snapshot = ack; this.invalidateStaleRetries(ack) }
+    if (this.admit(ack)) { this.snapshot = ack; this.invalidateStaleRetries(ack); this.invalidateIndependentCliDraft(ack) }
     if (this.snapshot === undefined || cliStateKey(this.snapshot) !== cliStateKey(ack)) { this.failCliIntent(intent, 'external-edit'); return }
     this.settle('cli', intent, true)
   }
@@ -1264,14 +1270,16 @@ export class SettingsController {
       if (!targetMatches(latest, 'cli', intent.target, true)) { this.failCliIntent(intent, 'external-edit'); return }
       intent.status = 'confirmed'
       const key = cliStateKey(latest)
-      this.cliBase = key
+      const draftOwnedByIntent = this.cliDraftValue !== undefined && (this.cliDraftIntent === intent || this.cliDraftPredecessor === intent)
+      if (draftOwnedByIntent || this.cliDraftValue === undefined) this.cliBase = key
       // Only direct dependents of this confirmed intent advance. A->B->C must
       // wait for B's own confirmation before C becomes eligible.
       for (const queued of this.queue) if (queued.field === 'cli' && queued.predecessor === intent) queued.baseline = key
       if (this.generation.cli !== intent.generation) return
-      delete this.optimistic.cli; delete this.pending.cli; this.clearError('cli')
+      delete this.optimistic.cli; delete this.pending.cli
+      if (this.cliDraftInvalidated !== true) this.clearError('cli')
       if (this.cliDraftValue !== undefined && intent.target !== null && this.cliDraftValue.trim() === String(intent.target)) this.clearCliDraft()
-      else if (this.cliDraftValue !== undefined) this.cliBase = key
+      else if (draftOwnedByIntent) this.cliBase = key
       return
     }
     if (this.generation[field] !== intent.generation) return

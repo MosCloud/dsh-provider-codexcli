@@ -577,6 +577,9 @@ ELECTRON_RUN_AS_NODE=1 exec "$executable" --expose-internals "$entry" "$@"
             ['literal require', `#!/usr/bin/env node\nconst { runCli } = require('@deepseek-ai/dsh/lib/bin.js')\nrunCli()\n`, explicitRequireEntry],
             ['parenthesized require argument', `#!/usr/bin/env node\nconst { runCli } = require(('@deepseek-ai/dsh/lib/bin.js'))\nrunCli()\n`, explicitRequireEntry],
             ['parenthesized require callee', `#!/usr/bin/env node\nconst { runCli } = (require)('@deepseek-ai/dsh/lib/bin.js')\nrunCli()\n`, explicitRequireEntry],
+            ['module.require member call', `#!/usr/bin/env node\nconst { runCli } = module.require('@deepseek-ai/dsh/lib/bin.js')\nrunCli()\n`, explicitRequireEntry],
+            ['module computed require member call', `#!/usr/bin/env node\nconst { runCli } = module['require']('@deepseek-ai/dsh/lib/bin.js')\nrunCli()\n`, explicitRequireEntry],
+            ['parenthesized module.require member call', `#!/usr/bin/env node\nconst { runCli } = (module.require)('@deepseek-ai/dsh/lib/bin.js')\nrunCli()\n`, explicitRequireEntry],
           ]
           for (const [label, source, path] of variants) {
             writeExplicit(path, source)
@@ -596,6 +599,10 @@ ELECTRON_RUN_AS_NODE=1 exec "$executable" --expose-internals "$entry" "$@"
           clearOf(na, nb)
           const ordinary = explicitStatus(explicitEntry)
           check(ordinary.status === 'accepted' && ranOf(na, nb).length === 0, 'R7 ordinary explicit JS entry without known dsh import is not rejected by Desktop dependency contract', JSON.stringify({ status: ordinary.status, ran: ranOf(na, nb) }))
+          writeExplicit(explicitRequireEntry, `#!/usr/bin/env node\nmodule.require('node:fs')\nconsole.log(${JSON.stringify(ver)})\n`)
+          clearOf(na, nb)
+          const ordinaryRequire = explicitStatus(explicitRequireEntry)
+          check(ordinaryRequire.status === 'accepted' && ranOf(na, nb).length === 0, 'R7 ordinary module.require of an unrelated module is not rejected', JSON.stringify({ status: ordinaryRequire.status, ran: ranOf(na, nb) }))
           rmSync(join(nearDir, 'dsh'))
         }
       }

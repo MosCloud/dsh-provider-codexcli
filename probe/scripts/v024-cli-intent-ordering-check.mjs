@@ -939,6 +939,71 @@ for (const mode of ['set-new-draft', 'set-empty', 'restore-new-draft', 'restore-
   check(result.ok, `R7 retry target contract ${mode}`, JSON.stringify(result))
 }
 
+// Step 7 B5-3 residual: lost-ACK reconciliation (first attempt or conflict retry)
+// is another latest-snapshot update and must invalidate an independent draft whose
+// formation baseline changed by source, without overwriting its baseline/error.
+async function runLostAckDraftCase({ retry, timing }) {
+  let rev = 1, state = fullState({ value: { codexBin: '/old', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/old' })
+  const calls = [], pending = []
+  const snapshot = () => ({ ns: NS, revision: rev, ...structuredClone(state), value: structuredClone(state.value) })
+  const host = {
+    async describe() { return { ok: true, value: snapshot() } },
+    mutate(_ns, ops) {
+      calls.push(ops[0].op === 'unset' ? 'unset' : ops[0].value)
+      if (retry && calls.length === 1) return Promise.resolve({ ok: false, error: { code: 'settings/conflict' } })
+      return new Promise(resolve => pending.push({ resolve }))
+    },
+  }
+  const ctl = new SettingsController(host, { ns: NS })
+  await ctl.start(); ctl.restoreCliInherited(); await waitFor(() => pending.length === 1, 250)
+  const explicitBase = fullState({ value: { codexBin: '/base', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/base' })
+  rev = 2; state = structuredClone(explicitBase); ctl.acceptExternal(snapshot())
+  ctl.editCli('/B')
+  if (timing === 'models') {
+    rev = 3; state = structuredClone({ ...explicitBase, value: { ...explicitBase.value, models: ['b'] } })
+  } else {
+    rev = 3; state = inheritedBaseState(['a'])
+  }
+  if (timing === 'event-first' || timing === 'models') ctl.acceptExternal(snapshot())
+  pending[0].resolve({ ok: false, error: { code: 'gateway/internal' } })
+  await waitFor(() => !ctl.getState().busy, 300)
+  if (timing === 'read-first') ctl.acceptExternal(snapshot())
+  const afterOld = ctl.getState()
+  const oldTerminal = !afterOld.pending.cli && afterOld.errors.cli !== undefined
+  ctl.commitCli(false)
+  if (timing === 'models') {
+    const bDispatched = await waitFor(() => pending.length === 2, 250)
+    if (bDispatched) {
+      rev = 4; state = fullState({ value: { codexBin: '/B', models: ['b'], injectThirdPartyProfile: false }, userCodexBin: '/B' })
+      pending[1].resolve({ ok: true, value: snapshot() })
+    }
+    await ctl.whenIdle()
+    const out = ctl.getState()
+    const expected = retry ? ['unset', 'unset', '/B'] : ['unset', '/B']
+    const ok = bDispatched && JSON.stringify(calls) === JSON.stringify(expected) && out.snapshot?.value?.codexBin === '/B' && out.errors.cli === undefined && out.cliDraft === undefined && out.pending.cli !== true
+    ctl.dispose()
+    return { ok, calls, bDispatched, afterOldErr: afterOld.errors.cli?.code, final: out.snapshot?.value?.codexBin, err: out.errors }
+  }
+  await new Promise(resolve => setTimeout(resolve, 30))
+  const out = ctl.getState()
+  const expectedCalls = retry ? ['unset', 'unset'] : ['unset']
+  const ok = oldTerminal && afterOld.cliDraft === '/B' && afterOld.errors.cli?.code === 'external-edit'
+    && JSON.stringify(calls) === JSON.stringify(expectedCalls) && pending.length === 1
+    && out.snapshot?.cliOrigin === 'unset' && out.errors.cli?.code === 'external-edit' && out.cliDraft === '/B' && out.pending.cli !== true
+  ctl.dispose()
+  return { ok, calls, afterOldErr: afterOld.errors.cli?.code, finalOrigin: out.snapshot?.cliOrigin, err: out.errors, draft: out.cliDraft, pending: out.pending }
+}
+for (const spec of [
+  { retry: false, timing: 'read-first' },
+  { retry: false, timing: 'event-first' },
+  { retry: false, timing: 'models' },
+  { retry: true, timing: 'read-first' },
+  { retry: true, timing: 'event-first' },
+]) {
+  const result = await runLostAckDraftCase(spec)
+  check(result.ok, `R7 lost-ACK ${spec.retry ? 'retry' : 'first'} ${spec.timing} preserves independent draft baseline`, JSON.stringify(result))
+}
+
 // Reauthorization before the old ACK arrives: old intent is canceled at revoke
 // and must not become the predecessor of a new intent in the new auth epoch.
 {
