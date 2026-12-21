@@ -466,6 +466,7 @@ export class SettingsController {
   private cliNeedsReconfirm = false
   private cliDraftInvalidated = false
   private cliDraftCommitted = false
+  private confirmedCliRestores = 0
   private authEpoch = 0
   private readonly now: () => number
 
@@ -474,6 +475,8 @@ export class SettingsController {
   }
 
   get epoch(): number { return this.epochValue }
+  /** Monotonic count of CLI restore intents confirmed by a host ACK/readback. */
+  get cliRestoreSerial(): number { return this.confirmedCliRestores }
   getState(): ControllerState {
     return {
       status: this.status,
@@ -802,6 +805,13 @@ export class SettingsController {
     if (targetMatches(this.snapshot, 'cli', target) && !this.pending.cli) { this.clearCliDraft(); this.clearError('cli'); this.notify(); return }
     this.enqueue('cli', target)
   }
+  /** Discard an unsaved local CLI draft without writing or changing inheritance. */
+  cancelCliDraft(): void {
+    if (this.disposed || this.status !== 'ready' || this.cliDraftValue === undefined) return
+    this.clearCliDraft()
+    if (this.errors.cli?.code === 'external-edit') this.clearError('cli')
+    this.notify()
+  }
   /** Restore inheritance explicitly via unset, distinct from an empty string override. */
   restoreCliInherited(): void {
     if (this.disposed || this.status !== 'ready' || !this.snapshot?.writable) return
@@ -1031,7 +1041,7 @@ export class SettingsController {
       if (this.options.validateModelsAsync !== undefined) {
         let live: boolean | string
         try { live = await this.options.validateModelsAsync(reply.value, Array.isArray(target) ? target as string[] : [], intent.baseline, intent.proof) }
-        catch { live = 'models-context-changed' }
+        catch { live = 'models-read-failed' }
         if (this.disposed || this.epochValue !== epoch || authEpoch !== this.authEpoch || (intent.field === 'cli' && intent.status !== 'pending')) return
         if (live !== true) { this.reject(field, intent, typeof live === 'string' ? live : 'models-context-changed'); return }
       }
@@ -1121,7 +1131,7 @@ export class SettingsController {
         if (this.options.validateModelsAsync !== undefined) {
           let live: boolean | string
           try { live = await this.options.validateModelsAsync(check.value, Array.isArray(target) ? target as string[] : [], intent.baseline, intent.proof) }
-          catch { live = 'models-context-changed' }
+          catch { live = 'models-read-failed' }
           if (this.disposed || this.epochValue !== epoch || authEpoch !== this.authEpoch || (intent.field === 'cli' && intent.status !== 'pending')) return
           if (live !== true) { this.reject(field, intent, typeof live === 'string' ? live : 'models-context-changed'); return }
         }
@@ -1296,6 +1306,7 @@ export class SettingsController {
       const latest = this.snapshot
       if (!targetMatches(latest, 'cli', intent.target, true)) { this.failCliIntent(intent, 'external-edit'); return }
       intent.status = 'confirmed'
+      if (intent.target === null) this.confirmedCliRestores += 1
       const key = cliStateKey(latest)
       const draftOwnedByIntent = this.cliDraftValue !== undefined && (this.cliDraftIntent === intent || this.cliDraftPredecessor === intent)
       const draftSubmittedByIntent = this.cliDraftIntent === intent
