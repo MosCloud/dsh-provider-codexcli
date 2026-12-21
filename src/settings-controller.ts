@@ -925,6 +925,12 @@ export class SettingsController {
     // was formed. A newer revision acquired by re-reading is not permission to
     // overwrite a same-field external change.
     const baselineMatches = same(field, intent.baseline, base)
+    // Explicit host rejections never prove this dispatched write applied. Only
+    // unknown/lost ACKs (or non-rejection carrier failures) may reconcile from a
+    // changed field readback, on the first attempt or on a conflict retry.
+    const explicitWriteReject = (failureCode: string | undefined): boolean =>
+      failureCode === 'settings/rejected' || failureCode === 'settings/conflict'
+      || failureCode === 'settings/forbidden' || failureCode === 'settings/missing-namespace' || failureCode === 'settings/invalid-revision'
     if (!baselineMatches && !targetMatches(reply.value, field, target)) {
       this.reject(field, intent, 'external-edit'); return
     }
@@ -967,7 +973,7 @@ export class SettingsController {
         // readback (possibly written by another client) now equals our target.
         // Only unknown/lost ACKs or non-conflict carrier failures may reconcile
         // a sufficiently changed field as our applied write.
-        if (code !== 'settings/conflict' && writeChangedState(check.value)) { this.settle(field, intent, true); return }
+        if (!explicitWriteReject(code) && writeChangedState(check.value)) { this.settle(field, intent, true); return }
         this.reject(field, intent, code === 'settings/conflict' ? 'conflict' : 'uncertain'); return
       }
       if (code !== 'settings/conflict' || this.generation[field] !== generation
@@ -1007,12 +1013,13 @@ export class SettingsController {
       const retryCode = retried.ok ? 'uncertain' : ((retried as { readonly error?: { readonly code?: string } }).error?.code ?? 'uncertain')
       if (finalCheck.ok && this.admit(finalCheck.value)) {
         this.snapshot = finalCheck.value; this.invalidateStaleRetries(finalCheck.value)
-        if (retryCode !== 'settings/conflict' && targetMatches(finalCheck.value, field, target, true) && writeChangedState(finalCheck.value)) {
+        if (!explicitWriteReject(retryCode) && targetMatches(finalCheck.value, field, target, true) && writeChangedState(finalCheck.value)) {
           this.settle(field, intent, true)
           return
         }
       }
-      this.reject(field, intent, retryCode === 'settings/rejected' ? 'settings/rejected' : retryCode === 'settings/conflict' ? 'conflict' : 'uncertain'); return
+      this.reject(field, intent, retryCode === 'settings/conflict' ? 'conflict'
+        : retryCode === 'settings/rejected' || retryCode === 'settings/forbidden' || retryCode === 'settings/missing-namespace' || retryCode === 'settings/invalid-revision' ? retryCode : 'uncertain'); return
     }
     const failure = result as { readonly error?: { readonly code?: string; readonly message?: string } }
     this.reject(field, intent, failure.error?.code ?? 'rejected', failure.error?.message)

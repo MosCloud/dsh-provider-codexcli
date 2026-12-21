@@ -1005,6 +1005,8 @@ class SettingsController {
             const base = field === 'cli' ? cliStateKey(reply.value) : valueOf(reply.value, field);
             const writeChangedState = (snapshot) => !same(field, base, field === 'cli' ? cliStateKey(snapshot) : valueOf(snapshot, field));
             const baselineMatches = same(field, intent.baseline, base);
+            const explicitWriteReject = (failureCode) => failureCode === 'settings/rejected' || failureCode === 'settings/conflict'
+                || failureCode === 'settings/forbidden' || failureCode === 'settings/missing-namespace' || failureCode === 'settings/invalid-revision';
             if (!baselineMatches && !targetMatches(reply.value, field, target)) {
                 this.reject(field, intent, 'external-edit');
                 return;
@@ -1061,7 +1063,7 @@ class SettingsController {
                 this.snapshot = check.value;
                 this.invalidateStaleRetries(check.value);
                 if (targetMatches(check.value, field, target, true)) {
-                    if (code !== 'settings/conflict' && writeChangedState(check.value)) {
+                    if (!explicitWriteReject(code) && writeChangedState(check.value)) {
                         this.settle(field, intent, true);
                         return;
                     }
@@ -1130,12 +1132,13 @@ class SettingsController {
                 if (finalCheck.ok && this.admit(finalCheck.value)) {
                     this.snapshot = finalCheck.value;
                     this.invalidateStaleRetries(finalCheck.value);
-                    if (retryCode !== 'settings/conflict' && targetMatches(finalCheck.value, field, target, true) && writeChangedState(finalCheck.value)) {
+                    if (!explicitWriteReject(retryCode) && targetMatches(finalCheck.value, field, target, true) && writeChangedState(finalCheck.value)) {
                         this.settle(field, intent, true);
                         return;
                     }
                 }
-                this.reject(field, intent, retryCode === 'settings/rejected' ? 'settings/rejected' : retryCode === 'settings/conflict' ? 'conflict' : 'uncertain');
+                this.reject(field, intent, retryCode === 'settings/conflict' ? 'conflict'
+                    : retryCode === 'settings/rejected' || retryCode === 'settings/forbidden' || retryCode === 'settings/missing-namespace' || retryCode === 'settings/invalid-revision' ? retryCode : 'uncertain');
                 return;
             }
             const failure = result;
