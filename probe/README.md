@@ -38,7 +38,7 @@ v012-context-projection-check.mjs  projected history/route+subagent contracts, d
 ```
 v020-agent-route-check.mjs        route registration and fixed-tool surface
 v020-agent-answer-check.mjs       answer selection, activity sink and usage delivery
-v020-agent-activity-check.mjs     summary normalization, persistence and Remote authorization
+v020-agent-activity-check.mjs     summary normalization, persistence and Remote authorization (incl. real uninjected plugin-scope Context)
 v020-agent-integration-check.mjs  isolated real host + fake CLI integration (requires host layer)
 v020-agent-ui-check.mjs           agent UI presentation states
 
