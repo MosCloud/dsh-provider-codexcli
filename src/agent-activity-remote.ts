@@ -60,9 +60,11 @@ export class AgentActivityRemote extends TypertRemoteService {
     peerSignal?.throwIfAborted()
     // A replaced/unmounted store is never read through the old reference.
     if (this.store() !== store) return emptyActivityView()
-    const ctx = this.ctx as unknown as { invocation?: unknown; remoteAccess?: { allows(resource: { kind: 'session'; id: SessionId }): boolean }; get?: (name: string) => unknown }
+    const ctx = this.ctx as unknown as { invocation?: unknown; get?: (name: string) => unknown }
     if (ctx.invocation !== undefined) {
-      const access = ctx.remoteAccess ?? ctx.get?.('remoteAccess') as { allows?: (resource: { kind: 'session'; id: SessionId }) => boolean } | undefined
+      // Read through Context.get: this plugin does not declare a remoteAccess
+      // inject, and Cordis rejects direct property access on an uninjected ctx.
+      const access = ctx.get?.('remoteAccess') as { allows?: (resource: { kind: 'session'; id: SessionId }) => boolean } | undefined
       if (access === undefined || typeof access.allows !== 'function' || access.allows({ kind: 'session', id: sessionId as SessionId }) !== true) {
         throw new RemoteError('remote-access/denied', 'remote access: codexCliAgentActivity/read: access denied (policy-failed)', { action: 'codexCliAgentActivity/read', reason: 'policy-failed' })
       }

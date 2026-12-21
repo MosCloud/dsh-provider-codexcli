@@ -243,6 +243,45 @@ let noPolicyCode
 try { await invokeRead(guest, 'session-a') } catch (error) { noPolicyCode = error?.code }
 check(noPolicyCode === 'remote-access/denied', 'Gateway denies guest after policy removal', String(noPolicyCode))
 
+// Regression: the real Host constructs AgentActivityRemote from a plugin
+// context that does not inject remoteAccess. Reading remoteAccess directly on
+// that context throws "cannot get property remoteAccess without inject";
+// authorization must use Context.get and still allow/deny the same way.
+{
+  const pluginHost = new Context()
+  await pluginHost.plugin(TypertRegistry)
+  await pluginHost.plugin(RemoteAccess)
+  await pluginHost.plugin(Gateway, {})
+  const pluginAccess = pluginHost.get('remoteAccess')
+  const removePluginPolicy = pluginAccess.registerPolicy('plugin_guest', {
+    bindings: () => [{
+      role: { name: 'activity-reader', resource: 'session', actions: ['codexCliAgentActivity/read'] },
+      resource: { kind: 'session', id: 'session-a' },
+    }],
+  })
+  await pluginHost.plugin({
+    name: 'v024-activity-remote-plugin-fixture',
+    apply: scope => { new AgentActivityRemote(scope, () => remoteStore) },
+  })
+  const pluginGateway = pluginHost.get('typertGateway')
+  const pluginPeer = (id, principal) => ({
+    id, ctx: pluginHost, principal, signal: new AbortController().signal, interactions: 'none', dispose: async () => {},
+  })
+  const invokePluginRead = (person, sessionId) => pluginGateway.invoke({
+    namespace: 'codexCliAgentActivity', method: 'read', args: { request: { sessionId } }, peer: person,
+  })
+  const pluginOwner = await invokePluginRead(pluginPeer('plugin-owner', { kind: 'owner' }), 'session-a')
+  check(pluginOwner.available === true && pluginOwner.turns[0].sessionId === 'session-a',
+    'Gateway allows owner read from an uninjected plugin Context')
+  const pluginGuest = await invokePluginRead(pluginPeer('plugin-guest', { kind: 'plugin_guest' }), 'session-a')
+  check(pluginGuest.available === true && pluginGuest.turns[0].sessionId === 'session-a',
+    'Gateway allows bound guest read from an uninjected plugin Context')
+  let pluginDenied
+  try { await invokePluginRead(pluginPeer('plugin-guest-denied', { kind: 'plugin_guest' }), 'session-b') } catch (error) { pluginDenied = error?.code }
+  check(pluginDenied === 'remote-access/denied', 'Gateway still denies an unbound session from an uninjected plugin Context', String(pluginDenied))
+  removePluginPolicy()
+}
+
 rmSync(dir, { recursive: true, force: true })
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)
 process.exitCode = failed === 0 ? 0 : 1

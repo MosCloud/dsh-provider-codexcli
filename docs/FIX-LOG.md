@@ -4,6 +4,12 @@
 
 ## Unreleased 审查修复
 
+### 子 Agent 活动摘要 Remote 授权读取修复
+
+- **根因**：桌面渲染进程调用 `codexCliAgentActivity/read` 返回 `gateway/internal`，真实错误为 `cannot get property "remoteAccess" without inject`。宿主 `src/agent-activity-remote.ts` 直接读取 `ctx.remoteAccess`，但插件上下文未声明该 inject；Cordis 在属性读取时即抛错，`ctx.get("remoteAccess")` 兜底从未执行。
+- **修复**：仅通过 `ctx.get?.("remoteAccess")` 获取授权服务；保留 owner/bound guest 放行与未绑定 session 的 `remote-access/denied`。
+- **验证**：`v020-agent-activity-check` 新增真实 Cordis 插件子上下文回归，修前直接抛上述错误，修后 **33/33 PASS**；`v020-agent-ui-check` 26/26、`v024-activity-read-revoke-check` 5/5；typecheck/build/diff check 通过。
+
 ### 设置体验优化（PR #23 后独立维护项：模型按需校验 + CLI 四状态编辑）
 
 - **范围**：修复用户实机反馈的两项 UX：健康模型列表 5 秒后整体变灰不可操作；CLI“恢复继承”文案/布局含混。仅调整客户端展示/交互与目录校验时序，保留控制器 B5 写入/冲突/回读/草稿不变量；不调整 TTL 常量、不后台轮询、不重开历史 PR #23 缺陷。Astra Step 0–4 逐项 ACCEPTED。
