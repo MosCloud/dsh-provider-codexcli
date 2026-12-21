@@ -915,9 +915,7 @@ class SettingsController {
                     ensure();
                     if (!reply.ok || !this.admit(reply.value))
                         throw new Error('snapshot not admitted');
-                    if (!reply.value.writable)
-                        this.cancelForReadonly();
-                    this.snapshot = reply.value;
+                    this.observeSnapshot(reply.value);
                     this.invalidateStaleRetries(reply.value);
                     this.notify();
                     return reply.value;
@@ -938,9 +936,7 @@ class SettingsController {
                             if (reply.ok) {
                                 if (!this.admit(reply.value))
                                     return { ok: false, error: { code: 'settings/stale-response' } };
-                                if (!reply.value.writable)
-                                    this.cancelForReadonly();
-                                this.snapshot = reply.value;
+                                this.observeSnapshot(reply.value);
                                 this.invalidateStaleRetries(reply.value);
                                 this.notify();
                             }

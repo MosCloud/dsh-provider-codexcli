@@ -1280,6 +1280,79 @@ for (const mode of ['set-event-before-ack', 'set-ack-before-third', 'restore-eve
   check(result.ok, `R9 third value clears invalidated draft ${mode}`, JSON.stringify(result))
 }
 
+// Final closure: withExclusive legacy-model recovery uses io.describe/io.mutate
+// whose snapshot admission must share the same effective-change draft cleanup.
+async function runExclusiveLegacyThirdCase(mode) {
+  let rev = 1, state = fullState({ value: { codexBin: '/old', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/old' })
+  const pending = [], cliOps = [], allOps = []
+  let mutateBehavior
+  const snapshot = () => ({ ns: NS, revision: rev, ...structuredClone(state), value: structuredClone(state.value) })
+  const host = {
+    async describe() { return { ok: true, value: snapshot() } },
+    mutate(_ns, ops) {
+      const name = ops[0].op === 'unset' ? 'unset' : ops[0].path[0] === 'models' ? 'models' : ops[0].value
+      allOps.push(name); if (ops[0].path[0] === 'codexBin') cliOps.push(name)
+      if (mutateBehavior !== undefined) return mutateBehavior(ops)
+      return new Promise(resolve => pending.push({ resolve }))
+    },
+  }
+  const ctl = new SettingsController(host, { ns: NS })
+  await ctl.start(); ctl.restoreCliInherited(); const entered = await waitFor(() => pending.length === 1, 250)
+  rev = 2; state = inheritedBaseState(['a']); ctl.acceptExternal(snapshot())
+  ctl.editCli('/B')
+  rev = 3; state = fullState({ value: { codexBin: '/base', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/base', baseCodexBin: '/base' }); ctl.acceptExternal(snapshot())
+  pending[0].resolve({ ok: false, error: { code: 'settings/conflict' } })
+  const idleBefore = await waitFor(() => !ctl.getState().busy, 300)
+  const before = ctl.getState()
+  const beforeOk = idleBefore && before.cliDraft === '/B' && before.errors.cli?.code === 'external-edit' && ctl.cliDraftInvalidated === true
+  if (mode === 'pre-read') {
+    rev = 4; state = fullState({ value: { codexBin: '/third', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/third', baseCodexBin: '/base' })
+    await ctl.withExclusive(async io => { const current = await io.describe(); return current.value.codexBin })
+  } else if (mode === 'conflict') {
+    mutateBehavior = async ops => {
+      rev = 4; state = fullState({ value: { codexBin: '/third', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/third', baseCodexBin: '/base' })
+      return { ok: false, error: { code: 'settings/conflict' } }
+    }
+    await ctl.withExclusive(async io => {
+      const current = await io.describe()
+      const reply = await io.mutate([{ op: 'set', path: ['models'], value: ['a'] }], current.revision)
+      if (!reply.ok && reply.error?.code === 'settings/conflict') { try { await io.describe() } catch {} }
+      return reply
+    })
+  } else if (mode === 'same-effective') {
+    rev = 4; state = fullState({ value: { codexBin: '/base', models: ['b'], injectThirdPartyProfile: false }, userCodexBin: '/base', baseCodexBin: '/base' })
+    await ctl.withExclusive(async io => { const current = await io.describe(); return current.value.models })
+  } else {
+    mutateBehavior = async () => {
+      rev = 4; state = fullState({ value: { codexBin: '/third', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/third', baseCodexBin: '/base' })
+      return { ok: true, value: snapshot() }
+    }
+    await ctl.withExclusive(async io => {
+      const current = await io.describe()
+      return io.mutate([{ op: 'set', path: ['models'], value: ['a'] }], current.revision)
+    })
+  }
+  ctl.acceptExternal(snapshot())
+  let held = ctl.getState()
+  const heldOk = mode === 'same-effective'
+    ? held.cliDraft === '/B' && held.errors.cli?.code === 'external-edit' && held.snapshot?.value?.models?.join() === 'b'
+    : held.cliDraft === undefined && held.errors.cli?.code === 'external-edit' && held.snapshot?.value?.codexBin === '/third'
+  ctl.commitCli(false); ctl.commitCli(true); await new Promise(resolve => setTimeout(resolve, 30))
+  const out = ctl.getState()
+  const expectedCliOps = mode === 'same-effective' || mode === 'pre-read' ? ['unset'] : ['unset']
+  const expectedAllOps = mode === 'conflict' || mode === 'mutate-success' ? ['unset', 'models'] : ['unset']
+  const outOk = mode === 'same-effective'
+    ? out.cliDraft === '/B' && out.errors.cli?.code === 'external-edit' && out.pending.cli !== true
+    : out.cliDraft === undefined && out.errors.cli?.code === 'external-edit' && out.pending.cli !== true
+  const ok = entered && beforeOk && heldOk && outOk && JSON.stringify(cliOps) === JSON.stringify(expectedCliOps) && JSON.stringify(allOps) === JSON.stringify(expectedAllOps)
+  ctl.dispose()
+  return { ok, entered, beforeOk, heldOk, outOk, cliOps, allOps, heldDraft: held.cliDraft, heldErr: held.errors.cli?.code, finalDraft: out.cliDraft, finalErr: out.errors, finalValue: out.snapshot?.value?.codexBin, finalModels: out.snapshot?.value?.models }
+}
+for (const mode of ['pre-read', 'conflict', 'same-effective', 'mutate-success']) {
+  const result = await runExclusiveLegacyThirdCase(mode)
+  check(result.ok, `R10 exclusive legacy snapshot admission ${mode}`, JSON.stringify(result))
+}
+
 // Reauthorization before the old ACK arrives: old intent is canceled at revoke
 // and must not become the predecessor of a new intent in the new auth epoch.
 {

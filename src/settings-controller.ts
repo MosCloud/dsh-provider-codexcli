@@ -890,8 +890,7 @@ export class SettingsController {
           const reply = await this.host.describe()
           ensure()
           if (!reply.ok || !this.admit(reply.value)) throw new Error('snapshot not admitted')
-          if (!reply.value.writable) this.cancelForReadonly()
-          this.snapshot = reply.value; this.invalidateStaleRetries(reply.value); this.notify()
+          this.observeSnapshot(reply.value); this.invalidateStaleRetries(reply.value); this.notify()
           return reply.value
         }),
         mutate: async (ops, expectedRevision) => {
@@ -905,8 +904,7 @@ export class SettingsController {
           ensure()
           if (reply.ok) {
             if (!this.admit(reply.value)) return { ok: false, error: { code: 'settings/stale-response' } }
-            if (!reply.value.writable) this.cancelForReadonly()
-            this.snapshot = reply.value; this.invalidateStaleRetries(reply.value); this.notify()
+            this.observeSnapshot(reply.value); this.invalidateStaleRetries(reply.value); this.notify()
           }
           return reply
           }) } catch (error) { return { ok: false, error: { code: 'controller/exclusive-io', message: error instanceof Error ? error.message : String(error) } } }

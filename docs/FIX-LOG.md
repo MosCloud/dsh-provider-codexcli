@@ -4,6 +4,12 @@
 
 ## Unreleased 审查修复
 
+### PR #23 最终收口（ExclusiveIO 快照接纳复用 observeSnapshot）
+
+- **最终非阻断缺陷**：旧版模型记录恢复的 `withExclusive` 中，`io.describe()` 直接覆盖 `this.snapshot`，绕过 `observeSnapshot` 的失效独立草稿清理。当独占首次读取或真实 models 写入 `settings/conflict` 后的对账读取先取得真正 `/third` CLI 值、随后才收到同 revision 事件时，快照已相同，失效草稿仍遮蔽输入显示並保留 external-edit。属于低频展示一致性问题，无误写/配置损坏。
+- **最小修复**：`ExclusiveIO.describe()` 与成功 `ExclusiveIO.mutate()` 回执统一复用 `observeSnapshot(reply.value)`（保留 ensure/admit/独占租约/返回契约）；因此 `clearInvalidatedCliDraftForEffectiveChange`、`invalidateIndependentCliDraft`、readonly cancel 与 authEpoch 处理对所有可信快照入口一致；同 effective 的 models-only/来源变化继续保留失效草稿与错误。
+- **验证**：新增 controller R10 4 组（exclusive pre-read、真实 conflict 后 describe、同 effective 正控、mutate success 回执 third）——修前 183 总数 180 PASS/3 FAIL，修后 **183/183 PASS**；评审真实 rc.4 + React 脚本 `rc4-legacy-third.mjs` 四场景（event-first/pre-read/conflict/same-effective）从 2 PASS/2 FAIL 变为 **4 PASS/0 FAIL**（/tmp/r10-legacy-real.log）。变异：`describe` 退回直接赋值 → pre-read/conflict 2 FAIL；`mutate` 成功回执退回直接赋值 → mutate-success 1 FAIL。相关 controller 99、events 19、React draft 70、React UI 313、真实 conflict 32、inherit 19 保持；不扩大历史范围。
+
 ### PR #23 第九轮收尾修复（B5-3c 真正第三值清理、N5 普通模式负控、N6 文档口径）
 
 - **范围**：第九轮仅剩 B5-3c（P2 阻断）、N5（普通模式三条负控仅检查 exit 非零）、N6（FIX-LOG 混淆真实宿主与 React 口径）；S2-1a/N1/N2/B5-3a/3b 与 N3 延后均保持原结论，不重开范围。Step 0–3 经 Astra ACCEPTED；覆盖暂 43/5/2/3/0（`#D1b` 支持、`#05c` 部分）。
