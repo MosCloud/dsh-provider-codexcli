@@ -31,7 +31,18 @@ try {
   const asarFiles = {}; for (const pkg of ['dsh', 'dsh-llm', 'dsh-agent-preset', 'dsh-base', 'dsh-headless', 'dsh-sdk-protocol']) asarFiles[`dsh/node_modules/@deepseek-ai/${pkg}/package.json`] = JSON.stringify({ version: ver }); asarFiles['dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js'] = 'entry'
   const asarRes = join(T, 'AsarResources'); mkdirSync(join(asarRes, 'app.asar'), { recursive: true }); rmSync(join(asarRes, 'app.asar'), { recursive: true, force: true }); mkdirSync(asarRes, { recursive: true }); const asarPath = join(asarRes, 'app.asar'); makeAsar(asarPath, asarFiles); const aw = join(asarRes, 'runtime/cli/bin/dsh'); mkdirSync(dirname(aw), { recursive: true }); const fakeExec = join(T, 'MacOS/DeepSeek Harness'); mkdirSync(dirname(fakeExec), { recursive: true }); writeFileSync(fakeExec, `#!/bin/sh\necho ${ver}\n`); chmodSync(fakeExec, 0o755); writeFileSync(aw, `#!/bin/sh\n# dsh-purge cli entry begin\nresources="\${0%/*}/../../.."\nentry="$resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js"\n# dsh-purge cli entry end\nexecutable="$resources/../MacOS/DeepSeek Harness"\nELECTRON_RUN_AS_NODE=1 exec "$executable" --expose-internals "$entry" "$@"\n`); chmodSync(aw, 0o755)
   const ar = resolveDshRuntimeSource({ bin: aw, installDir: `${asarPath}/dsh`, expectedVersion: ver }); check(ar.layout === 'asar' && ar.installRoot === `${realpathSync(asarPath)}/dsh` && ar.entryRealpath.endsWith('/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js'), 'legal ASAR wrapper resolves virtual app.asar/dsh entry and paired virtual modules root', JSON.stringify({ layout: ar.layout, root: ar.installRoot, entry: ar.entryRealpath }))
-  check(errReason(() => resolveDshRuntimeSource({ bin: aw, installDir: `${asarPath}/other`, expectedVersion: ver })) === 'mixed-source', 'ASAR launcher paired root mismatch against declared virtual install root is refused') }
+  check(errReason(() => resolveDshRuntimeSource({ bin: aw, installDir: `${asarPath}/other`, expectedVersion: ver })) === 'mixed-source', 'ASAR launcher paired root mismatch against declared virtual install root is refused')
+  const asarLauncher = `#!/bin/sh\n# dsh-purge cli entry begin\nresources="\${0%/*}/../../.."\nentry="$resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js"\n# dsh-purge cli entry end\nexecutable="$resources/../MacOS/DeepSeek Harness"\nELECTRON_RUN_AS_NODE=1 exec "$executable" --expose-internals "$entry" "$@"\n`
+  const sameRes = join(T, 'AsarSameRes'); mkdirSync(sameRes, { recursive: true }); const sameAsarReal = join(sameRes, 'real.asar')
+  makeAsar(sameAsarReal, asarFiles); symlinkSync(sameAsarReal, join(sameRes, 'app.asar'))
+  const sameAw = join(sameRes, 'runtime/cli/bin/dsh'); mkdirSync(dirname(sameAw), { recursive: true }); writeFileSync(sameAw, asarLauncher); chmodSync(sameAw, 0o755)
+  const sameAr = resolveDshRuntimeSource({ bin: sameAw, installDir: `${sameRes}/app.asar/dsh`, expectedVersion: ver })
+  check(sameAr.layout === 'asar' && sameAr.installRoot === `${realpathSync(sameAsarReal)}/dsh` && sameAr.entryRealpath.startsWith(`${realpathSync(sameAsarReal)}/dsh/`), 'legal same-Resources app.asar symlink resolves canonical archive entry/root', JSON.stringify({ root: sameAr.installRoot, entry: sameAr.entryRealpath }))
+  const crossRes = join(T, 'AsarCrossRes'); mkdirSync(crossRes, { recursive: true }); symlinkSync(sameAsarReal, join(crossRes, 'app.asar'))
+  const crossAw = join(crossRes, 'runtime/cli/bin/dsh'); mkdirSync(dirname(crossAw), { recursive: true }); writeFileSync(crossAw, asarLauncher); chmodSync(crossAw, 0o755)
+  const crossAsarMark = join(T, 'asar-cross-ran'); writeFileSync(fakeExec, `#!/bin/sh\necho ran >> ${JSON.stringify(crossAsarMark)}\necho ${ver}\n`); chmodSync(fakeExec, 0o755); rmSync(crossAsarMark, { force: true })
+  const crossAsarReason = errReason(() => resolveDshRuntimeSource({ bin: crossAw, installDir: `${crossRes}/app.asar/dsh`, expectedVersion: ver }))
+  check(crossAsarReason === 'mixed-source' && !existsSync(crossAsarMark), 'app.asar archive symlink to another Resources is refused before executing host executable', crossAsarReason) }
   { const ur = join(T, 'UnpackedRes'); const uapp = join(ur, 'app.asar.unpacked/dsh'); mkdirSync(dirname(uapp), { recursive: true }); cpSync(fixture('unpacked-src').root, uapp, { recursive: true }); const dcli = join(uapp, 'node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js'); mkdirSync(dirname(dcli), { recursive: true }); writeFileSync(dcli, 'entry'); writeFileSync(join(ur, 'app.asar'), 'dummy-archive-coexist'); const trace = join(T, 'unpacked-entry-args.txt'); const fakeExe = join(T, 'MacOS/DeepSeek Harness'); writeFileSync(fakeExe, `#!/bin/sh\nprintf '%s\\n' "$@" > ${JSON.stringify(trace)}\necho ${ver}\n`); chmodSync(fakeExe, 0o755); const uw = join(ur, 'runtime/cli/bin/dsh'); mkdirSync(dirname(uw), { recursive: true }); writeFileSync(uw, `#!/bin/sh\n# dsh-purge cli entry begin\nresources="\${0%/*}/../../.."\nentry="$resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js"\nif [ ! -f "$entry" ]; then entry="$resources/app.asar.unpacked/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js"; fi\nif [ ! -f "$entry" ]; then entry="$resources/app/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js"; fi\n# dsh-purge cli entry end\nexecutable="$resources/../MacOS/DeepSeek Harness"\nELECTRON_RUN_AS_NODE=1 exec "$executable" --expose-internals "$entry" "$@"\n`); chmodSync(uw, 0o755); const unpackedRoot = `${ur}/app.asar.unpacked/dsh`; const sep = resolveDshRuntimeSource({ bin: uw, installDir: unpackedRoot, expectedVersion: ver }); const gotArgs = readFileSync(trace, 'utf8'); check(sep.layout === 'desktop-separated' && sep.installRoot === realpathSync(uapp) && sep.entryRealpath.includes('app.asar.unpacked/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js') && gotArgs.includes('app.asar.unpacked/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js'), 'shell -f wrapper with app.asar+unpacked coexist selects filesystem-visible unpacked entry; fake executable receives same entry and unpacked root pairs', JSON.stringify({ entry: sep.entryRealpath, args: gotArgs.trim().split('\n')[1] })); check(errReason(() => resolveDshRuntimeSource({ bin: uw, installDir: `${ur}/app.asar/dsh`, expectedVersion: ver })) === 'mixed-source', 'same coexist launcher rejects declared app.asar virtual root because actual shell-selected entry is unpacked'); const cvU = spawnSync(process.execPath, [join(process.cwd(), 'scripts/check-versions.mjs'), '--host'], { cwd: process.cwd(), encoding: 'utf8', env: { ...process.env, DSH_BIN: uw, DSH_INSTALL_DIR: unpackedRoot }, timeout: 20_000 }); check(cvU.stdout.includes('DSH runtime source:') && cvU.stdout.includes('app.asar.unpacked/dsh') && !/ENOENT/.test(cvU.stdout + cvU.stderr), 'actual check-versions --host on unpacked host uses resolver asar判定/root and does not try nonexistent app.asar', (cvU.stdout + cvU.stderr).slice(-300)) }
   { const dr = join(T, 'DirectRes'); const dres = join(dr, 'app/dsh'); mkdirSync(dirname(dres), { recursive: true }); cpSync(fixture('direct-app').root, dres, { recursive: true }); const dcli = join(dres, 'node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js'); mkdirSync(dirname(dcli), { recursive: true }); writeFileSync(dcli, 'entry'); writeFileSync(join(dr, 'app.asar'), 'archive'); mkdirSync(join(dr, 'app.asar.unpacked/dsh'), { recursive: true }); const dtrace = join(T, 'direct-entry-args.txt'); const dfake = join(T, 'MacOS/DeepSeek Harness'); writeFileSync(dfake, `#!/bin/sh\nprintf '%s\\n' "$@" > ${JSON.stringify(dtrace)}\necho ${ver}\n`); chmodSync(dfake, 0o755); const dw = join(dr, 'runtime/cli/bin/dsh'); mkdirSync(dirname(dw), { recursive: true }); writeFileSync(dw, `#!/bin/sh\n# dsh-purge cli entry begin\nresources="\${0%/*}/../../.."\nentry="$resources/app/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js"\n# dsh-purge cli entry end\nexecutable="$resources/../MacOS/DeepSeek Harness"\nELECTRON_RUN_AS_NODE=1 exec "$executable" --expose-internals "$entry" "$@"\n`); chmodSync(dw, 0o755); const direct = resolveDshRuntimeSource({ bin: dw, installDir: dres, expectedVersion: ver }); const dargs = readFileSync(dtrace, 'utf8'); check(direct.entryRealpath === realpathSync(dcli) && direct.installRoot === realpathSync(dres) && dargs.includes('app/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js') && !dargs.includes('app.asar/dsh/'), 'direct no--f template honors its unique app/dsh entry assignment when all three layouts coexist; fake argv matches resolver', JSON.stringify({ entry: direct.entryRealpath, args: dargs.trim().split('\n')[1] })); check(errReason(() => resolveDshRuntimeSource({ bin: dw, installDir: `${dr}/app.asar/dsh`, expectedVersion: ver })) === 'mixed-source', 'same direct template rejects wrong declared ASAR root even when archive exists') }
   {
@@ -156,6 +167,83 @@ ELECTRON_RUN_AS_NODE=1 exec "$executable" --expose-internals "$entry" "$@"
     checkReal('recognized resources overwritten by quote-concatenated eval is refused before executing B', realTemplate.replace(/^resources=.*$/m, m => m + `\neval 'res''ources="${rb.resources}"'`))
     checkReal('recognized resources followed by colon default operator is refused before executing B', realTemplate.replace(/^resources=.*$/m, m => m + `\n: "\${resources:=${rb.resources}}"`))
     checkReal('marker/comment-only template spoof is refused before executing B', `#!/bin/sh\n# dsh-purge cli entry begin\n# resources=$(CDPATH= cd -- "$(dirname -- "$launcher")/../../.." && pwd -P)\n# entry="$resources/app/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js"\n# dsh-purge cli entry end\nexec "${rb.bin}" "$@"\n`)
+    // S2 physical ownership: launcher-derived Resources/layouts, entry/install root/package origins.
+    {
+      const mkPair = tag => {
+        const a = realFixture(`S2-${tag}-A`, `S2-${tag}-A`); const b = realFixture(`S2-${tag}-B`, `S2-${tag}-B`)
+        writeFileSync(a.bin, realTemplate); chmodSync(a.bin, 0o755); writeFileSync(b.bin, realTemplate); chmodSync(b.bin, 0o755)
+        return [a, b]
+      }
+      const ranOf = (...sides) => sides.flatMap(side => existsSync(side.mark) ? readFileSync(side.mark, 'utf8').trim().split('\n') : [])
+      const clearOf = (...sides) => { for (const side of sides) rmSync(side.mark, { force: true }) }
+      const statusOf = fn => { try { const result = fn(); return { status: 'accepted', result } } catch (e) { return { status: e instanceof DshSourceError ? e.reason : 'other', message: e.message } } }
+
+      const [ea, eb] = mkPair('Entry')
+      clearOf(ea, eb)
+      const ordinary = resolveDshRuntimeSource({ bin: ea.bin, installDir: ea.appRoot, expectedVersion: ver })
+      check(ordinary.layout === 'desktop-separated' && ordinary.entryRealpath === realpathSync(ea.entry) && ordinary.installRoot === realpathSync(ea.appRoot) && JSON.stringify(ranOf(ea, eb)) === '["exe S2-Entry-A","cli S2-Entry-A"]', 'S2 ordinary real-template A+A accepted and executes only A', JSON.stringify(ranOf(ea, eb)))
+
+      const externalBin = join(T, 'S2-external-dsh'); symlinkSync(ea.bin, externalBin)
+      clearOf(ea, eb)
+      const viaExternal = resolveDshRuntimeSource({ bin: externalBin, expectedVersion: ver })
+      check(viaExternal.binRealpath === realpathSync(ea.bin) && viaExternal.installRoot === realpathSync(ea.appRoot) && JSON.stringify(ranOf(ea, eb)) === '["exe S2-Entry-A","cli S2-Entry-A"]', 'S2 legal external launcher symlink resolves same real launcher/root and executes only A', JSON.stringify(ranOf(ea, eb)))
+
+      const alias = join(dirname(ea.entry), 'cli-real.js'); writeFileSync(alias, readFileSync(ea.entry)); chmodSync(alias, 0o755)
+      rmSync(ea.entry); symlinkSync(alias, ea.entry)
+      clearOf(ea, eb)
+      const sameEntry = resolveDshRuntimeSource({ bin: ea.bin, installDir: ea.appRoot, expectedVersion: ver })
+      check(sameEntry.entryRealpath === realpathSync(alias) && sameEntry.installRoot === realpathSync(ea.appRoot) && JSON.stringify(ranOf(ea, eb)) === '["exe S2-Entry-A","cli S2-Entry-A"]', 'S2 legal same-install entry symlink resolves canonical target and executes only A', JSON.stringify({ entry: sameEntry.entryRealpath, ran: ranOf(ea, eb) }))
+
+      rmSync(ea.entry); writeFileSync(ea.entry, `#!/bin/sh\necho "cli S2-Entry-A" >> ${JSON.stringify(ea.mark)}\necho ${ver}\n`); chmodSync(ea.entry, 0o755)
+      rmSync(ea.entry); symlinkSync(eb.entry, ea.entry)
+      for (const [label, installDirValue] of [['unset', undefined], ['A', ea.appRoot], ['B', eb.appRoot]]) {
+        clearOf(ea, eb)
+        const outcome = statusOf(() => resolveDshRuntimeSource({ bin: ea.bin, installDir: installDirValue, expectedVersion: ver }))
+        check(outcome.status === 'mixed-source' && ranOf(ea, eb).length === 0, `S2 cross-install entry symlink rejected before execution (installDir=${label})`, outcome.status)
+      }
+      const baseEnv = { ...process.env, DSH_BIN: ea.bin }; delete baseEnv.DSH_INSTALL_DIR
+      const runCheck = (args, env) => spawnSync(process.execPath, [join(process.cwd(), 'scripts/check-versions.mjs'), ...args], { cwd: process.cwd(), encoding: 'utf8', env, timeout: 20_000 })
+      for (const [label, args, env] of [
+        ['host unset', ['--host'], baseEnv],
+        ['host B', ['--host'], { ...baseEnv, DSH_INSTALL_DIR: eb.appRoot }],
+        ['candidate B', ['--candidate-host', '--expected-version', ver, '--install-dir', eb.appRoot], baseEnv],
+      ]) {
+        clearOf(ea, eb)
+        const child = runCheck(args, env)
+        check(child.status !== 0 && ranOf(ea, eb).length === 0, `S2 check-versions ${label} refuses cross-install entry symlink with zero execution`, JSON.stringify({ exit: child.status, ran: ranOf(ea, eb) }))
+      }
+
+      const [ra2, rootB] = mkPair('Root')
+      const realRoot = join(ra2.resources, 'app/dsh-real'); cpSync(ra2.appRoot, realRoot, { recursive: true })
+      writeFileSync(join(realRoot, 'node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js'), `#!/bin/sh\necho "cli S2-Root-Real" >> ${JSON.stringify(ra2.mark)}\necho ${ver}\n`); chmodSync(join(realRoot, 'node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js'), 0o755)
+      rmSync(ra2.appRoot, { recursive: true, force: true }); symlinkSync(realRoot, ra2.appRoot)
+      clearOf(ra2, rootB)
+      const sameRoot = resolveDshRuntimeSource({ bin: ra2.bin, installDir: ra2.appRoot, expectedVersion: ver })
+      check(sameRoot.installRoot === realpathSync(realRoot) && sameRoot.entryRealpath === realpathSync(join(realRoot, 'node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js')) && JSON.stringify(ranOf(ra2, rootB)) === '["exe S2-Root-A","cli S2-Root-Real"]', 'S2 legal same-Resources install-root symlink resolves canonical root and executes only same install', JSON.stringify({ root: sameRoot.installRoot, ran: ranOf(ra2, rootB) }))
+
+      const [xa, xb] = mkPair('RootCross')
+      rmSync(xa.appRoot, { recursive: true, force: true }); symlinkSync(xb.appRoot, xa.appRoot)
+      for (const [label, installDirValue] of [['unset', undefined], ['A', xa.appRoot], ['B', xb.appRoot]]) {
+        clearOf(xa, xb)
+        const outcome = statusOf(() => resolveDshRuntimeSource({ bin: xa.bin, installDir: installDirValue, expectedVersion: ver }))
+        check(outcome.status === 'mixed-source' && ranOf(xa, xb).length === 0, `S2 install-root symlink to B rejected before execution (installDir=${label})`, outcome.status)
+      }
+
+      const mg = root => { mkdirSync(join(root, 'node_modules/@deepseek-ai'), { recursive: true }); for (const pkg of ['dsh', 'dsh-llm', 'dsh-agent-preset', 'dsh-base', 'dsh-headless', 'dsh-sdk-protocol']) { const dir = join(root, 'node_modules/@deepseek-ai', pkg); mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'package.json'), JSON.stringify({ version: ver })) } return { root, bin: join(root, 'bin/dsh'), mark: join(root, 'ran') } }
+      const [modA, modB] = [mg(join(T, 'S2-Mod-A')), mg(join(T, 'S2-Mod-B'))]
+      for (const side of [modA, modB]) { mkdirSync(dirname(side.bin), { recursive: true }); writeFileSync(side.bin, `#!/usr/bin/env node\nrequire('fs').appendFileSync(${JSON.stringify(side.mark)}, 'ran\\n'); if (process.argv.includes('--version')) console.log('${ver}')\n`); chmodSync(side.bin, 0o755) }
+      rmSync(join(modA.root, 'node_modules'), { recursive: true }); symlinkSync(join(modB.root, 'node_modules'), join(modA.root, 'node_modules'))
+      clearOf({ mark: modA.mark }, { mark: modB.mark })
+      const modulesOutcome = statusOf(() => resolveDshRuntimeSource({ bin: modA.bin, expectedVersion: ver }))
+      check(modulesOutcome.status === 'mixed-source' && ranOf({ mark: modA.mark }, { mark: modB.mark }).length === 0, 'S2 node_modules symlink to B rejected before version execution without explicit root', modulesOutcome.status)
+
+      const pkgA = mg(join(T, 'S2-Pkg-A')); const pkgB = mg(join(T, 'S2-Pkg-B'))
+      for (const side of [pkgA, pkgB]) { mkdirSync(dirname(side.bin), { recursive: true }); writeFileSync(side.bin, `#!/usr/bin/env node\nrequire('fs').appendFileSync(${JSON.stringify(side.mark)}, 'ran\\n'); if (process.argv.includes('--version')) console.log('${ver}')\n`); chmodSync(side.bin, 0o755) }
+      rmSync(join(pkgA.root, 'node_modules/@deepseek-ai/dsh-base'), { recursive: true }); symlinkSync(join(pkgB.root, 'node_modules/@deepseek-ai/dsh-base'), join(pkgA.root, 'node_modules/@deepseek-ai/dsh-base'))
+      clearOf({ mark: pkgA.mark }, { mark: pkgB.mark })
+      const pkgOutcome = statusOf(() => resolveDshRuntimeSource({ bin: pkgA.bin, expectedVersion: ver }))
+      check(pkgOutcome.status === 'mixed-source' && ranOf({ mark: pkgA.mark }, { mark: pkgB.mark }).length === 0, 'S2 host package dsh-base symlink to B rejected before version execution without explicit root', pkgOutcome.status)
+    }
   }
   const v020 = spawnSync(process.execPath, [join(process.cwd(), 'probe/scripts/v020-agent-integration-check.mjs')], { cwd: process.cwd(), encoding: 'utf8', env: { PATH: `${dirname(process.execPath)}:/usr/bin:/bin:${join(realpathSync(A.root), 'bin')}`, HOME: T, DSH_HOME: join(T, 'home'), DSH_BIN: A.bin, DSH_INSTALL_DIR: B.root }, timeout: 20_000 })
   check(v020.status !== 0 && /belongs to install root|not declared|outside install root/.test(v020.stdout + v020.stderr) && !/headless|starting/i.test(v020.stdout), 'actual v020 entry refuses A+B before any headless setup', (v020.stdout + v020.stderr).slice(-300))
