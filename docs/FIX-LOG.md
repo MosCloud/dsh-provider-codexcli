@@ -10,6 +10,7 @@
 - **S3 文本瞬态加固**：独立交叉复核发现旧拒绝以 HTTP200 + 错误文本 `rate limited`/`busy`/`ECONNRESET`/`retry later`/`503` 仍被误当策略拒绝；`transientWrite` 扩展同类限流/连接/重试/数值状态文本，5 个 HTTP200 负控均 `UNKNOWN/BLOCKED` 且含 `old-write-temporary-unavailable-not-policy-rejection`；cutover 探针 **102 PASS**。
 
 - **S3 明确策略拒绝证据**：独立最终复核发现 409 settings/conflict、400 invalid request、404 not found、200+ok:false+error 等非瞬态拒绝仍被当作清退证据；`clearPolicyRejection` 现仅接受明确 403/`policyRejected:true`，或完全无 status/error/failed 的旧格式拒绝及无 error 的旧 HTTP200+ok:false；其他 4xx/2xx+error 均 `old-write-rejection-not-clear-policy-proof` UNKNOWN/BLOCKED。新增上述四负控与 policyRejected 正控；cutover probe **107 PASS**。
+- **S3 policyRejected 字段一致性**：独立最终复核发现 `policyRejected:false`（无论是否403）、非布尔字符串、`true` 配409/200+error 仍可放行；现先校验类型/肯定值/矛盾再进入旧格式兼容：仅 `policyRejected:true` 且无failed/error/ok:true、status缺省/2xx/403 有效；false/非布尔/矛盾均 UNKNOWN/BLOCKED。新增5负控与403+true正控；cutover probe **113 PASS**。
 
 ### PR #23 第三轮 S2 物理入口与安装归属
 

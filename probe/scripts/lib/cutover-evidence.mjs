@@ -80,6 +80,7 @@ export function assessCutoverEvidence(ev) {
     || (t.status !== undefined && (typeof t.status !== 'number' || !Number.isFinite(t.status)))
     || (t.error !== undefined && t.error !== null && typeof t.error !== 'string')
     || (t.configChanged !== undefined && typeof t.configChanged !== 'boolean')
+    || (t.policyRejected !== undefined && typeof t.policyRejected !== 'boolean')
   const writeFailureSet = t => t.ok === false || t.failed === true || (t.status !== undefined && !is2xx(t.status)) || writeErrorSet(t)
   const transientWrite = t => t.failed === true
     || (typeof t.status === 'number' && !is2xx(t.status) && (t.status === 408 || t.status === 429 || t.status >= 500))
@@ -91,7 +92,12 @@ export function assessCutoverEvidence(ev) {
   // temporary fault. Other 4xx statuses and any 2xx+error record are not proof.
   const clearPolicyRejection = t => {
     if (!(t.outcome === 'rejected' && t.configChanged === false && t.responseReceived === true && !writeFieldInvalid(t) && !transientWrite(t) && t.ok !== true)) return false
-    if (t.policyRejected === true || t.status === 403) return true
+    // Validate explicit policy evidence and contradictions before legacy compatibility.
+    if (t.policyRejected !== undefined) {
+      if (t.policyRejected !== true || writeErrorSet(t) || t.failed === true || t.ok === true || !(t.status === undefined || is2xx(t.status) || t.status === 403)) return false
+      return true
+    }
+    if (t.status === 403) return true
     if (t.status === undefined && t.error === undefined && t.failed === undefined) return true
     return is2xx(t.status) && t.error === undefined && t.failed !== true && t.ok === false
   }
