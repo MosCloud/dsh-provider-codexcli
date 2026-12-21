@@ -367,6 +367,46 @@ await run('conflict-restore-before-enter-blur','')
 await run('conflict-restore-no-draft','/B',{typeDraft:false})
 await run('conflict-no-draft','/B',{typeDraft:false})
 await run('conflict-restore-before-enter-typing-blur','/BC')
+// Three-intent A->B->C: A's document-updated arrives after B is committed and
+// before C is typed. C must stay dependent on the newer B intent.
+async function runThreeIntentReact({ phase, outcome, action }) {
+ const s = new FakeSettings({ routes, models: ['a'], cli: '/old', base: { codexBin: '/base' }, user: { models: ['a'], codexBin: '/old' } })
+ const gateA = Promise.withResolvers(), gateB = Promise.withResolvers()
+ const signalB = Promise.withResolvers()
+ let ackA
+ s.hook = { async mutate(self, ns, ops, rev) {
+  const value = ops[0]?.value
+  if (value === '/A') return gateA.promise
+  if (value === '/B') { signalB.resolve(); await gateB.promise; return outcome === 'success' ? self.doMutate(ns, ops, rev) : { ok: false, error: { code: 'settings/rejected' } } }
+  return self.doMutate(ns, ops, rev)
+ } }
+ const ui = await mount({ settings: s, readCatalog: async () => view, settle: 30 })
+ const input = () => ui.query('input')
+ const ops = () => s.ops.map(row => row.ops[0].op === 'unset' ? 'unset' : row.ops[0].value)
+ try {
+  await ui.type(input(), '/A'); await ui.key(input(), 'Enter')
+  await ui.type(input(), '/B'); await ui.key(input(), 'Enter')
+  s.user.codexBin = '/A'; s.external({ codexBin: '/A' }); ackA = s.entry()
+  const before = s.describes
+  await act(async () => { ui.emit('settings/document-updated', NS, s.revision); await new Promise(resolve => setTimeout(resolve, 20)) })
+  if (s.describes <= before) throw Error('A event did not pull settings')
+  if (phase === 'dispatched') { gateA.resolve({ ok: true, value: ackA }); await signalB.promise }
+  await ui.type(input(), '/C')
+  if (action === 'blur') await ui.blur(input()); else await ui.key(input(), 'Enter')
+  if (phase === 'queued') gateA.resolve({ ok: true, value: ackA })
+  await signalB.promise
+  gateB.resolve()
+  await ui.tick(120)
+  const final = { input: input().value, alert: ui.query('[data-dsh-cx-alert]')?.textContent ?? '', pending: ui.text().includes('写入中…') }
+  const expectedOps = outcome === 'success' ? ['/A', '/B', '/C'] : ['/A', '/B']
+  const expectedHost = outcome === 'success' ? '/C' : '/A'
+  const ok = JSON.stringify(ops()) === JSON.stringify(expectedOps) && s.value.codexBin === expectedHost
+   && final.input === '/C' && !final.pending && (outcome === 'success' ? final.alert === '' : final.alert !== '')
+  if (ok) passed += 1; else failed += 1
+  console.log(`${ok ? 'PASS' : 'FAIL'}  R6 React three-intent A-event B-${phase} B-${outcome} C-${action}  ${JSON.stringify({ ops: ops(), expectedOps, final, actual: s.value.codexBin, expectedHost })}`)
+ } finally { gateA.resolve({ ok: false }); gateB.resolve(); await ui.cleanup() }
+}
+for (const phase of ['queued', 'dispatched']) for (const outcome of ['success', 'rejected']) for (const action of ['Enter', 'blur']) await runThreeIntentReact({ phase, outcome, action })
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)
 console.log(`TOTAL ${passed + failed} PASSED ${passed} FAILED ${failed}`)
 process.exitCode = failed ? 1 : 0

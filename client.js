@@ -410,7 +410,7 @@ class SettingsController {
     cliDraftValue;
     cliBase;
     cliDraftPredecessor;
-    cliEventSinceEnqueue = false;
+    cliEventEvidence;
     cliNeedsReconfirm = false;
     cliDraftCommitted = false;
     authEpoch = 0;
@@ -470,8 +470,6 @@ class SettingsController {
             this.authEpoch += 1;
         this.snapshot = snapshot;
         const cliChanged = !same('cli', cliStateKey(old), cliStateKey(snapshot));
-        if (this.pending.cli === true && cliChanged)
-            this.cliEventSinceEnqueue = true;
         const preserveCliRestore = this.pendingCliRestoreEvidence(snapshot);
         this.invalidateStaleRetries(snapshot);
         if (!snapshot.writable) {
@@ -493,9 +491,12 @@ class SettingsController {
             if (same(field, oldValue, remote)) {
             }
             else if (field === 'cli' && preserveCliRestore) {
+                if (active !== undefined)
+                    this.cliEventEvidence = active;
             }
             else if (field === 'cli' && active !== undefined
                 && targetMatches(snapshot, 'cli', active.target, active.attempted === true)) {
+                this.cliEventEvidence = active;
                 this.clearError(field);
             }
             else if (field !== 'cli' && active !== undefined && same(field, active.target, remote)) {
@@ -566,7 +567,6 @@ class SettingsController {
         for (const field of Object.keys(this.optimistic))
             this.cancelDependents(field);
         this.clearCliDraft();
-        this.cliEventSinceEnqueue = false;
     }
     observeSnapshot(snapshot) {
         if (this.snapshot !== undefined && this.snapshot.writable !== snapshot.writable)
@@ -701,18 +701,12 @@ class SettingsController {
             return;
         if (this.cliDraftValue === undefined) {
             this.cliBase = this.snapshot === undefined ? undefined : cliStateKey(this.snapshot);
-            if (this.pending.cli === true)
-                this.cliDraftPredecessor = this.cliEventSinceEnqueue ? null : this.latestPendingCliIntent();
-            else
-                this.cliDraftPredecessor = undefined;
+            this.cliDraftPredecessor = this.newCliDraftPredecessor();
             this.cliDraftCommitted = false;
             this.cliNeedsReconfirm = false;
         }
         else if (this.cliDraftValue !== text && this.cliDraftCommitted) {
-            if (this.pending.cli === true)
-                this.cliDraftPredecessor = this.cliEventSinceEnqueue ? null : this.latestPendingCliIntent();
-            else
-                this.cliDraftPredecessor = undefined;
+            this.cliDraftPredecessor = this.newCliDraftPredecessor();
             this.cliDraftCommitted = false;
             this.cliNeedsReconfirm = false;
         }
@@ -957,7 +951,7 @@ class SettingsController {
         this.clearError(field);
         const savedProof = proof === undefined ? undefined : clone(proof);
         if (field === 'cli')
-            this.cliEventSinceEnqueue = false;
+            this.cliEventEvidence = undefined;
         if (field === 'cli' && this.cliDraftValue !== undefined)
             this.cliDraftCommitted = true;
         this.queue.push({ field, sequence: ++this.nextSequence, generation, baseGeneration, target: clone(target), baseline: clone(baseline), status: 'pending', ...(predecessor === undefined ? {} : { predecessor }), ...(savedProof === undefined ? {} : { proof: savedProof }) });
@@ -1253,6 +1247,7 @@ class SettingsController {
         this.cliDraftPredecessor = undefined;
         this.cliNeedsReconfirm = false;
         this.cliDraftCommitted = false;
+        this.cliEventEvidence = undefined;
     }
     latestPendingCliIntent() {
         const candidates = [];
@@ -1262,6 +1257,14 @@ class SettingsController {
             if (queued.field === 'cli' && queued.status === 'pending')
                 candidates.push(queued);
         return candidates.sort((left, right) => right.sequence - left.sequence)[0];
+    }
+    newCliDraftPredecessor() {
+        if (this.pending.cli !== true)
+            return undefined;
+        const latest = this.latestPendingCliIntent();
+        if (latest === undefined)
+            return undefined;
+        return this.cliEventEvidence === latest ? null : latest;
     }
     collectCliDependents(root) {
         const result = [];

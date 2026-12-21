@@ -447,7 +447,7 @@ export class SettingsController {
   private cliDraftValue: string | undefined
   private cliBase: string | null | undefined
   private cliDraftPredecessor: Intent | null | undefined
-  private cliEventSinceEnqueue = false
+  private cliEventEvidence: Intent | undefined
   private cliNeedsReconfirm = false
   private cliDraftCommitted = false
   private authEpoch = 0
@@ -496,7 +496,6 @@ export class SettingsController {
     if (old.writable !== snapshot.writable) this.authEpoch += 1
     this.snapshot = snapshot
     const cliChanged = !same('cli', cliStateKey(old), cliStateKey(snapshot))
-    if (this.pending.cli === true && cliChanged) this.cliEventSinceEnqueue = true
     const preserveCliRestore = this.pendingCliRestoreEvidence(snapshot)
     this.invalidateStaleRetries(snapshot)
     if (!snapshot.writable) {
@@ -521,11 +520,13 @@ export class SettingsController {
         // final readback decides whether it settles, conflicts or cancels.
         // Never advance a formed draft's baseline or its predecessor dependency
         // from an unconfirmed event.
+        if (active !== undefined) this.cliEventEvidence = active
       } else if (field === 'cli' && active !== undefined
         && targetMatches(snapshot, 'cli', active.target, active.attempted === true)) {
         // Event for our own in-flight write may precede its ACK even when a newer
         // CLI intent is already queued (generation has advanced). Keep the newer
         // final optimistic intent/pending and the draft's original dependency.
+        this.cliEventEvidence = active
         this.clearError(field)
       } else if (field !== 'cli' && active !== undefined && same(field, active.target, remote)) {
         // Event for our own in-flight non-CLI write may precede its ACK.
@@ -585,7 +586,6 @@ export class SettingsController {
     if (this.activeIntent?.status === 'pending') this.activeIntent.status = 'cancelled'
     for (const field of Object.keys(this.optimistic) as EditableField[]) this.cancelDependents(field)
     this.clearCliDraft()
-    this.cliEventSinceEnqueue = false
   }
   /** Internal trusted readback: apply the same authorization transition as an event. */
   private observeSnapshot(snapshot: SettingsSnapshot): boolean {
@@ -712,15 +712,13 @@ export class SettingsController {
     if (this.disposed || this.status !== 'ready' || !this.snapshot?.writable) return
     if (this.cliDraftValue === undefined) {
       this.cliBase = this.snapshot === undefined ? undefined : cliStateKey(this.snapshot)
-      if (this.pending.cli === true) this.cliDraftPredecessor = this.cliEventSinceEnqueue ? null : this.latestPendingCliIntent()
-      else this.cliDraftPredecessor = undefined
+      this.cliDraftPredecessor = this.newCliDraftPredecessor()
       this.cliDraftCommitted = false
       this.cliNeedsReconfirm = false
     } else if (this.cliDraftValue !== text && this.cliDraftCommitted) {
       // A new draft after the previous text was already committed is a fresh
       // intent; continuing to edit the same uncommitted draft keeps its origin.
-      if (this.pending.cli === true) this.cliDraftPredecessor = this.cliEventSinceEnqueue ? null : this.latestPendingCliIntent()
-      else this.cliDraftPredecessor = undefined
+      this.cliDraftPredecessor = this.newCliDraftPredecessor()
       this.cliDraftCommitted = false
       this.cliNeedsReconfirm = false
     } else if (this.cliDraftValue !== text && this.cliNeedsReconfirm) {
@@ -904,7 +902,7 @@ export class SettingsController {
     const generation = this.generation[field]!
     this.optimistic[field] = clone(target); this.pending[field] = true; this.clearError(field)
     const savedProof = proof === undefined ? undefined : clone(proof)
-    if (field === 'cli') this.cliEventSinceEnqueue = false
+    if (field === 'cli') this.cliEventEvidence = undefined
     if (field === 'cli' && this.cliDraftValue !== undefined) this.cliDraftCommitted = true
     this.queue.push({ field, sequence: ++this.nextSequence, generation, baseGeneration, target: clone(target), baseline: clone(baseline), status: 'pending', ...(predecessor === undefined ? {} : { predecessor }), ...(savedProof === undefined ? {} : { proof: savedProof }) })
     this.kick(); this.notify()
@@ -1107,12 +1105,21 @@ export class SettingsController {
     this.cliDraftPredecessor = undefined
     this.cliNeedsReconfirm = false
     this.cliDraftCommitted = false
+    this.cliEventEvidence = undefined
   }
   private latestPendingCliIntent(): Intent | undefined {
     const candidates: Intent[] = []
     if (this.activeIntent?.field === 'cli' && this.activeIntent.status === 'pending') candidates.push(this.activeIntent)
     for (const queued of this.queue) if (queued.field === 'cli' && queued.status === 'pending') candidates.push(queued)
     return candidates.sort((left, right) => right.sequence - left.sequence)[0]
+  }
+  private newCliDraftPredecessor(): Intent | null | undefined {
+    if (this.pending.cli !== true) return undefined
+    const latest = this.latestPendingCliIntent()
+    if (latest === undefined) return undefined
+    // Only an event evidenced by the latest unresolved intent itself can make a
+    // brand-new draft independent. An older A event never detaches C from B.
+    return this.cliEventEvidence === latest ? null : latest
   }
   private collectCliDependents(root: Intent): Intent[] {
     const result: Intent[] = []

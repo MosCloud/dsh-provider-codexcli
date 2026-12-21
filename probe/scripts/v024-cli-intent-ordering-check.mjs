@@ -522,6 +522,60 @@ await runAckSourceCase({ ackKind: 'inherited', latestKind: 'explicit', retry: tr
   ctl.dispose()
 }
 
+// Three-intent chain with A's event arriving after B is committed but before C:
+// A's event must not detach C from the newer queued/active B intent.
+async function runThreeIntentCase({ phase, bOutcome }) {
+  let rev = 1, state = fullState({ value: { codexBin: '/old', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/old' })
+  const calls = [], pending = []
+  const snapshot = () => ({ ns: NS, revision: rev, ...structuredClone(state), value: structuredClone(state.value) })
+  const host = {
+    async describe() { return { ok: true, value: snapshot() } },
+    mutate(_ns, ops) {
+      calls.push(ops[0].op === 'unset' ? 'unset' : ops[0].value)
+      return new Promise(resolve => pending.push({ ops: structuredClone(ops), resolve }))
+    },
+  }
+  const ctl = new SettingsController(host, { ns: NS })
+  await ctl.start()
+  ctl.editCli('/A'); ctl.commitCli(); await waitFor(() => pending.length === 1)
+  ctl.editCli('/B'); ctl.commitCli()
+  rev = 2; state = structuredClone({ ...state, value: { ...state.value, codexBin: '/A' }, userCodexBin: '/A' })
+  ctl.acceptExternal(snapshot())
+  const ackA = snapshot()
+  if (phase === 'dispatched') {
+    pending[0].resolve({ ok: true, value: ackA })
+    await waitFor(() => pending.length === 2, 250)
+  }
+  ctl.editCli('/C'); ctl.commitCli()
+  if (phase === 'queued') pending[0].resolve({ ok: true, value: ackA })
+  const bDispatched = await waitFor(() => pending.length === 2, 250)
+  if (bDispatched) {
+    if (bOutcome === 'success') {
+      rev = 3; state = structuredClone({ ...state, value: { ...state.value, codexBin: '/B' }, userCodexBin: '/B' })
+      pending[1].resolve({ ok: true, value: snapshot() })
+    } else pending[1].resolve({ ok: false, error: { code: 'settings/rejected' } })
+  }
+  await waitFor(() => pending.length === 3 || !ctl.getState().busy, 250)
+  const cDispatched = pending.length === 3
+  if (cDispatched) {
+    rev = 4; state = structuredClone({ ...state, value: { ...state.value, codexBin: '/C' }, userCodexBin: '/C' })
+    pending[2].resolve({ ok: true, value: snapshot() })
+  }
+  await ctl.whenIdle()
+  const out = ctl.getState()
+  const ok = bDispatched && (bOutcome === 'success'
+    ? cDispatched && calls.join() === '/A,/B,/C' && out.snapshot?.value?.codexBin === '/C' && out.errors.cli === undefined && out.pending.cli !== true
+    : !cDispatched && calls.join() === '/A,/B' && out.snapshot?.value?.codexBin === '/A' && out.errors.cli !== undefined
+      && out.cliDraft === '/C' && out.pending.cli !== true)
+  check(ok, `R6 three-intent A-event B-${phase} B-${bOutcome} keeps C dependent on B`,
+    JSON.stringify({ bDispatched, cDispatched, calls, final: out.snapshot?.value?.codexBin, err: out.errors, draft: out.cliDraft, pending: out.pending }))
+  ctl.dispose()
+}
+await runThreeIntentCase({ phase: 'queued', bOutcome: 'success' })
+await runThreeIntentCase({ phase: 'queued', bOutcome: 'rejected' })
+await runThreeIntentCase({ phase: 'dispatched', bOutcome: 'success' })
+await runThreeIntentCase({ phase: 'dispatched', bOutcome: 'rejected' })
+
 // Reauthorization before the old ACK arrives: old intent is canceled at revoke
 // and must not become the predecessor of a new intent in the new auth epoch.
 {
