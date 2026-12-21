@@ -84,7 +84,7 @@ export function assessCutoverEvidence(ev) {
   const transientWrite = t => t.failed === true
     || (typeof t.status === 'number' && !is2xx(t.status) && (t.status === 408 || t.status === 429 || t.status >= 500))
     || (t.status !== undefined && !Number.isFinite(t.status))
-    || (typeof t.error === 'string' && /temporar(?:y|ily)?|unavailable|timed? ?out|timeout|overload|try again|network (?:error|failure)/i.test(t.error))
+    || (typeof t.error === 'string' && /temporar(?:y|ily)?|unavailable|timed? ?out|timeout|overload|try again|retry(?:\s+later)?|rate.?limit|too many requests|busy|econnreset|econnrefused|econnaborted|etimedout|socket hang up|network (?:error|failure)|\b(?:408|429|500|502|503|504)\b/i.test(t.error))
   const clearPolicyRejection = t => t.outcome === 'rejected' && t.configChanged === false && t.responseReceived === true && !writeFieldInvalid(t) && !transientWrite(t) && t.ok !== true && (t.status === undefined || is2xx(t.status) || (t.status >= 400 && t.status < 500))
   for (const t of timeline) {
     if (lifecycleKinds.includes(t?.kind)) {
