@@ -284,6 +284,8 @@ async function run(turnStart, idleTimeoutMs = 2_000, options = {}) {
     for (const listener of listeners) {
       listener('turn/completed', { threadId: params.threadId, turn: { status: 'completed', items: [] } })
       listener('item/agentMessage/delta', { threadId: params.threadId, turnId, itemId: 'item-1', delta: 'body' })
+      listener('item/completed', { threadId: params.threadId, turnId, completedAtMs: Date.now(), item: { type: 'agentMessage', id: 'item-1', text: 'body', phase: 'final_answer' } })
+      listener('turn/completed', { threadId: params.threadId, turn: { id: turnId, status: 'completed', items: [] } })
     }
     return { turn: { id: turnId } }
   }, 2_000, {

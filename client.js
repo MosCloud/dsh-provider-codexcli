@@ -102,6 +102,224 @@ function describeOutcome(outcome) {
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.SettingsController = void 0;
+exports.catalogSets = catalogSets;
+exports.catalogInfoFromSnapshot = catalogInfoFromSnapshot;
+exports.validateCatalogToggleProof = validateCatalogToggleProof;
+exports.cliRestoreKind = cliRestoreKind;
+function cleanIds(value) {
+    if (!Array.isArray(value))
+        return undefined;
+    const out = [];
+    for (const id of value) {
+        if (typeof id !== 'string' || id.length === 0 || id.trim() !== id)
+            return undefined;
+        if (!out.includes(id))
+            out.push(id);
+    }
+    return out;
+}
+function catalogSets(snapshot, models) {
+    let enabled;
+    const cleanModels = models === undefined ? [] : cleanIds(models);
+    if (cleanModels === undefined)
+        enabled = 'invalid';
+    else if (cleanModels.length === 0)
+        enabled = 'all';
+    else
+        enabled = cleanModels;
+    const rows = snapshot?.visibleRows;
+    const rawIds = [];
+    let rowsValid = Array.isArray(rows);
+    if (Array.isArray(rows)) {
+        for (const row of rows) {
+            if (typeof row?.id !== 'string' || row.id.length === 0 || row.id.trim() !== row.id) {
+                rowsValid = false;
+                continue;
+            }
+            if (!rawIds.includes(row.id))
+                rawIds.push(row.id);
+        }
+    }
+    const complete = snapshot?.complete === true && snapshot?.fresh === true && enabled !== 'invalid' && rowsValid;
+    const statusUsable = snapshot?.status === 'ready' || snapshot?.status === 'empty' || snapshot?.status === 'all-hidden';
+    const usableForConversion = complete && statusUsable && snapshot?.status === 'ready' && snapshot.fresh === true && rawIds.length > 0 && !snapshot?.failure;
+    const visibleIds = complete ? rawIds : [];
+    let confirmedIds = [];
+    if (complete && enabled !== 'invalid') {
+        confirmedIds = enabled === 'all' ? [...visibleIds] : visibleIds.filter(id => enabled.includes(id));
+    }
+    return {
+        visibleIds,
+        enabled,
+        confirmedIds,
+        complete,
+        usableForConversion,
+    };
+}
+function catalogInfoFromSnapshot(snapshot, contextKey) {
+    const sets = catalogSets(snapshot, []);
+    let routesKey;
+    if (Array.isArray(snapshot?.routes) && snapshot.routes.length > 0) {
+        const pairs = [];
+        let validRoutes = true;
+        for (const route of snapshot.routes) {
+            const provider = route?.provider;
+            const mode = route?.mode;
+            if (typeof provider !== 'string' || provider.length === 0 || provider.trim() !== provider
+                || (mode !== 'chat' && mode !== 'agent') || pairs.some(pair => pair[0] === provider)) {
+                validRoutes = false;
+                break;
+            }
+            pairs.push([provider, mode]);
+        }
+        if (validRoutes)
+            routesKey = JSON.stringify(pairs.sort((a, b) => a[0].localeCompare(b[0])));
+    }
+    const instanceId = typeof snapshot?.instanceId === 'string' ? snapshot.instanceId : undefined;
+    const sourceEpoch = typeof snapshot?.sourceEpoch === 'number' && Number.isSafeInteger(snapshot.sourceEpoch) ? snapshot.sourceEpoch : undefined;
+    const snapshotGeneration = typeof snapshot?.snapshotGeneration === 'number' && Number.isSafeInteger(snapshot.snapshotGeneration) ? snapshot.snapshotGeneration : undefined;
+    const effectiveContextKey = contextKey ?? (instanceId !== undefined && sourceEpoch !== undefined && snapshotGeneration !== undefined && routesKey !== undefined
+        ? JSON.stringify([instanceId, sourceEpoch, snapshotGeneration, routesKey]) : undefined);
+    return {
+        ids: [...sets.visibleIds],
+        full: sets.usableForConversion === true && routesKey !== undefined && instanceId !== undefined && sourceEpoch !== undefined && snapshotGeneration !== undefined,
+        formal: true,
+        ...(effectiveContextKey === undefined ? {} : { contextKey: effectiveContextKey }),
+        ...(snapshotGeneration === undefined ? {} : { generation: snapshotGeneration }),
+        ...(instanceId === undefined ? {} : { instanceId }),
+        ...(sourceEpoch === undefined ? {} : { sourceEpoch }),
+        ...(snapshotGeneration === undefined ? {} : { snapshotGeneration }),
+        ...(routesKey === undefined ? {} : { routesKey }),
+        fresh: snapshot?.fresh === true,
+        ...(typeof snapshot?.status === 'string' ? { status: snapshot.status } : {}),
+    };
+}
+function proofIdentityMatches(info, proof) {
+    if (!info.full)
+        return false;
+    if (info.formal === true) {
+        if (typeof info.instanceId !== 'string' || info.instanceId.length === 0)
+            return false;
+        if (typeof info.sourceEpoch !== 'number' || !Number.isSafeInteger(info.sourceEpoch) || info.sourceEpoch < 0)
+            return false;
+        if (typeof info.snapshotGeneration !== 'number' || !Number.isSafeInteger(info.snapshotGeneration) || info.snapshotGeneration < 0)
+            return false;
+        if (typeof info.routesKey !== 'string' || info.routesKey.length === 0)
+            return false;
+        if (info.fresh !== true || info.status !== 'ready')
+            return false;
+        if (proof.instanceId !== info.instanceId || proof.sourceEpoch !== info.sourceEpoch || proof.snapshotGeneration !== info.snapshotGeneration
+            || proof.routesKey !== info.routesKey)
+            return false;
+    }
+    else {
+        if (info.fresh === false)
+            return false;
+        if (info.status !== undefined && info.status !== 'ready')
+            return false;
+        if (info.instanceId !== undefined && proof.instanceId !== info.instanceId)
+            return false;
+        if (info.sourceEpoch !== undefined && proof.sourceEpoch !== info.sourceEpoch)
+            return false;
+        if (info.snapshotGeneration !== undefined && proof.snapshotGeneration !== info.snapshotGeneration)
+            return false;
+        if (info.routesKey !== undefined && proof.routesKey !== info.routesKey)
+            return false;
+    }
+    if (info.ids.length === 0)
+        return false;
+    if (info.contextKey !== undefined && proof.contextKey !== info.contextKey)
+        return false;
+    if (info.generation !== undefined && proof.generation !== info.generation)
+        return false;
+    return true;
+}
+function validateCatalogToggleProof(info, snapshot, target, baseline, proof) {
+    const cleanTarget = cleanIds(target);
+    if (cleanTarget === undefined)
+        return 'invalid-model-list';
+    const snapshotModels = snapshot.value.models === undefined ? [] : cleanIds(snapshot.value.models);
+    if (snapshotModels === undefined)
+        return 'invalid-model-list';
+    const cleanInfo = cleanIds(info.ids);
+    if (cleanInfo === undefined)
+        return 'invalid-catalog';
+    if (cleanTarget.length === 0) {
+        if (proof === undefined || proof.action !== 'enable')
+            return 'catalogue-required';
+        if (!proofIdentityMatches(info, proof))
+            return 'models-context-changed';
+        const cleanBaseline = cleanIds(proof.baseline);
+        if (cleanBaseline === undefined || typeof proof.id !== 'string' || proof.id.length === 0 || cleanBaseline.includes(proof.id))
+            return 'models-context-changed';
+        if (!info.full || cleanInfo.length === 0 || !cleanInfo.includes(proof.id))
+            return 'models-context-changed';
+        if (cleanBaseline.length + 1 !== cleanInfo.length || !cleanBaseline.every(id => cleanInfo.includes(id)))
+            return 'models-context-changed';
+        if (cleanBaseline.length !== proof.baseline.length)
+            return 'models-context-changed';
+        const argBaseline = cleanIds(baseline);
+        if (argBaseline === undefined || JSON.stringify(argBaseline) !== JSON.stringify(cleanBaseline))
+            return 'models-context-changed';
+        if (JSON.stringify(snapshotModels) !== JSON.stringify(cleanBaseline))
+            return 'models-context-changed';
+        return true;
+    }
+    if (proof !== undefined && proof.action === 'disable') {
+        if (!proofIdentityMatches(info, proof))
+            return 'models-context-changed';
+        if (!Array.isArray(proof.baseline) || proof.baseline.length !== 0)
+            return 'models-context-changed';
+        if (typeof proof.id !== 'string' || proof.id.length === 0 || !cleanInfo.includes(proof.id) || cleanInfo.length < 2)
+            return 'models-context-changed';
+        const expected = cleanInfo.filter(id => id !== proof.id);
+        if (JSON.stringify(cleanTarget) !== JSON.stringify(expected))
+            return 'models-context-changed';
+        if (snapshotModels.length !== 0)
+            return 'models-context-changed';
+        const argBaseline = Array.isArray(baseline) ? cleanIds(baseline) : undefined;
+        if (argBaseline === undefined || argBaseline.length !== 0)
+            return 'models-context-changed';
+        return true;
+    }
+    const argBaselineExplicit = Array.isArray(baseline) ? cleanIds(baseline) : undefined;
+    if (argBaselineExplicit === undefined)
+        return 'models-context-changed';
+    if (argBaselineExplicit.length === 0)
+        return 'catalogue-required';
+    if (info.formal === true) {
+        if (proof === undefined || proof.action !== 'edit')
+            return 'models-context-changed';
+        if (!proofIdentityMatches(info, proof))
+            return 'models-context-changed';
+        const proofBaseline = cleanIds(proof.baseline);
+        if (proofBaseline === undefined || JSON.stringify(proofBaseline) !== JSON.stringify(argBaselineExplicit))
+            return 'models-context-changed';
+        if (!info.full || info.fresh !== true || info.status !== 'ready')
+            return 'models-context-changed';
+        if (typeof info.instanceId !== 'string' || info.instanceId.length === 0)
+            return 'models-context-changed';
+        if (typeof info.sourceEpoch !== 'number' || !Number.isSafeInteger(info.sourceEpoch) || info.sourceEpoch < 0)
+            return 'models-context-changed';
+        if (typeof info.snapshotGeneration !== 'number' || !Number.isSafeInteger(info.snapshotGeneration) || info.snapshotGeneration < 0)
+            return 'models-context-changed';
+        if (typeof info.routesKey !== 'string' || info.routesKey.length === 0)
+            return 'models-context-changed';
+        if (cleanTarget.length === 0)
+            return 'models-context-changed';
+        if (!cleanTarget.some(id => cleanInfo.includes(id)))
+            return 'no-confirmed-model';
+        if (JSON.stringify(snapshotModels) !== JSON.stringify(argBaselineExplicit))
+            return 'models-context-changed';
+        return true;
+    }
+    if (cleanTarget.length === 0)
+        return 'models-context-changed';
+    if (JSON.stringify(snapshotModels) !== JSON.stringify(argBaselineExplicit) && JSON.stringify(snapshotModels) !== JSON.stringify(cleanTarget)) {
+        return 'models-context-changed';
+    }
+    return true;
+}
 function clone(value) { return structuredClone(value); }
 function same(field, left, right) {
     return field === 'cli' ? (left ?? null) === (right ?? null) : JSON.stringify(left) === JSON.stringify(right);
@@ -110,8 +328,63 @@ function valueOf(snapshot, field) {
     if (field === 'profile')
         return snapshot.value.injectThirdPartyProfile ?? false;
     if (field === 'models')
-        return clone(snapshot.value.models ?? []);
+        return snapshot.value.models === undefined ? [] : clone(snapshot.value.models);
     return snapshot.value.codexBin ?? null;
+}
+function cliStateKey(snapshot) {
+    const effectivePresent = Object.hasOwn(snapshot.value, 'codexBin');
+    const encodeOptional = (value) => value === undefined ? { present: false } : { present: true, value };
+    return JSON.stringify({
+        effective: { present: effectivePresent, value: snapshot.value.codexBin ?? null },
+        user: encodeOptional(snapshot.userCodexBin),
+        origin: snapshot.cliOrigin ?? null,
+        base: encodeOptional(snapshot.baseCodexBin),
+    });
+}
+const EXPLICIT_WRITE_REJECTIONS = new Set(['settings/rejected', 'settings/conflict', 'settings/forbidden', 'settings/missing-namespace', 'settings/invalid-revision']);
+const EXPLICIT_CLI_REJECTIONS = new Set(['conflict', ...EXPLICIT_WRITE_REJECTIONS]);
+const DEFINITE_WRITE_REJECTIONS = new Set(['settings/forbidden', 'settings/missing-namespace', 'settings/invalid-revision']);
+function mapExplicitRejection(code) {
+    if (code !== undefined && EXPLICIT_WRITE_REJECTIONS.has(code))
+        return code === 'settings/conflict' ? 'conflict' : code;
+    return 'uncertain';
+}
+function cliRestoreKind(snapshot) {
+    const effective = valueOf(snapshot, 'cli');
+    const origin = snapshot.cliOrigin;
+    const base = snapshot.baseCodexBin;
+    if (origin === 'unset') {
+        if (base === undefined)
+            return effective === null ? 'inherited' : 'unknown';
+        return effective === base ? 'inherited' : 'unknown';
+    }
+    if (base !== undefined && effective === base) {
+        if (origin === 'explicit' && (snapshot.userCodexBin === undefined || snapshot.userCodexBin === base))
+            return 'base-value';
+        if (origin === 'unknown' && snapshot.userCodexBin === null && base === null)
+            return 'base-value';
+    }
+    return origin === 'explicit' ? 'explicit' : 'unknown';
+}
+function targetMatches(snapshot, field, target, writeAttempted = false) {
+    if (field !== 'cli')
+        return same(field, target, valueOf(snapshot, field));
+    const effective = valueOf(snapshot, 'cli');
+    const origin = snapshot.cliOrigin;
+    if (target === null) {
+        if (origin === undefined)
+            return effective === null;
+        const restore = cliRestoreKind(snapshot);
+        return restore === 'inherited' || (writeAttempted && restore === 'base-value');
+    }
+    if (target === '') {
+        if (origin === undefined)
+            return effective === '';
+        return origin === 'explicit' && snapshot.userCodexBin === '' && effective === '';
+    }
+    if (effective !== target)
+        return false;
+    return origin === undefined || (origin === 'explicit' && (snapshot.userCodexBin === undefined || snapshot.userCodexBin === target));
 }
 function opsOf(field, target) {
     if (field === 'profile')
@@ -151,6 +424,13 @@ class SettingsController {
     disposed = false;
     cliDraftValue;
     cliBase;
+    cliDraftPredecessor;
+    cliDraftIntent;
+    cliEventEvidence;
+    cliNeedsReconfirm = false;
+    cliDraftInvalidated = false;
+    cliDraftCommitted = false;
+    authEpoch = 0;
     now;
     constructor(host, options) {
         this.host = host;
@@ -203,7 +483,11 @@ class SettingsController {
         if (this.disposed || this.snapshot === undefined || !this.admit(snapshot, true))
             return;
         const old = this.snapshot;
+        if (old.writable !== snapshot.writable)
+            this.authEpoch += 1;
         this.snapshot = snapshot;
+        const cliChanged = !same('cli', cliStateKey(old), cliStateKey(snapshot));
+        const preserveCliRestore = this.pendingCliRestoreEvidence(snapshot);
         this.invalidateStaleRetries(snapshot);
         if (!snapshot.writable) {
             this.cancelForReadonly();
@@ -211,36 +495,73 @@ class SettingsController {
             return;
         }
         for (const field of Object.keys(this.errors)) {
+            if (field === 'cli' && preserveCliRestore)
+                continue;
+            if (field === 'cli' && this.cliDraftInvalidated)
+                continue;
             if (!same(field, valueOf(old, field), valueOf(snapshot, field)))
                 this.clearError(field);
         }
         for (const field of Object.keys(this.optimistic)) {
-            const remote = valueOf(snapshot, field);
-            const oldValue = valueOf(old, field);
+            const remote = field === 'cli' ? cliStateKey(snapshot) : valueOf(snapshot, field);
+            const oldValue = field === 'cli' ? cliStateKey(old) : valueOf(old, field);
             const active = this.activeIntent?.field === field ? this.activeIntent : undefined;
             const target = this.optimistic[field];
             if (same(field, oldValue, remote)) {
             }
-            else if (active !== undefined && same(field, active.target, remote)) {
-                if (field === 'cli' && this.cliDraftValue !== undefined)
-                    this.cliBase = remote;
+            else if (field === 'cli' && preserveCliRestore) {
+                if (active !== undefined)
+                    this.cliEventEvidence = active;
+            }
+            else if (field === 'cli' && active !== undefined
+                && targetMatches(snapshot, 'cli', active.target, active.attempted === true)) {
+                this.cliEventEvidence = active;
+                if (!this.cliDraftInvalidated)
+                    this.clearError(field);
+            }
+            else if (field !== 'cli' && active !== undefined && same(field, active.target, remote)) {
                 this.clearError(field);
             }
-            else if (same(field, target, remote)) {
+            else if (targetMatches(snapshot, field, target, active !== undefined && active.generation === this.generation[field] && same(field, active.target, target) && active.attempted === true)) {
                 this.cancelDependents(field);
-                this.clearError(field);
+                if (!(field === 'cli' && this.cliDraftInvalidated))
+                    this.clearError(field);
             }
             else {
+                if (field === 'cli') {
+                    const cliSourceOnly = same('cli', valueOf(old, 'cli'), valueOf(snapshot, 'cli'));
+                    const preservedDraft = cliSourceOnly && this.invalidateIndependentCliDraft(snapshot);
+                    if (this.activeIntent?.field === 'cli' && this.activeIntent.status === 'pending')
+                        this.activeIntent.status = 'cancelled';
+                    for (const queued of this.queue)
+                        if (queued.field === 'cli')
+                            queued.status = 'cancelled';
+                    for (let i = this.queue.length - 1; i >= 0; i -= 1)
+                        if (this.queue[i].field === 'cli')
+                            this.queue.splice(i, 1);
+                    if (!preservedDraft)
+                        this.clearCliDraft();
+                }
                 this.cancelDependents(field);
                 this.setError(field, 'external-edit');
             }
         }
-        if (this.cliDraftValue !== undefined && !this.pending.cli && !same('cli', valueOf(old, 'cli'), valueOf(snapshot, 'cli'))) {
-            this.cliDraftValue = undefined;
-            this.cliBase = undefined;
+        this.clearInvalidatedCliDraftForEffectiveChange(old, snapshot);
+        this.invalidateIndependentCliDraft(snapshot);
+        const cliEffectiveChanged = !same('cli', valueOf(old, 'cli'), valueOf(snapshot, 'cli'));
+        if (this.cliDraftValue !== undefined && !this.pending.cli && cliChanged && (!this.cliDraftInvalidated || cliEffectiveChanged)) {
+            this.clearCliDraft();
             this.setError('cli', 'external-edit');
         }
         this.notify();
+    }
+    pendingCliRestoreEvidence(snapshot) {
+        const active = this.activeIntent;
+        if (active === undefined || active.field !== 'cli' || active.target !== null || active.attempted !== true)
+            return false;
+        if (this.generation.cli !== active.generation || this.pending.cli !== true || this.optimistic.cli !== null)
+            return false;
+        return cliRestoreKind(snapshot) === 'base-value';
     }
     setWritableSnapshot(snapshot) { this.acceptExternal(snapshot); }
     whenIdle() {
@@ -260,17 +581,68 @@ class SettingsController {
     }
     invalidateStaleRetries(snapshot) {
         for (const field of Object.keys(this.retryTargets)) {
+            if (field === 'cli' && this.cliDraftInvalidated)
+                continue;
             const retry = this.retryTargets[field];
-            if (retry !== undefined && !same(field, retry.baseline, valueOf(snapshot, field)))
+            if (retry !== undefined && (field === 'cli' ? !same('cli', retry.baseline, cliStateKey(snapshot)) : !same(field, retry.baseline, valueOf(snapshot, field))))
                 this.clearError(field);
         }
     }
+    invalidateIndependentCliDraft(snapshot) {
+        if (this.cliDraftValue === undefined || this.pending.cli !== true || this.cliDraftCommitted === true)
+            return false;
+        if (!(this.cliDraftPredecessor === null || this.cliDraftPredecessor === undefined))
+            return false;
+        if (this.cliBase === undefined || same('cli', cliStateKey(snapshot), this.cliBase))
+            return false;
+        this.cliDraftInvalidated = true;
+        this.cliNeedsReconfirm = true;
+        this.setError('cli', 'external-edit');
+        return true;
+    }
+    clearInvalidatedCliDraftForEffectiveChange(previous, snapshot) {
+        if (this.cliDraftValue === undefined || !this.cliDraftInvalidated)
+            return false;
+        if (previous !== undefined && same('cli', valueOf(previous, 'cli'), valueOf(snapshot, 'cli')))
+            return false;
+        if (this.pending.cli === true) {
+            if (this.activeIntent?.field === 'cli' && this.activeIntent.status === 'pending')
+                this.activeIntent.status = 'cancelled';
+            for (const queued of this.queue)
+                if (queued.field === 'cli')
+                    queued.status = 'cancelled';
+            for (let i = this.queue.length - 1; i >= 0; i -= 1)
+                if (this.queue[i].field === 'cli')
+                    this.queue.splice(i, 1);
+            this.cancelDependents('cli');
+        }
+        this.clearCliDraft();
+        this.setError('cli', 'external-edit');
+        return true;
+    }
     cancelForReadonly() {
+        for (const intent of this.queue)
+            if (intent.status === 'pending')
+                intent.status = 'cancelled';
         this.queue.length = 0;
+        if (this.activeIntent?.status === 'pending')
+            this.activeIntent.status = 'cancelled';
         for (const field of Object.keys(this.optimistic))
             this.cancelDependents(field);
-        this.cliDraftValue = undefined;
-        this.cliBase = undefined;
+        this.clearCliDraft();
+    }
+    observeSnapshot(snapshot) {
+        const previous = this.snapshot;
+        if (this.snapshot !== undefined && this.snapshot.writable !== snapshot.writable)
+            this.authEpoch += 1;
+        this.snapshot = snapshot;
+        if (!snapshot.writable) {
+            this.cancelForReadonly();
+            return false;
+        }
+        this.clearInvalidatedCliDraftForEffectiveChange(previous, snapshot);
+        this.invalidateIndependentCliDraft(snapshot);
+        return true;
     }
     setProfile(target) { this.enqueue('profile', target); }
     toggleProfile() { if (this.status === 'ready')
@@ -287,14 +659,42 @@ class SettingsController {
             return;
         if (typeof id !== 'string' || id.length === 0)
             return;
+        const state = this.modelToggleState(id);
+        if (state === undefined)
+            return;
+        this.applyModelToggle(id, !state.on, state);
+    }
+    setModelEnabled(id, enabled) {
+        if (this.disposed || this.status !== 'ready' || !this.snapshot?.writable)
+            return;
+        if (typeof id !== 'string' || id.length === 0)
+            return;
+        const state = this.modelToggleState(id);
+        if (state === undefined)
+            return;
+        const target = Boolean(enabled);
+        if (state.on === target)
+            return;
+        this.applyModelToggle(id, target, state);
+    }
+    modelToggleState(id) {
         const effective = this.effective('models');
-        const raw = Array.isArray(effective) ? effective.filter((item) => typeof item === 'string' && item.length > 0) : [];
+        if (effective !== undefined && (!Array.isArray(effective) || effective.some(item => typeof item !== 'string' || item.length === 0 || item.trim() !== item))) {
+            this.setError('models', 'invalid-model-list');
+            this.notify();
+            return undefined;
+        }
+        const raw = Array.isArray(effective) ? effective : [];
         const explicit = [...new Set(raw)];
         const info = this.catalogInfo();
         const ids = [...new Set(info.ids)];
         const unrestricted = explicit.length === 0;
         const on = unrestricted || explicit.includes(id);
-        if (on) {
+        return { explicit, info, ids, unrestricted, on };
+    }
+    applyModelToggle(id, enable, state) {
+        const { explicit, info, ids, unrestricted } = state;
+        if (!enable) {
             if (unrestricted) {
                 if (!info.full || ids.length === 0 || !ids.includes(id)) {
                     this.setError('models', 'catalogue-required');
@@ -310,6 +710,10 @@ class SettingsController {
                     action: 'disable', id, baseline: [],
                     ...(info.contextKey === undefined ? {} : { contextKey: info.contextKey }),
                     ...(info.generation === undefined ? {} : { generation: info.generation }),
+                    ...(info.instanceId === undefined ? {} : { instanceId: info.instanceId }),
+                    ...(info.sourceEpoch === undefined ? {} : { sourceEpoch: info.sourceEpoch }),
+                    ...(info.snapshotGeneration === undefined ? {} : { snapshotGeneration: info.snapshotGeneration }),
+                    ...(info.routesKey === undefined ? {} : { routesKey: info.routesKey }),
                 };
                 this.enqueue('models', ids.filter(item => item !== id), undefined, proof);
                 return;
@@ -317,11 +721,12 @@ class SettingsController {
             const next = explicit.filter(item => item !== id);
             const confirmed = next.filter(item => ids.includes(item));
             if (next.length === 0 || confirmed.length === 0) {
-                this.setError('models', 'last-model');
+                const hadConfirmed = explicit.some(item => ids.includes(item));
+                this.setError('models', hadConfirmed ? 'last-model' : 'enable-confirmed-first');
                 this.notify();
                 return;
             }
-            this.enqueue('models', next);
+            this.enqueue('models', next, undefined, this.editProof(info, explicit));
             return;
         }
         const next = [...explicit, id];
@@ -333,45 +738,98 @@ class SettingsController {
                 action: 'enable', id, baseline: [...explicit],
                 ...(info.contextKey === undefined ? {} : { contextKey: info.contextKey }),
                 ...(info.generation === undefined ? {} : { generation: info.generation }),
+                ...(info.instanceId === undefined ? {} : { instanceId: info.instanceId }),
+                ...(info.sourceEpoch === undefined ? {} : { sourceEpoch: info.sourceEpoch }),
+                ...(info.snapshotGeneration === undefined ? {} : { snapshotGeneration: info.snapshotGeneration }),
+                ...(info.routesKey === undefined ? {} : { routesKey: info.routesKey }),
             };
             this.enqueue('models', [], undefined, proof);
         }
         else {
-            this.enqueue('models', next);
+            this.enqueue('models', next, undefined, this.editProof(info, explicit));
         }
+    }
+    editProof(info, baseline) {
+        if (info.formal !== true)
+            return undefined;
+        return {
+            action: 'edit', baseline: [...baseline],
+            ...(info.contextKey === undefined ? {} : { contextKey: info.contextKey }),
+            ...(info.generation === undefined ? {} : { generation: info.generation }),
+            ...(info.instanceId === undefined ? {} : { instanceId: info.instanceId }),
+            ...(info.sourceEpoch === undefined ? {} : { sourceEpoch: info.sourceEpoch }),
+            ...(info.snapshotGeneration === undefined ? {} : { snapshotGeneration: info.snapshotGeneration }),
+            ...(info.routesKey === undefined ? {} : { routesKey: info.routesKey }),
+        };
     }
     editCli(text) {
         if (this.disposed || this.status !== 'ready' || !this.snapshot?.writable)
             return;
-        if (this.cliDraftValue === undefined)
-            this.cliBase = this.snapshot === undefined ? undefined : valueOf(this.snapshot, 'cli');
+        if (this.cliDraftValue === undefined) {
+            this.cliBase = this.snapshot === undefined ? undefined : cliStateKey(this.snapshot);
+            this.cliDraftPredecessor = this.newCliDraftPredecessor();
+            this.cliDraftCommitted = false;
+            this.cliNeedsReconfirm = false;
+            this.cliDraftInvalidated = false;
+            this.cliDraftIntent = undefined;
+        }
+        else if (this.cliDraftValue !== text && this.cliDraftCommitted) {
+            this.cliBase = this.snapshot === undefined ? undefined : cliStateKey(this.snapshot);
+            this.cliDraftPredecessor = this.newCliDraftPredecessor();
+            this.cliDraftCommitted = false;
+            this.cliNeedsReconfirm = false;
+            this.cliDraftInvalidated = false;
+            this.cliDraftIntent = undefined;
+        }
+        else if (this.cliDraftValue !== text && (this.cliNeedsReconfirm || this.cliDraftInvalidated)) {
+            this.cliBase = this.snapshot === undefined ? undefined : cliStateKey(this.snapshot);
+            this.cliDraftPredecessor = this.newCliDraftPredecessor();
+            this.cliDraftCommitted = false;
+            this.cliDraftIntent = undefined;
+            this.cliNeedsReconfirm = false;
+            this.cliDraftInvalidated = false;
+        }
         this.cliDraftValue = text;
         this.notify();
     }
-    commitCli() {
+    commitCli(explicit = true) {
         if (this.cliDraftValue === undefined || this.snapshot === undefined)
             return;
-        const target = this.cliDraftValue.trim() === '' ? null : this.cliDraftValue.trim();
-        if (this.cliBase !== undefined && !same('cli', valueOf(this.snapshot, 'cli'), this.cliBase)
-            && !same('cli', target, valueOf(this.snapshot, 'cli'))) {
-            this.cliDraftValue = undefined;
-            this.cliBase = undefined;
+        if (this.cliDraftInvalidated || (this.cliNeedsReconfirm && !explicit))
+            return;
+        const target = this.cliDraftValue.trim();
+        if (this.pending.cli !== true && this.cliBase !== undefined && !same('cli', cliStateKey(this.snapshot), this.cliBase)
+            && !targetMatches(this.snapshot, 'cli', target)) {
+            this.clearCliDraft();
             this.setError('cli', 'external-edit');
             this.notify();
             return;
         }
-        if (same('cli', target, valueOf(this.snapshot, 'cli')) && !this.pending.cli) {
-            this.cliDraftValue = undefined;
-            this.cliBase = undefined;
+        if (targetMatches(this.snapshot, 'cli', target) && !this.pending.cli) {
+            this.clearCliDraft();
+            this.clearError('cli');
             this.notify();
             return;
         }
         this.enqueue('cli', target);
     }
+    restoreCliInherited() {
+        if (this.disposed || this.status !== 'ready' || !this.snapshot?.writable)
+            return;
+        this.clearCliDraft();
+        this.enqueue('cli', null);
+    }
     retry(field) {
         const record = this.retryTargets[field];
-        if (record === undefined || !this.snapshot?.writable || !same(field, record.baseline, valueOf(this.snapshot, field)))
+        if (record === undefined || !this.snapshot?.writable || (field === 'cli' ? !same('cli', record.baseline, cliStateKey(this.snapshot)) : !same(field, record.baseline, valueOf(this.snapshot, field))))
             return;
+        if (field === 'cli' && this.cliDraftValue !== undefined) {
+            if (record.target === null)
+                return;
+            const draftTarget = this.cliDraftValue.trim();
+            if (!same('cli', record.target, draftTarget))
+                return;
+        }
         this.enqueue(field, record.target, record.baseline, record.proof);
     }
     clearFieldError(field) {
@@ -457,9 +915,7 @@ class SettingsController {
                     ensure();
                     if (!reply.ok || !this.admit(reply.value))
                         throw new Error('snapshot not admitted');
-                    if (!reply.value.writable)
-                        this.cancelForReadonly();
-                    this.snapshot = reply.value;
+                    this.observeSnapshot(reply.value);
                     this.invalidateStaleRetries(reply.value);
                     this.notify();
                     return reply.value;
@@ -480,9 +936,7 @@ class SettingsController {
                             if (reply.ok) {
                                 if (!this.admit(reply.value))
                                     return { ok: false, error: { code: 'settings/stale-response' } };
-                                if (!reply.value.writable)
-                                    this.cancelForReadonly();
-                                this.snapshot = reply.value;
+                                this.observeSnapshot(reply.value);
                                 this.invalidateStaleRetries(reply.value);
                                 this.notify();
                             }
@@ -552,23 +1006,38 @@ class SettingsController {
         }
         if (this.pending[field] && same(field, target, this.optimistic[field]))
             return;
-        if (field === 'cli' && this.cliBase !== undefined && !same('cli', valueOf(this.snapshot, 'cli'), this.cliBase)
-            && !same('cli', target, valueOf(this.snapshot, 'cli'))) {
-            this.cliDraftValue = undefined;
-            this.cliBase = undefined;
+        if (field === 'cli' && this.pending.cli !== true && this.cliBase !== undefined && !same('cli', cliStateKey(this.snapshot), this.cliBase)
+            && !targetMatches(this.snapshot, 'cli', target)) {
+            this.clearCliDraft();
             this.setError('cli', 'external-edit');
             this.notify();
             return;
         }
+        let predecessor;
+        if (field === 'cli') {
+            if (this.cliDraftValue !== undefined && this.cliDraftPredecessor !== undefined) {
+                predecessor = this.cliDraftPredecessor === null ? undefined : this.cliDraftPredecessor;
+            }
+            else {
+                predecessor = this.latestPendingCliIntent();
+            }
+        }
         const baseGeneration = this.generation[field] ?? 0;
-        const baseline = baselineOverride === undefined ? this.effective(field) : clone(baselineOverride);
+        const baseline = baselineOverride === undefined ? (field === 'cli' ? cliStateKey(this.snapshot) : this.effective(field)) : clone(baselineOverride);
         this.generation[field] = baseGeneration + 1;
         const generation = this.generation[field];
         this.optimistic[field] = clone(target);
         this.pending[field] = true;
         this.clearError(field);
         const savedProof = proof === undefined ? undefined : clone(proof);
-        this.queue.push({ field, sequence: ++this.nextSequence, generation, baseGeneration, target: clone(target), baseline: clone(baseline), ...(savedProof === undefined ? {} : { proof: savedProof }) });
+        if (field === 'cli')
+            this.cliEventEvidence = undefined;
+        if (field === 'cli' && this.cliDraftValue !== undefined)
+            this.cliDraftCommitted = true;
+        const intent = { field, sequence: ++this.nextSequence, generation, baseGeneration, target: clone(target), baseline: clone(baseline), status: 'pending', ...(predecessor === undefined ? {} : { predecessor }), ...(savedProof === undefined ? {} : { proof: savedProof }) };
+        if (field === 'cli' && this.cliDraftValue !== undefined)
+            this.cliDraftIntent = intent;
+        this.queue.push(intent);
         this.kick();
         this.notify();
     }
@@ -607,14 +1076,17 @@ class SettingsController {
     eligible(intent) {
         if (this.deferred.has(intent.field))
             return false;
+        if (intent.field === 'cli' && intent.predecessor !== undefined && intent.predecessor.status !== 'confirmed')
+            return false;
         return this.pendingExclusives === 0 || this.exclusiveBarrier === undefined || intent.sequence <= this.exclusiveBarrier;
     }
     async flush(intent) {
         const { field, generation, target } = intent;
         const epoch = this.epochValue;
+        const authEpoch = this.authEpoch;
         this.activeIntent = intent;
         try {
-            if (this.failedUpTo[field] !== undefined && intent.baseGeneration <= this.failedUpTo[field])
+            if (field !== 'cli' && this.failedUpTo[field] !== undefined && intent.baseGeneration <= this.failedUpTo[field])
                 return;
             let reply;
             try {
@@ -623,34 +1095,61 @@ class SettingsController {
             catch {
                 reply = { ok: false };
             }
-            if (this.disposed || this.epochValue !== epoch)
+            if (this.disposed || this.epochValue !== epoch || authEpoch !== this.authEpoch || (intent.field === 'cli' && intent.status !== 'pending'))
                 return;
             if (!reply.ok || !this.admit(reply.value)) {
                 this.reject(field, intent, 'describe-failed');
                 return;
             }
-            this.snapshot = reply.value;
             this.invalidateStaleRetries(reply.value);
-            if (!reply.value.writable) {
+            if (!this.observeSnapshot(reply.value)) {
                 this.reject(field, intent, 'readonly');
                 return;
             }
-            if (same(field, target, valueOf(reply.value, field))) {
+            if (authEpoch !== this.authEpoch || (intent.field === 'cli' && intent.status !== 'pending'))
+                return;
+            if (targetMatches(reply.value, field, target)) {
                 this.settle(field, intent);
                 return;
             }
-            if (field === 'models' && this.options.validateModels !== undefined) {
-                const verdict = this.options.validateModels(reply.value, Array.isArray(target) ? target : [], intent.baseline, intent.proof);
-                if (verdict !== true) {
-                    this.reject(field, intent, typeof verdict === 'string' ? verdict : 'models-context-changed');
+            if (field === 'models') {
+                const internal = validateCatalogToggleProof(this.catalogInfo(), reply.value, Array.isArray(target) ? target : [], intent.baseline, intent.proof);
+                if (internal !== true) {
+                    this.reject(field, intent, internal);
                     return;
                 }
+                if (this.options.validateModels !== undefined) {
+                    const verdict = this.options.validateModels(reply.value, Array.isArray(target) ? target : [], intent.baseline, intent.proof);
+                    if (verdict !== true) {
+                        this.reject(field, intent, typeof verdict === 'string' ? verdict : 'models-context-changed');
+                        return;
+                    }
+                }
+                if (this.options.validateModelsAsync !== undefined) {
+                    let live;
+                    try {
+                        live = await this.options.validateModelsAsync(reply.value, Array.isArray(target) ? target : [], intent.baseline, intent.proof);
+                    }
+                    catch {
+                        live = 'models-context-changed';
+                    }
+                    if (this.disposed || this.epochValue !== epoch || authEpoch !== this.authEpoch || (intent.field === 'cli' && intent.status !== 'pending'))
+                        return;
+                    if (live !== true) {
+                        this.reject(field, intent, typeof live === 'string' ? live : 'models-context-changed');
+                        return;
+                    }
+                }
             }
-            const base = valueOf(reply.value, field);
-            if (!same(field, intent.baseline, base) && !same(field, target, base)) {
+            const base = field === 'cli' ? cliStateKey(reply.value) : valueOf(reply.value, field);
+            const writeChangedState = (snapshot) => !same(field, base, field === 'cli' ? cliStateKey(snapshot) : valueOf(snapshot, field));
+            const baselineMatches = same(field, intent.baseline, base);
+            const explicitWriteReject = (failureCode) => failureCode !== undefined && EXPLICIT_WRITE_REJECTIONS.has(failureCode);
+            if (!baselineMatches && !targetMatches(reply.value, field, target)) {
                 this.reject(field, intent, 'external-edit');
                 return;
             }
+            intent.attempted = true;
             let result;
             try {
                 result = await this.host.mutate(this.options.ns, opsOf(field, target), reply.value.revision);
@@ -658,9 +1157,18 @@ class SettingsController {
             catch {
                 result = { ok: false, error: { code: 'transport/unknown' } };
             }
-            if (this.disposed || this.epochValue !== epoch)
+            if (this.disposed || this.epochValue !== epoch || authEpoch !== this.authEpoch || (intent.field === 'cli' && intent.status !== 'pending'))
                 return;
             if (result.ok) {
+                const ackMatches = targetMatches(result.value, field, target, true);
+                if (field === 'cli') {
+                    if (!ackMatches) {
+                        this.reject(field, intent, 'unexpected-response');
+                        return;
+                    }
+                    this.settleCliAck(intent, result.value);
+                    return;
+                }
                 if (!this.admit(result.value)) {
                     if (this.generation[field] === generation)
                         this.reject(field, intent, 'stale-response');
@@ -668,14 +1176,11 @@ class SettingsController {
                 }
                 this.snapshot = result.value;
                 this.invalidateStaleRetries(result.value);
-                if (!same(field, target, valueOf(result.value, field))) {
+                if (!ackMatches) {
                     this.reject(field, intent, 'unexpected-response');
                     return;
                 }
-                if (this.generation[field] === generation)
-                    this.settle(field, intent);
-                else if (field === 'cli' && this.cliBase !== undefined)
-                    this.cliBase = valueOf(result.value, 'cli');
+                this.settle(field, intent, true);
                 return;
             }
             const code = result.error?.code;
@@ -683,7 +1188,11 @@ class SettingsController {
                 this.reject(field, intent, 'settings/rejected', result.error?.message);
                 return;
             }
-            const definiteReject = code === 'settings/missing-namespace' || code === 'settings/invalid-revision' || code === 'settings/forbidden';
+            const definiteReject = code !== undefined && DEFINITE_WRITE_REJECTIONS.has(code);
+            if (definiteReject) {
+                this.reject(field, intent, code);
+                return;
+            }
             {
                 let check;
                 try {
@@ -692,28 +1201,63 @@ class SettingsController {
                 catch {
                     check = { ok: false };
                 }
-                if (this.disposed || this.epochValue !== epoch)
+                if (this.disposed || this.epochValue !== epoch || authEpoch !== this.authEpoch || (intent.field === 'cli' && intent.status !== 'pending'))
                     return;
                 if (!check.ok || !this.admit(check.value)) {
                     this.reject(field, intent, 'uncertain');
                     return;
                 }
-                this.snapshot = check.value;
                 this.invalidateStaleRetries(check.value);
-                if (same(field, target, valueOf(check.value, field))) {
-                    this.settle(field, intent);
+                if (!this.observeSnapshot(check.value)) {
+                    this.reject(field, intent, 'readonly');
+                    return;
+                }
+                if (authEpoch !== this.authEpoch || (intent.field === 'cli' && intent.status !== 'pending'))
+                    return;
+                if (targetMatches(check.value, field, target, true)) {
+                    if (!explicitWriteReject(code) && writeChangedState(check.value)) {
+                        this.settle(field, intent, true);
+                        return;
+                    }
+                    if (this.canConvergeByOther(field, intent, code, check.value)) {
+                        this.settleConverged(field, intent);
+                        return;
+                    }
+                    this.reject(field, intent, code === 'settings/conflict' ? 'conflict' : 'uncertain');
                     return;
                 }
                 if (code !== 'settings/conflict' || this.generation[field] !== generation
-                    || !same(field, base, valueOf(check.value, field)) || !check.value.writable || this.deferred.has(field)) {
-                    this.reject(field, intent, definiteReject ? code : code === 'settings/conflict' ? 'conflict' : 'uncertain');
+                    || (field === 'cli' ? !same(field, base, cliStateKey(check.value)) : !same(field, base, valueOf(check.value, field))) || !check.value.writable || this.deferred.has(field)) {
+                    this.reject(field, intent, code === 'settings/conflict' ? 'conflict' : 'uncertain');
                     return;
                 }
-                if (field === 'models' && this.options.validateModels !== undefined) {
-                    const verdict = this.options.validateModels(check.value, Array.isArray(target) ? target : [], intent.baseline, intent.proof);
-                    if (verdict !== true) {
-                        this.reject(field, intent, typeof verdict === 'string' ? verdict : 'models-context-changed');
+                if (field === 'models') {
+                    const internal = validateCatalogToggleProof(this.catalogInfo(), check.value, Array.isArray(target) ? target : [], intent.baseline, intent.proof);
+                    if (internal !== true) {
+                        this.reject(field, intent, internal);
                         return;
+                    }
+                    if (this.options.validateModels !== undefined) {
+                        const verdict = this.options.validateModels(check.value, Array.isArray(target) ? target : [], intent.baseline, intent.proof);
+                        if (verdict !== true) {
+                            this.reject(field, intent, typeof verdict === 'string' ? verdict : 'models-context-changed');
+                            return;
+                        }
+                    }
+                    if (this.options.validateModelsAsync !== undefined) {
+                        let live;
+                        try {
+                            live = await this.options.validateModelsAsync(check.value, Array.isArray(target) ? target : [], intent.baseline, intent.proof);
+                        }
+                        catch {
+                            live = 'models-context-changed';
+                        }
+                        if (this.disposed || this.epochValue !== epoch || authEpoch !== this.authEpoch || (intent.field === 'cli' && intent.status !== 'pending'))
+                            return;
+                        if (live !== true) {
+                            this.reject(field, intent, typeof live === 'string' ? live : 'models-context-changed');
+                            return;
+                        }
                     }
                 }
                 let retried;
@@ -723,13 +1267,22 @@ class SettingsController {
                 catch {
                     retried = { ok: false, error: { code: 'transport/unknown' } };
                 }
-                if (this.disposed || this.epochValue !== epoch)
+                if (this.disposed || this.epochValue !== epoch || authEpoch !== this.authEpoch || (intent.field === 'cli' && intent.status !== 'pending'))
                     return;
-                if (retried.ok && this.admit(retried.value) && same(field, target, valueOf(retried.value, field))) {
-                    this.snapshot = retried.value;
-                    this.invalidateStaleRetries(retried.value);
-                    this.settle(field, intent);
-                    return;
+                if (retried.ok) {
+                    const ackMatches = targetMatches(retried.value, field, target, true);
+                    if (field === 'cli') {
+                        if (ackMatches) {
+                            this.settleCliAck(intent, retried.value);
+                            return;
+                        }
+                    }
+                    else if (this.admit(retried.value) && ackMatches) {
+                        this.snapshot = retried.value;
+                        this.invalidateStaleRetries(retried.value);
+                        this.settle(field, intent, true);
+                        return;
+                    }
                 }
                 let finalCheck;
                 try {
@@ -738,18 +1291,27 @@ class SettingsController {
                 catch {
                     finalCheck = { ok: false };
                 }
-                if (this.disposed || this.epochValue !== epoch)
+                if (this.disposed || this.epochValue !== epoch || authEpoch !== this.authEpoch || (intent.field === 'cli' && intent.status !== 'pending'))
                     return;
+                const retryCode = retried.ok ? 'uncertain' : (retried.error?.code ?? 'uncertain');
                 if (finalCheck.ok && this.admit(finalCheck.value)) {
-                    this.snapshot = finalCheck.value;
                     this.invalidateStaleRetries(finalCheck.value);
-                    if (same(field, target, valueOf(finalCheck.value, field))) {
-                        this.settle(field, intent);
+                    if (!this.observeSnapshot(finalCheck.value)) {
+                        this.reject(field, intent, 'readonly');
+                        return;
+                    }
+                    if (authEpoch !== this.authEpoch || (intent.field === 'cli' && intent.status !== 'pending'))
+                        return;
+                    if (!explicitWriteReject(retryCode) && targetMatches(finalCheck.value, field, target, true) && writeChangedState(finalCheck.value)) {
+                        this.settle(field, intent, true);
+                        return;
+                    }
+                    if (this.canConvergeByOther(field, intent, retryCode, finalCheck.value)) {
+                        this.settleConverged(field, intent);
                         return;
                     }
                 }
-                const retryCode = retried.ok ? 'uncertain' : (retried.error?.code ?? 'uncertain');
-                this.reject(field, intent, retryCode === 'settings/rejected' ? 'settings/rejected' : 'uncertain');
+                this.reject(field, intent, mapExplicitRejection(retryCode));
                 return;
             }
             const failure = result;
@@ -760,22 +1322,210 @@ class SettingsController {
                 this.activeIntent = undefined;
         }
     }
-    settle(field, intent) {
-        if (this.generation[field] === intent.generation) {
-            delete this.optimistic[field];
-            delete this.pending[field];
-            this.clearError(field);
-        }
-        if (field === 'cli' && this.cliDraftValue !== undefined) {
-            if (this.cliDraftValue.trim() === (intent.target ?? '')) {
-                this.cliDraftValue = undefined;
-                this.cliBase = undefined;
+    clearCliDraft() {
+        this.cliDraftValue = undefined;
+        this.cliBase = undefined;
+        this.cliDraftPredecessor = undefined;
+        this.cliDraftIntent = undefined;
+        this.cliNeedsReconfirm = false;
+        this.cliDraftInvalidated = false;
+        this.cliDraftCommitted = false;
+        this.cliEventEvidence = undefined;
+    }
+    latestPendingCliIntent() {
+        const candidates = [];
+        if (this.activeIntent?.field === 'cli' && this.activeIntent.status === 'pending')
+            candidates.push(this.activeIntent);
+        for (const queued of this.queue)
+            if (queued.field === 'cli' && queued.status === 'pending')
+                candidates.push(queued);
+        return candidates.sort((left, right) => right.sequence - left.sequence)[0];
+    }
+    newCliDraftPredecessor() {
+        if (this.pending.cli !== true)
+            return undefined;
+        const latest = this.latestPendingCliIntent();
+        if (latest === undefined)
+            return undefined;
+        return this.cliEventEvidence === latest ? null : latest;
+    }
+    collectCliDependents(root) {
+        const result = [];
+        const stack = [root];
+        while (stack.length > 0) {
+            const current = stack.pop();
+            for (const queued of this.queue) {
+                if (queued.field === 'cli' && queued.predecessor === current && !result.includes(queued)) {
+                    result.push(queued);
+                    stack.push(queued);
+                }
             }
-            else
-                this.cliBase = intent.target;
         }
+        return result;
+    }
+    failCliIntent(intent, code) {
+        const explicit = EXPLICIT_CLI_REJECTIONS.has(code);
+        const previousError = this.errors.cli?.code;
+        intent.status = 'rejected';
+        if (this.cliEventEvidence === intent)
+            this.cliEventEvidence = undefined;
+        const dependents = this.collectCliDependents(intent);
+        const dependentOnStaleBaseline = dependents.some(dependent => dependent.field === 'cli'
+            && this.snapshot !== undefined && !same('cli', dependent.baseline, cliStateKey(this.snapshot)));
+        for (const dependent of dependents) {
+            dependent.status = 'cancelled';
+            const index = this.queue.indexOf(dependent);
+            if (index >= 0)
+                this.queue.splice(index, 1);
+        }
+        const invalidated = new Set([intent, ...dependents]);
+        const draftDependsOnInvalidated = this.cliDraftValue !== undefined
+            && ((this.cliDraftPredecessor !== undefined && this.cliDraftPredecessor !== null && invalidated.has(this.cliDraftPredecessor))
+                || (this.cliDraftIntent !== undefined && invalidated.has(this.cliDraftIntent)));
+        const surviving = this.queue.some(queued => queued.field === 'cli' && queued.status === 'pending');
+        if (!surviving) {
+            this.failedUpTo.cli = Math.max(this.failedUpTo.cli ?? 0, this.generation.cli ?? 0);
+            delete this.optimistic.cli;
+            delete this.pending.cli;
+            this.generation.cli = (this.generation.cli ?? 0) + 1;
+        }
+        this.setError('cli', (this.cliDraftInvalidated && this.cliDraftValue !== undefined) || (explicit && (previousError === 'external-edit' || (code === 'conflict' && dependentOnStaleBaseline))) ? 'external-edit' : code);
+        if (explicit) {
+            if (draftDependsOnInvalidated) {
+                this.cliDraftPredecessor = undefined;
+                this.cliDraftCommitted = false;
+                this.cliNeedsReconfirm = true;
+                this.cliBase = this.snapshot === undefined ? undefined : cliStateKey(this.snapshot);
+            }
+        }
+        else if (draftDependsOnInvalidated)
+            this.clearCliDraft();
+    }
+    settleConverged(field, intent) {
+        if (this.generation[field] !== intent.generation)
+            return;
+        intent.status = 'converged';
+        delete this.optimistic[field];
+        delete this.pending[field];
+        this.clearError(field);
+        if (field === 'cli')
+            this.cliBase = this.snapshot === undefined ? undefined : cliStateKey(this.snapshot);
+    }
+    settleCliAck(intent, ack) {
+        if (!targetMatches(ack, 'cli', intent.target, true)) {
+            this.reject('cli', intent, 'unexpected-response');
+            return;
+        }
+        if (!ack.writable) {
+            this.observeSnapshot(ack);
+            this.reject('cli', intent, 'readonly');
+            return;
+        }
+        if (this.admit(ack)) {
+            this.snapshot = ack;
+            this.invalidateStaleRetries(ack);
+            this.invalidateIndependentCliDraft(ack);
+        }
+        if (this.snapshot === undefined || cliStateKey(this.snapshot) !== cliStateKey(ack)) {
+            this.failCliIntent(intent, 'external-edit');
+            return;
+        }
+        this.settle('cli', intent, true);
+    }
+    canConvergeByOther(field, intent, code, snapshot) {
+        if (code !== 'settings/conflict')
+            return false;
+        if (this.generation[field] !== intent.generation)
+            return false;
+        if (this.queue.some(queued => queued.field === field))
+            return false;
+        if (!targetMatches(snapshot, field, intent.target, true))
+            return false;
+        const baseline = field === 'cli' ? cliStateKey(snapshot) : valueOf(snapshot, field);
+        if (same(field, intent.baseline, baseline))
+            return false;
+        if (field === 'cli') {
+            if (intent.target !== null || this.cliDraftValue !== undefined)
+                return false;
+            return cliRestoreKind(snapshot) === 'inherited';
+        }
+        return true;
+    }
+    settle(field, intent, confirmedWrite = false) {
+        if (field === 'cli') {
+            if (!confirmedWrite) {
+                if (this.generation.cli !== intent.generation) {
+                    this.failCliIntent(intent, 'external-edit');
+                    return;
+                }
+                if (intent.status === 'pending')
+                    intent.status = 'converged';
+                const key = this.snapshot === undefined ? undefined : cliStateKey(this.snapshot);
+                const draftOwnedByIntent = this.cliDraftValue !== undefined && (this.cliDraftIntent === intent || this.cliDraftPredecessor === intent);
+                const draftSubmittedByIntent = this.cliDraftIntent === intent;
+                delete this.optimistic.cli;
+                delete this.pending.cli;
+                if (!this.cliDraftInvalidated)
+                    this.clearError('cli');
+                if (draftOwnedByIntent || this.cliDraftValue === undefined)
+                    this.cliBase = key;
+                if (draftSubmittedByIntent && intent.target !== null && this.cliDraftValue !== undefined && this.cliDraftValue.trim() === String(intent.target))
+                    this.clearCliDraft();
+                else if (this.cliDraftValue !== undefined && this.cliDraftPredecessor === intent) {
+                    this.cliDraftPredecessor = undefined;
+                    this.cliDraftCommitted = false;
+                    this.cliNeedsReconfirm = true;
+                    this.setError('cli', 'external-edit');
+                }
+                return;
+            }
+            if (this.snapshot === undefined)
+                return;
+            const latest = this.snapshot;
+            if (!targetMatches(latest, 'cli', intent.target, true)) {
+                this.failCliIntent(intent, 'external-edit');
+                return;
+            }
+            intent.status = 'confirmed';
+            const key = cliStateKey(latest);
+            const draftOwnedByIntent = this.cliDraftValue !== undefined && (this.cliDraftIntent === intent || this.cliDraftPredecessor === intent);
+            const draftSubmittedByIntent = this.cliDraftIntent === intent;
+            if (draftOwnedByIntent || this.cliDraftValue === undefined)
+                this.cliBase = key;
+            for (const queued of this.queue)
+                if (queued.field === 'cli' && queued.predecessor === intent)
+                    queued.baseline = key;
+            if (this.generation.cli !== intent.generation)
+                return;
+            delete this.optimistic.cli;
+            delete this.pending.cli;
+            if (this.cliDraftInvalidated !== true)
+                this.clearError('cli');
+            if (draftSubmittedByIntent && intent.target !== null && this.cliDraftValue !== undefined && this.cliDraftValue.trim() === String(intent.target))
+                this.clearCliDraft();
+            else if (draftOwnedByIntent)
+                this.cliBase = key;
+            return;
+        }
+        if (this.generation[field] !== intent.generation)
+            return;
+        if (intent.status === 'pending')
+            intent.status = 'confirmed';
+        delete this.optimistic[field];
+        delete this.pending[field];
+        this.clearError(field);
     }
     reject(field, intent, code, detail) {
+        if (field === 'cli') {
+            const mapped = code === 'settings/conflict' ? 'conflict' : code;
+            const retryable = mapped === 'settings/rejected' && this.snapshot !== undefined
+                && same('cli', intent.baseline, cliStateKey(this.snapshot)) && !targetMatches(this.snapshot, 'cli', intent.target, true);
+            this.failCliIntent(intent, mapped);
+            if (retryable)
+                this.retryTargets.cli = { target: clone(intent.target), baseline: clone(intent.baseline) };
+            this.notify();
+            return;
+        }
         if (this.generation[field] !== intent.generation) {
             if (field === 'models') {
                 this.cancelDependents(field);
@@ -788,12 +1538,8 @@ class SettingsController {
         this.setError(field, code, detail);
         if (code === 'settings/rejected' && this.snapshot !== undefined
             && same(field, intent.baseline, valueOf(this.snapshot, field))
-            && !same(field, intent.target, valueOf(this.snapshot, field))) {
+            && !targetMatches(this.snapshot, field, intent.target, true)) {
             this.retryTargets[field] = { target: clone(intent.target), baseline: clone(intent.baseline), ...(intent.proof === undefined ? {} : { proof: clone(intent.proof) }) };
-        }
-        if (field === 'cli' && this.cliDraftValue !== undefined && this.cliDraftValue.trim() === (intent.target ?? '')) {
-            this.cliDraftValue = undefined;
-            this.cliBase = undefined;
         }
         this.notify();
     }
@@ -806,7 +1552,6 @@ exports.SettingsController = SettingsController;
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.SettingsRefreshCoordinator = void 0;
 exports.createWebLocksAdapter = createWebLocksAdapter;
-const settings_refresh_ts_1 = require("./settings-refresh.ts");
 function createWebLocksAdapter(manager) {
     return {
         acquire(name, signal) {
@@ -853,611 +1598,20 @@ function createWebLocksAdapter(manager) {
     };
 }
 class SettingsRefreshCoordinator {
-    controller;
-    storage;
-    catalog;
-    options;
-    active;
-    recovery;
-    disposed = false;
-    abort = new AbortController();
-    now;
-    createToken;
-    completedMarkers = new Set();
-    pendingInvalidations = new Map();
-    constructor(controller, storage, catalog, options) {
-        this.controller = controller;
-        this.storage = storage;
-        this.catalog = catalog;
-        this.options = options;
-        this.now = options.now ?? Date.now;
-        let fallback = Math.max(1, Math.floor(this.now()));
-        this.createToken = options.createToken ?? (() => {
-            const candidate = Math.floor(this.now());
-            fallback = Math.max(fallback + 1, candidate);
-            if (!Number.isSafeInteger(fallback) || fallback <= 0)
-                throw new RangeError('refresh token exhausted');
-            return fallback;
-        });
-    }
+    constructor(_controller, _storage, _catalog, _options) { }
     refresh() {
-        if (this.disposed)
-            return Promise.resolve({ catalogue: 'not-read', selection: 'not-applied' });
-        if (this.options.canRefresh !== undefined && !this.options.canRefresh())
-            return Promise.resolve({ catalogue: 'not-read', selection: 'not-applied' });
-        if (this.active !== undefined)
-            return this.active;
-        const running = this.runLocked();
-        this.active = running;
-        void running.finally(() => { if (this.active === running)
-            this.active = undefined; });
-        return running;
+        return Promise.resolve({ catalogue: 'not-read', selection: 'not-applied', failure: 'disabled' });
     }
     recover() {
-        if (this.disposed)
-            return Promise.resolve(undefined);
-        if (this.options.canRefresh !== undefined && !this.options.canRefresh())
-            return Promise.resolve(undefined);
-        if (this.active !== undefined)
-            return this.active.then(() => undefined);
-        if (this.recovery !== undefined)
-            return this.recovery;
-        const running = this.runRecovery();
-        this.recovery = running;
-        void running.finally(() => { if (this.recovery === running)
-            this.recovery = undefined; });
-        return running;
+        return Promise.resolve(undefined);
     }
-    hasLiftToken() {
-        const token = this.controller.getState().snapshot?.value?.refreshToken;
-        return typeof token === 'number' && Number.isFinite(token) && token > 0;
-    }
-    unavailableRecovery() {
-        const snapshot = this.controller.getState().snapshot;
-        if (snapshot === undefined)
-            return undefined;
-        const token = snapshot.value.refreshToken;
-        if (typeof token !== 'number' || !Number.isFinite(token) || token <= 0)
-            return undefined;
-        const recovery = this.findRecovery(snapshot);
-        if (recovery.kind === 'found') {
-            return { catalogue: 'not-read', selection: 'pending-verification', recoveryRequired: true, previousModels: [...recovery.marker.previousModels] };
-        }
-        if (recovery.kind === 'unreadable')
-            return { catalogue: 'not-read', selection: 'pending-verification', recoveryRequired: true };
-        return undefined;
-    }
-    async runRecovery() {
-        const lock = this.options.lock;
-        if (lock === undefined && this.options.requireLock === true)
-            return this.unavailableRecovery();
-        this.controller.beginRefreshWindow();
-        if (lock === undefined) {
-            try {
-                return await this.recoverOnce();
-            }
-            finally {
-                this.controller.endRefreshWindow();
-            }
-        }
-        let release;
-        try {
-            release = await lock.acquire(`dsh-codexcli-refresh:${this.options.ns}`, this.abort.signal);
-        }
-        catch {
-            this.controller.endRefreshWindow();
-            return this.unavailableRecovery();
-        }
-        if (release === undefined || this.disposed) {
-            this.controller.endRefreshWindow();
-            release?.();
-            return this.unavailableRecovery();
-        }
-        try {
-            return await this.recoverOnce();
-        }
-        finally {
-            this.controller.endRefreshWindow();
-            try {
-                release();
-            }
-            catch { }
-        }
-    }
-    async recoverOnce() {
-        let found;
-        try {
-            return await this.controller.withExclusive(async (io) => {
-                const current = await io.describe();
-                if (this.options.canRefresh !== undefined && !this.options.canRefresh(current))
-                    return undefined;
-                const recovery = this.findRecovery(current);
-                if (recovery.kind === 'unreadable')
-                    return { catalogue: 'not-read', selection: 'pending-verification', recoveryRequired: true };
-                if (recovery.kind !== 'found')
-                    return undefined;
-                if (!current.writable) {
-                    return { catalogue: 'not-read', selection: 'pending-verification', recoveryRequired: true, previousModels: [...recovery.marker.previousModels] };
-                }
-                found = recovery.marker;
-                const selection = await this.restoreWithIO(io, recovery.key, recovery.marker);
-                return outcomeWithRecovery({ catalogue: 'not-read', selection }, recovery.marker);
-            });
-        }
-        catch {
-            if (found !== undefined) {
-                return {
-                    catalogue: 'not-read',
-                    selection: 'restore-failed',
-                    recoveryRequired: true,
-                    previousModels: [...found.previousModels],
-                };
-            }
-            const cached = this.controller.getState().snapshot;
-            if (cached !== undefined) {
-                const recovery = this.findRecovery(cached);
-                if (recovery.kind === 'found') {
-                    return { catalogue: 'not-read', selection: 'restore-failed', recoveryRequired: true, previousModels: [...recovery.marker.previousModels] };
-                }
-                if (recovery.kind === 'unreadable')
-                    return { catalogue: 'not-read', selection: 'pending-verification', recoveryRequired: true };
-            }
-            return undefined;
-        }
-    }
-    async runLocked() {
-        const lock = this.options.lock;
-        if (lock === undefined && this.options.requireLock === true)
-            return { catalogue: 'not-read', selection: 'not-applied', failure: 'lock' };
-        this.controller.beginRefreshWindow();
-        if (lock === undefined) {
-            try {
-                return await this.run();
-            }
-            finally {
-                this.controller.endRefreshWindow();
-            }
-        }
-        let release;
-        try {
-            release = await lock.acquire(`dsh-codexcli-refresh:${this.options.ns}`, this.abort.signal);
-        }
-        catch {
-            this.controller.endRefreshWindow();
-            return { catalogue: 'not-read', selection: 'not-applied', failure: 'lock' };
-        }
-        if (release === undefined || this.disposed) {
-            this.controller.endRefreshWindow();
-            release?.();
-            return { catalogue: 'not-read', selection: 'not-applied', failure: this.disposed ? undefined : 'lock' };
-        }
-        if (this.options.canRefresh !== undefined && !this.options.canRefresh()) {
-            this.controller.endRefreshWindow();
-            release?.();
-            return { catalogue: 'not-read', selection: 'not-applied', failure: 'rejected' };
-        }
-        try {
-            return await this.run();
-        }
-        finally {
-            this.controller.endRefreshWindow();
-            try {
-                release();
-            }
-            catch { }
-        }
-    }
-    async run() {
-        let marker;
-        let key = '';
-        let lifted = false;
-        let liftRevision;
-        let recovered;
-        let recoveryMarker;
-        try {
-            await this.controller.withExclusive(async (io) => {
-                const current = await io.describe();
-                if (!current.writable)
-                    throw new Error('readonly');
-                if (this.disposed)
-                    throw new Error('disposed-before-lift');
-                if (this.options.canRefresh !== undefined && !this.options.canRefresh(current))
-                    throw new Error('refresh-not-applicable');
-                const recovery = this.findRecovery(current);
-                if (recovery.kind === 'unreadable') {
-                    recovered = { catalogue: 'not-read', selection: 'pending-verification', recoveryRequired: true };
-                    return;
-                }
-                if (recovery.kind === 'found') {
-                    recoveryMarker = recovery.marker;
-                    const selection = await this.restoreWithIO(io, recovery.key, recovery.marker);
-                    recovered = outcomeWithRecovery({ catalogue: 'not-read', selection }, recovery.marker);
-                    return;
-                }
-                const previousModels = Array.isArray(current.value.models) ? [...current.value.models] : [];
-                const origin = current.modelsOrigin ?? 'unknown';
-                if (previousModels.length > 0 && origin !== 'explicit')
-                    throw new Error('unsafe-models-origin');
-                let token = 0;
-                let attempts = 0;
-                while (true) {
-                    if (++attempts > 8)
-                        throw new Error('token-generation-exhausted');
-                    token = this.createToken();
-                    key = (0, settings_refresh_ts_1.refreshMarkerKey)(this.options.ns, token);
-                    if (token === current.value.refreshToken)
-                        continue;
-                    let occupied;
-                    try {
-                        occupied = this.storage.getItem(key);
-                    }
-                    catch {
-                        throw new Error('storage-unreadable');
-                    }
-                    if (occupied === null)
-                        break;
-                }
-                const candidate = { ns: this.options.ns, token, previousModels, started: this.now() };
-                if ((0, settings_refresh_ts_1.parseMarker)(candidate) === undefined)
-                    throw new Error('invalid-marker');
-                try {
-                    this.storage.setItem(key, JSON.stringify(candidate));
-                }
-                catch {
-                    throw new Error('storage-write-failed');
-                }
-                marker = candidate;
-                const ops = previousModels.length === 0
-                    ? [{ op: 'set', path: ['refreshToken'], value: token }]
-                    : (0, settings_refresh_ts_1.liftOps)(token);
-                const owns = (snapshot) => snapshot.value.refreshToken === token
-                    && Array.isArray(snapshot.value.models) && snapshot.value.models.length === 0
-                    && (previousModels.length === 0 || snapshot.modelsOrigin === 'explicit');
-                let reply;
-                try {
-                    reply = await io.mutate(ops, current.revision);
-                }
-                catch {
-                    reply = { ok: false };
-                }
-                if (reply.ok && owns(reply.value)) {
-                    lifted = true;
-                    liftRevision = reply.value.revision;
-                    return;
-                }
-                let checked;
-                try {
-                    checked = await io.describe();
-                }
-                catch {
-                    throw new Error('lift-not-verified');
-                }
-                if (owns(checked)) {
-                    lifted = true;
-                    liftRevision = checked.revision;
-                    return;
-                }
-                throw new Error(reply.ok ? 'lift-not-observed' : (reply.error?.code ?? 'lift-failed'));
-            });
-        }
-        catch (error) {
-            if (recovered !== undefined)
-                return recovered;
-            if (recoveryMarker !== undefined) {
-                return { catalogue: 'not-read', selection: 'restore-failed', recoveryRequired: true, previousModels: [...recoveryMarker.previousModels] };
-            }
-            if (marker !== undefined) {
-                const pendingMarker = marker;
-                try {
-                    return await this.controller.withExclusive(async (io) => {
-                        const check = await io.describe();
-                        if (check.value.refreshToken !== pendingMarker.token) {
-                            this.invalidateMarker(key, pendingMarker);
-                            return { catalogue: 'not-read', selection: 'not-applied', failure: 'rejected' };
-                        }
-                        const selection = await this.restoreWithIO(io, key, pendingMarker);
-                        return outcomeWithRecovery({ catalogue: 'not-read', selection }, pendingMarker);
-                    });
-                }
-                catch { }
-            }
-            const message = error instanceof Error ? error.message : String(error);
-            const failure = message === 'storage-unreadable' || message === 'storage-write-failed' ? 'storage' : 'rejected';
-            return marker === undefined
-                ? { catalogue: 'not-read', selection: 'not-applied', failure }
-                : { catalogue: 'not-read', selection: 'pending-verification', recoveryRequired: true, previousModels: [...marker.previousModels] };
-        }
-        if (recovered !== undefined)
-            return recovered;
-        if (!lifted || marker === undefined)
-            return { catalogue: 'not-read', selection: 'not-applied', failure: 'rejected' };
-        const liftedMarker = marker;
-        let catalogue = 'read';
-        try {
-            const read = await this.catalog.read();
-            if (read.ok && Array.isArray(read.models)
-                && read.models.every(id => typeof id === 'string' && id.length > 0 && id.trim() === id)
-                && new Set(read.models).size === read.models.length) {
-                await this.options.onCatalog?.([...read.models], { token: liftedMarker.token, ...(liftRevision === undefined ? {} : { revision: liftRevision }) });
-            }
-            else if (read.ok && read.models === undefined) {
-            }
-            else
-                catalogue = 'failed';
-        }
-        catch {
-            catalogue = 'failed';
-        }
-        try {
-            const selection = await this.controller.withExclusive(async (io) => await this.restoreWithIO(io, key, liftedMarker));
-            return outcomeWithRecovery({ catalogue, selection }, liftedMarker);
-        }
-        catch {
-            return outcomeWithRecovery({ catalogue, selection: 'restore-failed' }, liftedMarker);
-        }
-    }
-    findRecovery(snapshot) {
-        if (snapshot?.ns !== this.options.ns)
-            return { kind: 'unreadable' };
-        const token = snapshot.value.refreshToken;
-        if (typeof token !== 'number' || !Number.isFinite(token) || token <= 0)
-            return { kind: 'none' };
-        const key = (0, settings_refresh_ts_1.refreshMarkerKey)(this.options.ns, token);
-        if (this.completedMarkers.has(key)) {
-            try {
-                this.storage.removeItem(key);
-                this.completedMarkers.delete(key);
-            }
-            catch { }
-            return { kind: 'none' };
-        }
-        let raw;
-        try {
-            raw = this.storage.getItem(key);
-        }
-        catch {
-            return { kind: 'unreadable' };
-        }
-        if (raw === null) {
-            const legacyKey = `dsh-codexcli.pending.${this.options.ns}`;
-            let legacyRaw;
-            try {
-                legacyRaw = this.storage.getItem(legacyKey);
-            }
-            catch {
-                return { kind: 'unreadable' };
-            }
-            if (legacyRaw === null)
-                return { kind: 'none' };
-            if (this.completedMarkers.has(legacyKey)) {
-                try {
-                    this.storage.removeItem(legacyKey);
-                    this.completedMarkers.delete(legacyKey);
-                }
-                catch { }
-                return { kind: 'none' };
-            }
-            try {
-                const parsedLegacy = JSON.parse(legacyRaw);
-                if (parsedLegacy !== null && typeof parsedLegacy === 'object' && parsedLegacy.completed === true) {
-                    if (parsedLegacy.ns === this.options.ns) {
-                        try {
-                            this.storage.removeItem(legacyKey);
-                        }
-                        catch { }
-                        return { kind: 'none' };
-                    }
-                    return { kind: 'unreadable' };
-                }
-                const marker = (0, settings_refresh_ts_1.parseLegacyMarker)(parsedLegacy, this.options.ns);
-                if (marker === undefined)
-                    return { kind: 'unreadable' };
-                if (marker.token !== token)
-                    return { kind: 'none' };
-                return { kind: 'found', key: legacyKey, marker };
-            }
-            catch {
-                return { kind: 'unreadable' };
-            }
-        }
-        try {
-            const parsed = JSON.parse(raw);
-            if (parsed !== null && typeof parsed === 'object' && parsed.completed === true) {
-                if (parsed.ns === this.options.ns && parsed.token === token) {
-                    try {
-                        this.storage.removeItem(key);
-                    }
-                    catch { }
-                    return { kind: 'none' };
-                }
-                return { kind: 'unreadable' };
-            }
-            const marker = (0, settings_refresh_ts_1.parseMarker)(parsed);
-            if (marker === undefined || marker.ns !== this.options.ns || marker.token !== token
-                || key !== (0, settings_refresh_ts_1.refreshMarkerKey)(marker.ns, marker.token))
-                return { kind: 'unreadable' };
-            return { kind: 'found', key, marker };
-        }
-        catch {
-            return { kind: 'unreadable' };
-        }
-    }
-    async recoverMarker(key, marker) {
-        try {
-            const selection = await this.controller.withExclusive(async (io) => await this.restoreWithIO(io, key, marker));
-            return { catalogue: 'not-read', selection };
-        }
-        catch {
-            return { catalogue: 'not-read', selection: 'restore-failed' };
-        }
-    }
-    async restoreWithIO(io, key, marker) {
-        let snapshot = toRefreshSnapshot(await io.describe());
-        if (snapshot.ns !== this.options.ns)
-            return 'restore-failed';
-        if (marker.previousModels.length === 0) {
-            if (snapshot.value.refreshToken !== marker.token)
-                return 'pending-verification';
-            this.invalidateMarker(key, marker);
-            return Array.isArray(snapshot.value.models) && snapshot.value.models.length === 0
-                ? 'confirmed-original' : 'kept-foreign';
-        }
-        let decision = (0, settings_refresh_ts_1.decideRestore)(snapshot, marker);
-        for (let attempt = 0; decision.kind === 'restore' && attempt < 2; attempt += 1) {
-            const reply = await io.mutate(decision.ops, decision.expectedRevision);
-            if (reply.ok && JSON.stringify(reply.value.value.models) === JSON.stringify(marker.previousModels)
-                && reply.value.value.refreshToken === marker.token) {
-                this.invalidateMarker(key, marker);
-                return 'restored';
-            }
-            snapshot = toRefreshSnapshot(await io.describe());
-            if (snapshot.ns !== this.options.ns)
-                return 'restore-failed';
-            decision = (0, settings_refresh_ts_1.decideRestore)(snapshot, marker);
-        }
-        if (decision.kind === 'clear') {
-            this.invalidateMarker(key, marker);
-            return decision.reason === 'already-restored' ? 'restored' : 'kept-foreign';
-        }
-        if (decision.kind === 'restore')
-            return 'restore-failed';
-        if (decision.reason === 'foreign-token' || decision.reason === 'unset-models' || decision.reason === 'unknown-models-origin')
-            return 'pending-verification';
-        return 'restore-failed';
-    }
-    invalidateMarker(key, marker) {
-        try {
-            this.storage.removeItem(key);
-            this.completedMarkers.delete(key);
-            return true;
-        }
-        catch { }
-        this.completedMarkers.add(key);
-        try {
-            this.storage.setItem(key, JSON.stringify({ ns: marker.ns, token: marker.token, completed: true }));
-            this.pendingInvalidations.delete(key);
-        }
-        catch {
-            this.pendingInvalidations.set(key, marker);
-        }
-        return false;
-    }
-    hasPendingInvalidation() { return this.pendingInvalidations.size > 0; }
-    ensureExplicitAllSafe(token) {
-        this.retryPendingInvalidation();
-        if (this.pendingInvalidations.size > 0)
-            return false;
-        if (typeof token !== 'number' || !Number.isFinite(token) || token <= 0)
-            return true;
-        const key = (0, settings_refresh_ts_1.refreshMarkerKey)(this.options.ns, token);
-        let raw;
-        try {
-            raw = this.storage.getItem(key);
-        }
-        catch {
-            return false;
-        }
-        if (raw !== null) {
-            let parsed;
-            try {
-                parsed = JSON.parse(raw);
-            }
-            catch {
-                return false;
-            }
-            if (parsed !== null && typeof parsed === 'object' && parsed.completed === true) {
-                const row = parsed;
-                if (row.ns !== this.options.ns || row.token !== token)
-                    return false;
-                try {
-                    this.storage.removeItem(key);
-                }
-                catch { }
-            }
-            else {
-                const marker = (0, settings_refresh_ts_1.parseMarker)(parsed);
-                if (marker === undefined || marker.ns !== this.options.ns || marker.token !== token || key !== (0, settings_refresh_ts_1.refreshMarkerKey)(marker.ns, marker.token))
-                    return false;
-                this.invalidateMarker(key, marker);
-                if (this.pendingInvalidations.has(key))
-                    return false;
-            }
-        }
-        const legacyKey = `dsh-codexcli.pending.${this.options.ns}`;
-        let legacyRaw;
-        try {
-            legacyRaw = this.storage.getItem(legacyKey);
-        }
-        catch {
-            return false;
-        }
-        if (legacyRaw !== null) {
-            let parsed;
-            try {
-                parsed = JSON.parse(legacyRaw);
-            }
-            catch {
-                return false;
-            }
-            if (parsed !== null && typeof parsed === 'object' && parsed.completed === true) {
-                if (parsed.ns !== this.options.ns)
-                    return false;
-                try {
-                    this.storage.removeItem(legacyKey);
-                }
-                catch { }
-            }
-            else {
-                const marker = (0, settings_refresh_ts_1.parseLegacyMarker)(parsed, this.options.ns);
-                if (marker === undefined)
-                    return false;
-                if (marker.token === token) {
-                    this.invalidateMarker(legacyKey, marker);
-                    if (this.pendingInvalidations.has(legacyKey))
-                        return false;
-                }
-            }
-        }
-        return true;
-    }
-    retryPendingInvalidation() {
-        for (const [key, marker] of [...this.pendingInvalidations]) {
-            try {
-                this.storage.removeItem(key);
-                this.pendingInvalidations.delete(key);
-                this.completedMarkers.delete(key);
-                continue;
-            }
-            catch { }
-            try {
-                this.storage.setItem(key, JSON.stringify({ ns: marker.ns, token: marker.token, completed: true }));
-                this.pendingInvalidations.delete(key);
-            }
-            catch { }
-        }
-        return this.pendingInvalidations.size === 0;
-    }
-    dispose() { this.disposed = true; this.abort.abort(); }
-    whenIdle() {
-        const waits = [];
-        if (this.active !== undefined)
-            waits.push(this.active);
-        if (this.recovery !== undefined)
-            waits.push(this.recovery);
-        if (waits.length === 0)
-            return Promise.resolve();
-        return Promise.allSettled(waits).then(() => undefined);
-    }
+    hasPendingInvalidation() { return false; }
+    ensureExplicitAllSafe(_token) { return false; }
+    retryPendingInvalidation() { return false; }
+    dispose() { }
+    whenIdle() { return Promise.resolve(); }
 }
 exports.SettingsRefreshCoordinator = SettingsRefreshCoordinator;
-function outcomeWithRecovery(outcome, marker) {
-    if (outcome.selection !== 'pending-verification' && outcome.selection !== 'restore-failed')
-        return outcome;
-    return { ...outcome, recoveryRequired: true, previousModels: [...marker.previousModels] };
-}
-function toRefreshSnapshot(snapshot) {
-    return { ...snapshot, modelsOrigin: snapshot.modelsOrigin ?? 'unknown' };
-}
 
 },
 "./settings-client-bridge.js": function(module, exports, require) {
@@ -1503,7 +1657,12 @@ function snapshotFromEntry(entry, ns, writable) {
     const value = record(entry.value);
     if (value === undefined)
         return undefined;
-    return { ns, revision: entry.revision, writable, value, modelsOrigin: modelsOriginOf(entry) };
+    const user = record(entry.user);
+    const base = record(entry.base);
+    const baseCodexBin = base !== undefined && Object.hasOwn(base, 'codexBin') && (typeof base['codexBin'] === 'string' || base['codexBin'] === null) ? base['codexBin'] : undefined;
+    const userCodexBin = user !== undefined && Object.hasOwn(user, 'codexBin') && (typeof user['codexBin'] === 'string' || user['codexBin'] === null) ? user['codexBin'] : undefined;
+    const cliOrigin = user === undefined ? 'unknown' : Object.hasOwn(user, 'codexBin') ? (typeof user['codexBin'] === 'string' ? 'explicit' : 'unknown') : 'unset';
+    return { ns, revision: entry.revision, writable, value, modelsOrigin: modelsOriginOf(entry), ...(baseCodexBin === undefined ? {} : { baseCodexBin }), ...(userCodexBin === undefined ? {} : { userCodexBin }), cliOrigin };
 }
 function createSettingsHost(face, ns) {
     return {
@@ -1579,6 +1738,195 @@ function createRefreshCatalog(face, ns, getPublicIds) {
     };
 }
 
+},
+"./settings-catalog-client.js": function(module, exports, require) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.CatalogViewGate = exports.DEFAULT_CATALOG_TTL_MS = void 0;
+exports.parseRemoteCatalogView = parseRemoteCatalogView;
+exports.catalogIdentity = catalogIdentity;
+exports.sameCatalogEvidence = sameCatalogEvidence;
+const STATUS = new Set(['not-ready', 'refreshing', 'ready', 'empty', 'all-hidden', 'partial', 'failed', 'stale']);
+const FAILURE = new Set(['source-changed', 'no-server', 'rpc-error', 'timeout', 'invalid-source']);
+exports.DEFAULT_CATALOG_TTL_MS = 5_000;
+const record = (value) => value !== null && typeof value === 'object' && !Array.isArray(value) ? value : undefined;
+const safeInt = (value) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+const cleanText = (value) => typeof value === 'string' && value.length > 0 && value.trim() === value;
+function parseRemoteCatalogView(raw) {
+    const view = record(raw);
+    if (view === undefined || view['protocolVersion'] !== 1)
+        return undefined;
+    const snap = record(view['snapshot']);
+    if (snap === undefined || !cleanText(snap['instanceId']) || !safeInt(snap['sourceEpoch']) || !safeInt(snap['snapshotGeneration']))
+        return undefined;
+    if (typeof snap['status'] !== 'string' || !STATUS.has(snap['status']))
+        return undefined;
+    if (typeof snap['complete'] !== 'boolean' || typeof snap['fresh'] !== 'boolean')
+        return undefined;
+    const rawRoutes = snap['routes'];
+    if (!Array.isArray(rawRoutes))
+        return undefined;
+    const routes = [];
+    for (const item of rawRoutes) {
+        const route = record(item);
+        if (route === undefined || !cleanText(route['provider']) || (route['mode'] !== 'chat' && route['mode'] !== 'agent'))
+            return undefined;
+        if (routes.some(existing => existing.provider === route['provider']))
+            return undefined;
+        routes.push({ provider: route['provider'], mode: route['mode'] });
+    }
+    const rawRows = snap['visibleRows'];
+    if (!Array.isArray(rawRows))
+        return undefined;
+    const rows = [];
+    for (const item of rawRows) {
+        const row = record(item);
+        if (row === undefined || !cleanText(row['id']) || !cleanText(row['name']) || !cleanText(row['defaultEffort']))
+            return undefined;
+        const efforts = row['efforts'];
+        if (!Array.isArray(efforts) || efforts.length === 0 || efforts.some(e => !cleanText(e)))
+            return undefined;
+        if (new Set(efforts).size !== efforts.length || !efforts.includes(row['defaultEffort']))
+            return undefined;
+        if (rows.some(existing => existing.id === row['id']))
+            return undefined;
+        rows.push({ id: row['id'], name: row['name'], efforts: [...efforts], defaultEffort: row['defaultEffort'] });
+    }
+    const failure = snap['failure'];
+    if (failure !== undefined && (typeof failure !== 'string' || !FAILURE.has(failure)))
+        return undefined;
+    let routeState;
+    const rawRouteState = view['routeState'];
+    if (rawRouteState !== undefined) {
+        const state = record(rawRouteState);
+        if (state === undefined || !Array.isArray(state['registered']) || !Array.isArray(state['rejected']))
+            return undefined;
+        const registered = [];
+        for (const item of state['registered']) {
+            const row = record(item);
+            if (row === undefined || !cleanText(row['provider']) || typeof row['displayName'] !== 'string' || row['displayName'].trim().length === 0 || (row['mode'] !== 'chat' && row['mode'] !== 'agent') || registered.some(r => r.provider === row['provider']))
+                return undefined;
+            registered.push({ provider: row['provider'], displayName: row['displayName'], mode: row['mode'] });
+        }
+        const rejected = [];
+        const reasons = new Set(['reserved-agent-mode', 'legacy-route-conflict']);
+        for (const item of state['rejected']) {
+            const row = record(item);
+            if (row === undefined || !cleanText(row['provider']) || typeof row['reason'] !== 'string' || !reasons.has(row['reason']) || rejected.some(r => r.provider === row['provider']))
+                return undefined;
+            rejected.push({ provider: row['provider'], reason: row['reason'] });
+        }
+        if (registered.some(r => rejected.some(x => x.provider === r.provider)))
+            return undefined;
+        if (registered.length !== routes.length || registered.some(r => !routes.some(x => x.provider === r.provider && x.mode === r.mode)))
+            return undefined;
+        routeState = { registered, rejected };
+    }
+    return {
+        protocolVersion: 1,
+        ...(routeState === undefined ? {} : { routeState }),
+        snapshot: {
+            instanceId: snap['instanceId'], sourceEpoch: snap['sourceEpoch'], snapshotGeneration: snap['snapshotGeneration'],
+            routes, status: snap['status'], complete: snap['complete'], fresh: snap['fresh'], visibleRows: rows,
+            ...(failure === undefined ? {} : { failure: failure }),
+        },
+    };
+}
+function catalogIdentity(view) {
+    if (view === undefined)
+        return undefined;
+    const { instanceId, sourceEpoch, routes } = view.snapshot;
+    return JSON.stringify([instanceId, sourceEpoch, routes.map(r => [r.provider, r.mode]).sort((a, b) => a[0].localeCompare(b[0]))]);
+}
+function sameCatalogEvidence(previous, current) {
+    if (previous === undefined || current === undefined)
+        return false;
+    return catalogIdentity(previous) === catalogIdentity(current)
+        && previous.snapshot.snapshotGeneration === current.snapshot.snapshotGeneration
+        && previous.snapshot.status === 'ready' && previous.snapshot.complete === true && previous.snapshot.fresh === true
+        && current.snapshot.status === 'ready' && current.snapshot.complete === true && current.snapshot.fresh === true;
+}
+class CatalogViewGate {
+    now;
+    ttlMs;
+    view;
+    expiresAt = 0;
+    connection = 0;
+    constructor(now = Date.now, ttlMs = exports.DEFAULT_CATALOG_TTL_MS) {
+        this.now = now;
+        this.ttlMs = ttlMs;
+    }
+    get lifetimeMs() { return this.ttlMs; }
+    get connectionGen() { return this.connection; }
+    invalidate() { this.connection += 1; this.view = undefined; this.expiresAt = 0; }
+    expireProof() { this.view = undefined; this.expiresAt = 0; }
+    accept(raw, connectionGen) {
+        if (connectionGen !== this.connection)
+            return undefined;
+        const parsed = parseRemoteCatalogView(raw);
+        if (parsed === undefined) {
+            this.view = undefined;
+            this.expiresAt = 0;
+            return undefined;
+        }
+        this.view = parsed;
+        this.expiresAt = this.now() + Math.max(1, this.ttlMs);
+        return parsed;
+    }
+    current(connectionGen) {
+        if (connectionGen !== this.connection || this.view === undefined || this.now() >= this.expiresAt) {
+            if (this.view !== undefined && this.now() >= this.expiresAt) {
+                this.view = undefined;
+                this.expiresAt = 0;
+            }
+            return undefined;
+        }
+        return this.view;
+    }
+    async capture(read) {
+        const gen = this.connection;
+        let raw;
+        try {
+            raw = await read();
+        }
+        catch {
+            return undefined;
+        }
+        if (gen !== this.connection)
+            return undefined;
+        return this.accept(raw, gen);
+    }
+    async revalidate(previous, read) {
+        if (previous === undefined) {
+            this.view = undefined;
+            this.expiresAt = 0;
+            return undefined;
+        }
+        const gen = this.connection;
+        let raw;
+        try {
+            raw = await read();
+        }
+        catch {
+            if (gen === this.connection) {
+                this.view = undefined;
+                this.expiresAt = 0;
+            }
+            return undefined;
+        }
+        if (gen !== this.connection)
+            return undefined;
+        const current = this.accept(raw, gen);
+        if (current === undefined || !sameCatalogEvidence(previous, current)) {
+            this.view = undefined;
+            this.expiresAt = 0;
+            return undefined;
+        }
+        return current;
+    }
+}
+exports.CatalogViewGate = CatalogViewGate;
+
 }
       }
       const cache = Object.create(null)
@@ -1590,7 +1938,7 @@ function createRefreshCatalog(face, ns, getPublicIds) {
         const module = { exports: {} }; cache[id] = module; factory(module, module.exports, load)
         return module.exports
       }
-      return { refresh: load("./settings-refresh.js"), controller: load("./settings-controller.js"), coordinator: load("./settings-refresh-coordinator.js"), bridge: load("./settings-client-bridge.js") }
+      return { refresh: load("./settings-refresh.js"), controller: load("./settings-controller.js"), coordinator: load("./settings-refresh-coordinator.js"), bridge: load("./settings-client-bridge.js"), catalogClient: load("./settings-catalog-client.js") }
     })()
     /* @generated v023-settings-runtime:end */
     const h = React.createElement
@@ -1610,7 +1958,14 @@ function createRefreshCatalog(face, ns, getPublicIds) {
       thirdPartyProfile: '第三方 Profile 提示词注入',
       thirdPartyProfileHelp: '允许将已识别的第三方插件提示词传递给 Codex。默认关闭，以减少额外上下文。切换即更新设置，于下一轮生效，可能重建当前 Codex 线程。',
       routeWorkHelp: '普通会话可直接选择 · 可使用 Codex 原生工具，不调用 DSH 工具',
-      routeAgentHelp: '仅供子智能体委派 · 由支持 DSH 工具的父 Agent 通过 subagent_codex_local 启动，不在普通模型菜单显示',
+      routeAgentHelp: '保留委派路由 · 固定 subagent_codex_local 默认指向该 ID（仅当工具已安装时可用） · 不在普通模型菜单显示',
+      routeDelegatedOnlyHelp: '仅委派 · 不发布普通模型目录；固定工具不会自动使用此自定义路由',
+      routeRuntimeRegistered: '当前已注册',
+      routeRuntimePending: '待重载 / 配置尚未生效',
+      routeRuntimeRemoved: '当前仍运行，重载后移除',
+      routeRuntimeRejected: '未注册',
+      routeRuntimeUnverified: '无法核验当前运行状态',
+      routeRuntimeAliasWork: '运行时按 Work 映射已注册',
       routeCustomHelp: '自定义路由 · 仅在配置中声明',
       cli: 'CLI',
       codexBin: 'codex 可执行文件',
@@ -1619,8 +1974,9 @@ function createRefreshCatalog(face, ns, getPublicIds) {
       readOnly: '当前设置不可写。',
       failed: '读取设置失败',
       models: '模型',
-      modelsDelegatedOnly: '当前只配置了委派 Agent；它不出现在普通模型目录，由委派工具固定使用。',
+      modelsDelegatedOnly: '当前仅注册委派路由；不发布普通模型目录。固定委派工具仅在其已安装并指向保留 Agent 时可用。',
       modelsNoRoutes: '当前没有配置任何路由；模型目录不适用。',
+      modelsNoRegisteredRoutes: '当前实例没有已注册路由；模型目录不可用。',
       fetchModels: '获取可用模型',
       fetching: '获取中…',
       routeConfig: '路由配置',
@@ -1638,12 +1994,28 @@ function createRefreshCatalog(face, ns, getPublicIds) {
       modelsUpdated: '模型列表已更新，共 {n} 个。',
       modelKeepOne: '至少保留一个可用模型',
       modelUnavailable: '当前不可用',
+      modelUnconfirmed: '未确认',
+      enableConfirmedFirst: '请先启用一个当前可用模型。',
       modelsShowAll: '展开全部模型（{n}）',
       modelsShowLess: '收起模型列表',
       enableModelPrefix: '启用模型',
       refreshUnsupported: '当前浏览器不支持安全刷新，已禁用。',
       refreshStorageUnavailable: '浏览器存储不可用，已禁用刷新。',
+      modelsTemporarilyReadOnly: '为避免更改模型范围，获取可用模型与模型开关已暂时停用；当前设置保持不变。',
+      catalogNotReady: '当前目录暂不可用于编辑，模型开关保持只读；可点击“获取可用模型”重新读取现有目录。（当前目录尚未就绪）',
+      catalogPartial: '当前目录暂不可用于编辑，模型开关保持只读；可点击“获取可用模型”重新读取现有目录。（当前目录证据不完整，绝不自动归一范围）',
+      catalogStale: '当前目录暂不可用于编辑，模型开关保持只读；可点击“获取可用模型”重新读取现有目录。（当前目录证据已过期）',
+      catalogFailed: '当前目录暂不可用于编辑，模型开关保持只读；可点击“获取可用模型”重新读取现有目录。（目录读取失败或权限已撤销）',
+      catalogEmpty: '当前目录暂不可用于编辑，模型开关保持只读；可点击“获取可用模型”重新读取现有目录。（当前目录没有可确认的可见模型）',
+      legacyRecordNotice: '浏览器保存了一条旧版刷新记录：当前为“不限（全部启用）”，记录的中断前范围为 {models}。这只是历史记录，不能证明当前不限范围是误操作；只有你明确点击恢复才会更改。',
+      legacyRestoreAction: '恢复为 {models}',
+      legacyRestoreBusy: '恢复中…',
+      legacyRestoreStale: '恢复未执行：设置或记录已变化，已重新读取；请核对后再决定。',
+      legacyRestoreUnknown: '恢复结果未知，已重新读取；请核对当前范围后再决定。',
+      cliInheritedNote: '当前 CLI 继承基础设置，上层修改基础值时会跟随。',
+      cliBaseValueNote: '当前 CLI 值已等于继承基础值，但配置中仍保留显式 codexBin；同一插件的其他覆盖存在时，不会随上层修改自动变化。',
       retry: '重试',
+      restoreInherited: '恢复继承',
       pendingWrite: '写入中…',
       errorExternalEdit: '设置已被外部修改，请重新选择',
       errorRejected: '写入被拒绝，请重试',
@@ -1681,7 +2053,14 @@ function createRefreshCatalog(face, ns, getPublicIds) {
       thirdPartyProfile: 'Third-party profile prompt injection',
       thirdPartyProfileHelp: 'Allow recognized third-party plugin prompts to be sent to Codex. Off by default to reduce extra context. The switch updates immediately and applies on the next turn; it may rebuild the current Codex thread.',
       routeWorkHelp: 'Ordinary sessions can select it · Codex-native tools allowed, no DSH tool calls',
-      routeAgentHelp: 'Delegated child sessions only · started by a DSH-tool-capable parent through subagent_codex_local · hidden from the ordinary model menu',
+      routeAgentHelp: 'Reserved delegation route · the fixed subagent_codex_local tool defaults to this id when installed · hidden from the ordinary model menu',
+      routeDelegatedOnlyHelp: 'Delegation only · not published to the ordinary model catalog; fixed tools do not automatically use this custom route',
+      routeRuntimeRegistered: 'Registered in this instance',
+      routeRuntimePending: 'Pending reload / config not active yet',
+      routeRuntimeRemoved: 'Still running; removed after reload',
+      routeRuntimeRejected: 'Not registered',
+      routeRuntimeUnverified: 'Current runtime state cannot be verified',
+      routeRuntimeAliasWork: 'Registered at runtime through the Work mapping',
       routeCustomHelp: 'Custom route · declared in configuration',
       cli: 'CLI',
       codexBin: 'codex executable',
@@ -1690,8 +2069,9 @@ function createRefreshCatalog(face, ns, getPublicIds) {
       readOnly: 'These settings are read-only here.',
       failed: 'Reading settings failed',
       models: 'Models',
-      modelsDelegatedOnly: 'Only the delegation Agent is configured; it is not published to the ordinary model catalog and is used by the fixed delegation tool.',
+      modelsDelegatedOnly: 'Only delegation routes are registered; nothing is published to the ordinary model catalog. Fixed delegation works only when installed and pointing at the reserved Agent.',
       modelsNoRoutes: 'No routes are configured, so there is no model catalogue to read.',
+      modelsNoRegisteredRoutes: 'This instance has no registered routes; the model catalogue is unavailable.',
       fetchModels: 'Fetch available models',
       fetching: 'Fetching…',
       routeConfig: 'Route configuration',
@@ -1709,12 +2089,28 @@ function createRefreshCatalog(face, ns, getPublicIds) {
       modelsUpdated: 'Model list updated. {n} models available.',
       modelKeepOne: 'Keep at least one available model enabled.',
       modelUnavailable: 'Currently unavailable',
+      modelUnconfirmed: 'Unconfirmed',
+      enableConfirmedFirst: 'Enable a currently available model first.',
       modelsShowAll: 'Show all models ({n})',
       modelsShowLess: 'Show fewer models',
       enableModelPrefix: 'Enable model',
       refreshUnsupported: 'Safe refresh is disabled because this browser has no Web Locks.',
       refreshStorageUnavailable: 'Refresh is disabled because browser storage is unavailable.',
+      modelsTemporarilyReadOnly: 'To avoid changing the model scope, fetching available models and model switches are temporarily disabled; your current settings stay unchanged.',
+      catalogNotReady: 'The catalogue is not currently usable for editing; model switches stay read-only. You can click "Fetch available models" to re-read the existing catalogue. (catalogue not ready)',
+      catalogPartial: 'The catalogue is not currently usable for editing; model switches stay read-only. You can click "Fetch available models" to re-read the existing catalogue. (catalogue partial)',
+      catalogStale: 'The catalogue is not currently usable for editing; model switches stay read-only. You can click "Fetch available models" to re-read the existing catalogue. (catalogue stale)',
+      catalogFailed: 'The catalogue is not currently usable for editing; model switches stay read-only. You can click "Fetch available models" to re-read the existing catalogue. (catalogue failed)',
+      catalogEmpty: 'The catalogue is not currently usable for editing; model switches stay read-only. You can click "Fetch available models" to re-read the existing catalogue. (catalogue empty)',
+      legacyRecordNotice: 'A browser-saved legacy refresh record was found: the current scope is All (everything enabled), while the recorded prior scope was {models}. This is history only and does not prove the current All scope was a mistake; nothing changes unless you explicitly restore it.',
+      legacyRestoreAction: 'Restore to {models}',
+      legacyRestoreBusy: 'Restoring…',
+      legacyRestoreStale: 'Restore not applied: settings or the record changed and were re-read; review before deciding again.',
+      legacyRestoreUnknown: 'Restore outcome unknown; settings were re-read. Review the current scope before deciding again.',
+      cliInheritedNote: 'The CLI is inherited from the base settings and will follow later base changes.',
+      cliBaseValueNote: 'The CLI value equals the current inherited base, but an explicit codexBin is still stored; while sibling overrides remain, later upper-layer changes will not be followed automatically.',
       retry: 'Retry',
+      restoreInherited: 'Restore inherited',
       pendingWrite: 'Writing…',
       errorExternalEdit: 'Settings changed externally; choose again',
       errorRejected: 'The write was rejected; try again',
@@ -1805,6 +2201,21 @@ function createRefreshCatalog(face, ns, getPublicIds) {
         }],
         cancellation: { parameter: 'signal' },
         result: strictCodec(`${NS}#AgentActivityView`),
+      }],
+    }
+
+    const CATALOG_REMOTE = {
+      package: `${NS}-catalog`,
+      descriptors: [{
+        id: `${NS}#codexCliCatalog/read`,
+        service: 'codexCliCatalog',
+        namespace: 'codexCliCatalog',
+        method: 'read',
+        description: 'Read the current owner-only read-only Codex catalogue snapshot.',
+        invocation: { kind: 'direct' },
+        parameters: [],
+        cancellation: { parameter: 'signal' },
+        result: strictCodec(`${NS}#CatalogRemoteView`),
       }],
     }
 
@@ -2052,6 +2463,7 @@ function createRefreshCatalog(face, ns, getPublicIds) {
         case 'settings/rejected': case 'rejected': return t('errorModelRejected')
         case 'settings/conflict': case 'conflict': case 'external-edit': case 'models-context-changed': case 'stale-response': case 'unexpected-response': return t('errorModelConflict')
         case 'last-model': return t('modelKeepOne')
+        case 'enable-confirmed-first': return t('enableConfirmedFirst')
         case 'catalogue-required': case 'no-confirmed-model': return t('modelsNeedFetch')
         case 'dependent-cancelled': return t('errorModelConflict')
         default: return t('errorModelUncertain')
@@ -2112,6 +2524,7 @@ function createRefreshCatalog(face, ns, getPublicIds) {
       const modelsTitleId = instanceId + '-models-title'
       const keepOneId = instanceId + '-model-keep-one'
       const unavailableId = instanceId + '-model-unavailable'
+      const unconfirmedId = instanceId + '-model-unconfirmed'
       const profileHelpId = instanceId + '-profile-help'
       const cliHelpId = instanceId + '-cli-help'
       const t = props.t ?? (key => key)
@@ -2158,7 +2571,9 @@ function createRefreshCatalog(face, ns, getPublicIds) {
           storageOk: true, lock: undefined, session: undefined, controller: undefined, coordinator: undefined,
           catalogRoutesKey: undefined, catalogCliKey: undefined, catalogSelectionKey: undefined, catalogTokenKey: undefined,
           confirmedFull: false, confirmedContextKey: undefined, confirmedToken: undefined, confirmedSelectionKey: undefined, evidenceValid: false, catalogPending: false,
+          liveDisplay: undefined, liveProofExpired: false, liveContextKey: undefined, liveToken: undefined, liveUsable: false,
           fetchFailure: undefined, refreshAnnouncementCount: undefined, pendingRefreshAnnouncement: undefined, lastModelErrorSig: undefined,
+          legacyRecovery: undefined, legacyRestoreBusy: false, legacyRestoreError: undefined,
         }
         const uniqueIds = ids => [...new Set((Array.isArray(ids) ? ids : []).filter(id => typeof id === 'string' && id.length > 0))]
         const sameIdSet = (left, right) => left.length === right.length && left.every(id => right.includes(id))
@@ -2171,8 +2586,173 @@ function createRefreshCatalog(face, ns, getPublicIds) {
         }
         const contextKeyOf = snapshot => publicIdsOf(snapshot).slice().sort().join(',') + '|' + String(snapshot?.value?.codexBin ?? '')
         const selectionKeyOf = snapshot => JSON.stringify(Array.isArray(snapshot?.value?.models) ? snapshot.value.models : [])
+        eng.contextKeyOf = contextKeyOf
         eng.host = runtime.bridge.createSettingsHost(props.settings, ROW_ID)
         eng.getPublicIds = () => publicIdsOf(eng.controller?.getState().snapshot)
+        const liveTtlMs = runtime.catalogClient?.DEFAULT_CATALOG_TTL_MS ?? 5_000
+        const liveGate = typeof props.readCatalog === 'function' && runtime.catalogClient !== undefined
+          ? new runtime.catalogClient.CatalogViewGate(Date.now, liveTtlMs) : undefined
+        eng.catalogGate = liveGate
+        const liveView = () => liveGate === undefined ? undefined : liveGate.current(liveGate.connectionGen)
+        const snapshotContext = snapshot => ({
+          contextKey: snapshot === undefined ? undefined : contextKeyOf(snapshot),
+          token: snapshot?.value?.refreshToken,
+        })
+        const liveContextIdentityMatches = snapshot => liveGate !== undefined && snapshot !== undefined
+          && eng.liveContextKey === contextKeyOf(snapshot)
+          && eng.liveToken === snapshot.value.refreshToken
+        const liveContextMatches = snapshot => liveContextIdentityMatches(snapshot)
+          && eng.liveProofExpired !== true
+        const readRawLive = async () => {
+          if (typeof props.readCatalog !== 'function') throw new Error('catalogue unavailable')
+          let timer
+          try {
+            return await Promise.race([
+              Promise.resolve().then(() => props.readCatalog()),
+              new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('catalogue read timeout')), 2_000) }),
+            ])
+          } finally { if (timer !== undefined) clearTimeout(timer) }
+        }
+        const readLiveCatalog = async () => {
+          if (liveGate === undefined) return undefined
+          const gen = liveGate.connectionGen
+          let raw
+          try { raw = await readRawLive() } catch {
+            if (gen === liveGate.connectionGen) liveGate.invalidate()
+            return undefined
+          }
+          if (!alive || gen !== liveGate.connectionGen) return undefined
+          const view = liveGate.accept(raw, gen)
+          if (view === undefined) { liveGate.invalidate(); return undefined }
+          return view
+        }
+        let liveExpiryTimer
+        let liveReadPending
+        let liveReadSeq = 0
+        let liveEvidenceEpoch = 0
+        const clearLiveExpiryTimer = () => {
+          if (liveExpiryTimer !== undefined) { clearTimeout(liveExpiryTimer); liveExpiryTimer = undefined }
+        }
+        const dropLiveInventory = () => {
+          clearLiveExpiryTimer()
+          eng.liveDisplay = undefined
+          eng.liveProofExpired = false
+          eng.liveContextKey = undefined
+          eng.liveToken = undefined
+          eng.liveUsable = false
+          eng.knownIds = []; eng.confirmedIds = []
+          eng.confirmedFull = false; eng.confirmedContextKey = undefined; eng.confirmedToken = undefined; eng.confirmedSelectionKey = undefined
+          eng.evidenceValid = false
+          eng.catalogPending = false
+          eng.catalogStatus = 'idle'; eng.catalogError = false
+        }
+        const revokeLiveGateForContext = () => {
+          liveReadSeq += 1
+          liveEvidenceEpoch += 1
+          liveReadPending = undefined
+          clearLiveExpiryTimer()
+          if (liveGate !== undefined) liveGate.invalidate()
+        }
+        const expireLiveProof = () => {
+          clearLiveExpiryTimer()
+          if (liveGate !== undefined) liveGate.expireProof()
+          eng.liveProofExpired = true
+          eng.evidenceValid = false
+          eng.confirmedFull = false
+          eng.confirmedIds = []
+          eng.confirmedContextKey = undefined; eng.confirmedToken = undefined; eng.confirmedSelectionKey = undefined
+          eng.liveUsable = false
+          eng.catalogError = false
+          const shownStatus = eng.liveDisplay?.view?.snapshot?.status
+          eng.catalogStatus = shownStatus === undefined || shownStatus === 'ready' ? 'stale' : shownStatus
+        }
+        const applyLiveView = view => {
+          clearLiveExpiryTimer()
+          if (view === undefined) {
+            // A real read failure, malformed source, revocation or disconnect
+            // clears the live-derived display as well as the write proof.
+            eng.liveDisplay = undefined; eng.liveProofExpired = false; eng.liveContextKey = undefined; eng.liveToken = undefined
+            eng.catalogStatus = 'failed'; eng.catalogError = true; eng.evidenceValid = false; eng.confirmedFull = false; eng.confirmedIds = []; eng.knownIds = []; eng.liveUsable = false
+            eng.confirmedContextKey = undefined; eng.confirmedToken = undefined; eng.confirmedSelectionKey = undefined
+            return
+          }
+          const snap = view.snapshot
+          if (snap.status === 'failed') {
+            applyLiveView(undefined)
+            return
+          }
+          const sets = runtime.controller.catalogSets(snap, [])
+          const rows = snap.visibleRows.map(r => r.id)
+          eng.knownIds = uniqueIds(rows)
+          eng.confirmedIds = [...sets.visibleIds]
+          eng.confirmedFull = sets.usableForConversion === true
+          eng.evidenceValid = snap.fresh === true && snap.complete === true && snap.status === 'ready'
+          eng.liveProofExpired = false
+          const current = eng.controller?.getState().snapshot
+          const { contextKey, token } = snapshotContext(current)
+          eng.liveContextKey = contextKey
+          eng.liveToken = token
+          eng.confirmedContextKey = contextKey
+          eng.confirmedToken = token
+          eng.confirmedSelectionKey = current === undefined ? undefined : selectionKeyOf(current)
+          eng.liveDisplay = { view, contextKey, token }
+          const hasPublicChatRoute = snap.routes.some(route => route.provider !== 'codex-cli-agent' && route.mode === 'chat')
+          eng.liveUsable = sets.usableForConversion === true && hasPublicChatRoute
+          eng.catalogStatus = snap.status === 'ready' ? 'ready' : snap.status
+          eng.catalogError = snap.status === 'failed'
+          liveExpiryTimer = setTimeout(() => {
+            if (!alive || liveGate === undefined) return
+            if (liveGate.current(liveGate.connectionGen) === undefined) { expireLiveProof(); force() }
+          }, liveTtlMs)
+        }
+        const refreshLiveCatalog = async () => {
+          if (liveGate === undefined) return
+          const start = snapshotContext(eng.controller?.getState().snapshot)
+          const startGen = liveGate.connectionGen
+          if (liveReadPending !== undefined
+            && liveReadPending.gateGen === startGen && liveReadPending.contextKey === start.contextKey && liveReadPending.token === start.token) {
+            return liveReadPending.task
+          }
+          if (liveReadPending !== undefined) {
+            liveReadSeq += 1; liveEvidenceEpoch += 1; liveReadPending = undefined
+          }
+          eng.catalogPending = true; force()
+          const seq = ++liveReadSeq
+          const evidenceEpoch = ++liveEvidenceEpoch
+          const gen = liveGate.connectionGen
+          const stillCurrentContext = () => {
+            if (!alive || liveGate === undefined || gen !== liveGate.connectionGen || seq !== liveReadSeq) return false
+            const now = snapshotContext(eng.controller?.getState().snapshot)
+            return now.contextKey === start.contextKey && now.token === start.token
+          }
+          let pendingRecord
+          let task
+          task = (async () => {
+            let view
+            try {
+              let raw
+              let readFailed = false
+              try { raw = await readRawLive() } catch { readFailed = true }
+              if (!alive || gen !== liveGate.connectionGen || seq !== liveReadSeq || evidenceEpoch !== liveEvidenceEpoch) return
+              if (!stillCurrentContext()) return
+              if (readFailed) {
+                liveGate.invalidate(); liveEvidenceEpoch += 1; applyLiveView(undefined); return
+              }
+              const parsed = runtime.catalogClient.parseRemoteCatalogView(raw)
+              if (parsed === undefined) { liveGate.invalidate(); liveEvidenceEpoch += 1; applyLiveView(undefined); return }
+              view = liveGate.accept(parsed, gen)
+              if (view === undefined) { liveGate.invalidate(); liveEvidenceEpoch += 1; applyLiveView(undefined); return }
+              if (!alive || gen !== liveGate.connectionGen || seq !== liveReadSeq || evidenceEpoch !== liveEvidenceEpoch || !stillCurrentContext()) { view = undefined; return }
+              applyLiveView(view)
+            } finally {
+              if (liveReadPending === pendingRecord) liveReadPending = undefined
+              if (alive && seq === liveReadSeq) { eng.catalogPending = false; force() }
+            }
+          })()
+          pendingRecord = { task, gateGen: gen, contextKey: start.contextKey, token: start.token, seq }
+          liveReadPending = pendingRecord
+          return task
+        }
         const makeCatalog = () => runtime.bridge.createRefreshCatalog(props.models, ROW_ID, eng.getPublicIds)
         let storage
         try { storage = window.localStorage } catch { storage = undefined }
@@ -2204,15 +2784,7 @@ function createRefreshCatalog(face, ns, getPublicIds) {
         const writeCachedKnown = (context, ids) => {
           try { storage.setItem(cacheKeyFor(context), JSON.stringify(ids)) } catch { /* cache is optional */ }
         }
-        const effectiveModelsOf = state => {
-          // A refresh or pending recovery shields the confirmed/held selection:
-          // a leftover optimistic value must never paint over it.
-          if ((state.refreshing || eng.pendingRecovery) && eng.heldModels !== undefined) return eng.heldModels
-          if (Array.isArray(state.optimistic.models)) return state.optimistic.models
-          return Array.isArray(state.snapshot?.value?.models) ? state.snapshot.value.models : []
-        }
         let syncCatalogContext
-        let maybeRecheckRecovery = () => {}
         const invalidateEvidence = (keepIds = true) => {
           // The last observed ids stay as a display hint (unrestricted rows keep
           // their ON/OFF appearance through a failed refresh), but they are no
@@ -2266,6 +2838,9 @@ function createRefreshCatalog(face, ns, getPublicIds) {
           writeCachedKnown(context, eng.knownIds)
         }
         const loadCatalog = (retryDepth = 0, revisionOverride) => {
+          // 8R-B: when the owner Remote is available, the legacy public catalogue
+          // and localStorage cache paths are unreachable; only live Remote reads run.
+          if (liveGate !== undefined) { void refreshLiveCatalog(); return }
           const session = eng.session
           if (!session || !session.active || session.controller !== eng.controller) return
           const snapshot = session.controller.getState().snapshot
@@ -2393,9 +2968,6 @@ function createRefreshCatalog(face, ns, getPublicIds) {
           const session = eng.session
           if (!session || !session.active || session.controller !== eng.controller) return
           const state = session.controller.getState()
-          // Host catalogue reads are filtered by the persisted selection. Never
-          // key them off optimistic state or transient lift/restore snapshots.
-          if (state.refreshing || eng.refreshInFlight || eng.pendingRecovery) return
           const snapshot = state.snapshot
           if (!snapshot) return
           const routesKey = publicIdsOf(snapshot).join('|')
@@ -2411,10 +2983,21 @@ function createRefreshCatalog(face, ns, getPublicIds) {
           const contextChanged = eng.catalogRoutesKey !== routesKey || eng.catalogCliKey !== cliKey
           const tokenChanged = eng.catalogTokenKey !== token
           const selectionChanged = eng.catalogSelectionKey !== selectionKey
+          // A live owner catalogue answer and its write proof belong to the
+          // exact routes/CLI/token that requested it. Revoke them before any
+          // refresh/recovery guard so a context-changing snapshot cannot leave
+          // an old in-flight read pending to unlock the new context later.
+          if ((contextChanged || tokenChanged) && liveGate !== undefined) {
+            revokeLiveGateForContext()
+            dropLiveInventory()
+          }
+          // Host catalogue reads are filtered by the persisted selection. Never
+          // key them off optimistic state or transient lift/restore snapshots.
+          if (state.refreshing || eng.refreshInFlight || eng.pendingRecovery) return
           eng.catalogRoutesKey = routesKey; eng.catalogCliKey = cliKey
           eng.catalogSelectionKey = selectionKey; eng.catalogTokenKey = token
           if (contextChanged) {
-            eng.catalogGen += 1
+            if (liveGate === undefined) eng.catalogGen += 1
             eng.refreshAnnouncementCount = undefined; eng.pendingRefreshAnnouncement = undefined
             eng.fetchFailure = undefined
             const staleModelError = session.controller.getState().errors?.models
@@ -2435,14 +3018,14 @@ function createRefreshCatalog(face, ns, getPublicIds) {
             // complete evidence belongs to the previous generation and must
             // not authorize normalization. Re-confirm the current selection
             // quietly once the foreign transaction is no longer pending.
-            eng.catalogGen += 1
+            if (liveGate === undefined) eng.catalogGen += 1
             eng.refreshAnnouncementCount = undefined; eng.pendingRefreshAnnouncement = undefined
             eng.fetchFailure = undefined
             const staleModelError = session.controller.getState().errors?.models
             if (staleModelError !== undefined && staleModelError.code !== 'models-context-changed') {
               try { session.controller.clearFieldError('models') } catch {}
             }
-            invalidateEvidence()
+            if (liveGate === undefined) invalidateEvidence()
             if (routesKey !== '') loadCatalog()
             else { eng.catalogPending = false; eng.catalogStatus = 'idle'; eng.catalogError = false }
             return
@@ -2472,24 +3055,72 @@ function createRefreshCatalog(face, ns, getPublicIds) {
           const token = snapshot?.value?.refreshToken
           if (typeof token !== 'number' || !Number.isFinite(token) || token <= 0) return { kind: 'none' }
           try {
-            const raw = storage.getItem(`dsh-codexcli-refresh:${ROW_ID}:${token}`)
+            const key = `dsh-codexcli-refresh:${ROW_ID}:${token}`
+            const legacyKey = `dsh-codexcli.pending.${ROW_ID}`
+            const raw = storage.getItem(key)
+            const legacyRaw = storage.getItem(legacyKey)
             if (raw !== null) {
               const parsed = JSON.parse(raw)
               if (parsed !== null && typeof parsed === 'object' && parsed.completed === true) return { kind: 'none' }
               const marker = runtime.refresh.parseMarker(parsed)
-              if (marker !== undefined && marker.ns === ROW_ID && marker.token === token) return { kind: 'found', marker }
-              return { kind: 'unreadable' }
+              if (marker === undefined || marker.ns !== ROW_ID || marker.token !== token) return { kind: 'unreadable' }
+              if (legacyRaw !== null) {
+                let legacyParsed
+                try { legacyParsed = JSON.parse(legacyRaw) } catch { return { kind: 'conflict' } }
+                if (legacyParsed !== null && typeof legacyParsed === 'object' && legacyParsed.completed === true) {
+                  // A completed new-format tombstone suppresses legacy; a legacy tombstone beside a live new marker is harmless.
+                } else {
+                  const legacy = runtime.refresh.parseLegacyMarker(legacyParsed, ROW_ID)
+                  if (legacy === undefined) return { kind: 'conflict' }
+                  if (legacy.token === token) {
+                    const sameTarget = legacy.previousModels.length === marker.previousModels.length
+                      && legacy.previousModels.every((id, index) => id === marker.previousModels[index])
+                    if (!sameTarget) return { kind: 'conflict' }
+                  }
+                }
+              }
+              return { kind: 'found', marker, key, raw, source: 'new', started: marker.started }
             }
-            const legacyRaw = storage.getItem(`dsh-codexcli.pending.${ROW_ID}`)
             if (legacyRaw !== null) {
               const parsed = JSON.parse(legacyRaw)
               if (parsed !== null && typeof parsed === 'object' && parsed.completed === true) return { kind: 'none' }
               const legacy = runtime.refresh.parseLegacyMarker(parsed, ROW_ID)
-              if (legacy !== undefined) return legacy.token === token ? { kind: 'found', marker: legacy } : { kind: 'none' }
-              return { kind: 'unreadable' }
+              if (legacy === undefined) return { kind: 'unreadable' }
+              if (legacy.token !== token) return { kind: 'none' }
+              return { kind: 'found', marker: legacy, key: legacyKey, raw: legacyRaw, source: 'legacy', started: legacy.started }
             }
           } catch { return { kind: 'unreadable' } }
           return { kind: 'none' }
+        }
+        // Read-only history hint. It never locks settings, never assumes All was
+        // an accident and never removes or replaces a marker. Only an explicit
+        // click runs restoreLegacy below.
+        const updateLegacyHint = snapshot => {
+          let next
+          const models = snapshot?.value?.models
+          if (snapshot !== undefined && Array.isArray(models) && models.length === 0 && snapshot.modelsOrigin === 'explicit') {
+            const found = markerForLift(snapshot)
+            if (found.kind === 'found' && found.marker.previousModels.length > 0) {
+              next = {
+                ns: ROW_ID, key: found.key, token: found.marker.token, prevModels: [...found.marker.previousModels],
+                previousModels: [...found.marker.previousModels], revision: snapshot.revision,
+                contextKey: contextKeyOf(snapshot), connectionGen: eng.connectionGen,
+                raw: found.raw, source: found.source, started: found.started,
+              }
+            }
+          }
+          const prev = eng.legacyRecovery
+          const unchanged = prev === undefined && next === undefined
+            || prev !== undefined && next !== undefined && prev.key === next.key && prev.token === next.token
+              && prev.revision === next.revision && prev.contextKey === next.contextKey
+              && prev.connectionGen === next.connectionGen && prev.ns === next.ns
+              && prev.raw === next.raw && prev.source === next.source && prev.started === next.started
+              && prev.previousModels.length === next.previousModels.length
+              && prev.previousModels.every((id, index) => id === next.previousModels[index])
+          if (!unchanged) {
+            eng.legacyRecovery = next
+            if (!eng.legacyRestoreBusy) eng.legacyRestoreError = undefined
+          }
         }
         const onStateChange = () => {
           if (!alive) return
@@ -2499,19 +3130,7 @@ function createRefreshCatalog(face, ns, getPublicIds) {
             if (state.status === 'ready' && state.snapshot !== undefined) {
               const models = state.snapshot.value.models
               if (Array.isArray(models) && models.length > 0 && !eng.pendingRecovery && !eng.foreignLift) eng.lastStableModels = [...models]
-              if (!state.refreshing && !eng.refreshInFlight && !eng.pendingRecovery && !eng.foreignLift) {
-                const lift = markerForLift(state.snapshot)
-                if (lift.kind !== 'none') {
-                  // Any snapshot admission path (external event, Profile
-                  // describe/ACK, start) must protect against a foreign lift,
-                  // not only the pull path.
-                  eng.foreignLift = true
-                  eng.pendingRecovery = true
-                  eng.heldModels = lift.kind === 'found' ? [...lift.marker.previousModels] : [...eng.lastStableModels]
-                  eng.lastOutcome = undefined; eng.recoveryNotice = false
-                  maybeRecheckRecovery(session)
-                }
-              }
+              updateLegacyHint(state.snapshot)
             }
             const latestState = session.controller.getState()
             if (latestState.optimistic.models !== undefined || latestState.pending.models === true || latestState.errors?.models !== undefined) {
@@ -2544,139 +3163,76 @@ function createRefreshCatalog(face, ns, getPublicIds) {
               try { reply = await eng.host.describe() } catch { reply = undefined }
               if (!alive || !session.active || session !== eng.session || gen !== eng.connectionGen) break
               if (reply?.ok) {
-                const state = session.controller.getState()
-                const passive = state.status === 'ready' && !state.refreshing && !eng.refreshInFlight && !eng.pendingRecovery && !eng.foreignLift
-                const lift = passive ? markerForLift(reply.value) : { kind: 'none' }
-                if (lift.kind !== 'none') {
-                  // Another tab has lifted the document and owns a matching
-                  // marker (or its marker cannot be read). Protect the original
-                  // selection immediately instead of treating temporary [] as
-                  // a normal All scope.
-                  eng.foreignLift = true
-                  eng.pendingRecovery = true
-                  eng.heldModels = lift.kind === 'found' ? [...lift.marker.previousModels] : [...eng.lastStableModels]
-                  eng.lastOutcome = undefined; eng.recoveryNotice = false
-                  session.controller.acceptExternal(reply.value)
-                  maybeRecheckRecovery(session)
-                  continue
-                }
                 session.controller.acceptExternal(reply.value)
-                if (reply.value.writable === true && eng.pendingRecovery) maybeRecheckRecovery(session)
+                updateLegacyHint(session.controller.getState().snapshot)
               }
             } while (alive && session.active && session === eng.session && session.pendingPull)
           } finally {
             if (session === eng.session) session.pulling = false
           }
         }
-        const applyOutcome = (outcome, options) => {
-          const resolved = outcome.selection === 'restored' || outcome.selection === 'confirmed-original' || outcome.selection === 'kept-foreign'
-          const ownRefresh = options?.ownRefresh === true
-          if (ownRefresh) {
-            eng.fetchFailure = outcome.selection === 'not-applied'
-              ? (outcome.failure === 'lock' ? 'lock' : outcome.failure === 'storage' ? 'storage' : 'not-applied')
-              : undefined
-          }
-          let keepPreviousOutcome = false
-          if (outcome.recoveryRequired === true) {
-            eng.pendingRecovery = true
-            if (Array.isArray(outcome.previousModels)) eng.heldModels = [...outcome.previousModels]
-          } else if (eng.pendingRecovery && !resolved) {
-            // A re-check that failed before obtaining fresh evidence cannot
-            // dissolve an existing restore obligation; keep the lock, held
-            // selection and the last explanatory outcome until a resolved
-            // result arrives.
-            keepPreviousOutcome = true
-          } else {
-            eng.pendingRecovery = false
-            eng.heldModels = undefined
-            if (resolved) eng.foreignLift = false
-          }
-          if (!keepPreviousOutcome) {
-            eng.lastOutcome = outcome
-            if (outcome.catalogue === 'failed') eng.catalogStatus = 'failed'
-            else if (outcome.catalogue === 'read') eng.catalogStatus = 'ready'
-          }
-          if (options?.recoveryNotice === true) eng.recoveryNotice = true
-          if (resolved && !keepPreviousOutcome) {
-            // A resolved restore exempts its own selection transition from the
-            // "external selection" path. Evidence is reusable only for the exact
-            // context and refresh-token generation that produced it.
-            const snap = eng.controller?.getState().snapshot
-            if (snap !== undefined) {
-              const snapToken = snap.value.refreshToken
-              const evidenceMatchesSnap = eng.evidenceValid === true && eng.confirmedIds.length > 0
-                && eng.confirmedContextKey === contextKeyOf(snap) && eng.confirmedToken === snapToken
-              if (outcome.catalogue === 'failed') {
-                invalidateEvidence()
-                eng.catalogSelectionKey = selectionKeyOf(snap)
-                if (ownRefresh) eng.catalogTokenKey = snapToken
-                eng.catalogPending = false
-                eng.catalogStatus = 'failed'
-                eng.catalogError = true
-              } else if (evidenceMatchesSnap) {
-                eng.catalogSelectionKey = selectionKeyOf(snap)
-                eng.catalogPending = false
-                eng.catalogStatus = 'ready'
-                eng.catalogError = false
-                if (ownRefresh) eng.catalogTokenKey = snapToken
-              } else {
-                // The selection was restored without obtaining evidence for this
-                // snapshot/token (for example a lost ACK resolved by describe,
-                // catalogue 'not-read'). Drop stale evidence but keep inventory
-                // and selection; do NOT record the new token/selection baseline,
-                // so syncCatalogContext triggers one silent confirmation before
-                // model switches become editable again.
-                invalidateEvidence()
+        // Explicit legacy marker recovery: the only model-scope write allowed in 8S.
+        // It binds the revision, connection/session, namespace, token, marker content
+        // and proposed list that the user actually saw. Any change cancels; a failed
+        // or unknown reply only re-reads and never retries with a newer revision.
+        const restoreLegacy = async legacy => {
+          const session = eng.session
+          if (!alive || !session || !session.active || session.controller !== eng.controller || eng.legacyRestoreBusy || legacy === undefined) return
+          if (legacy.ns !== ROW_ID || legacy.connectionGen !== eng.connectionGen || legacy.contextKey !== contextKeyOf(session.controller.getState().snapshot)) return
+          eng.legacyRestoreBusy = true
+          eng.legacyRestoreError = undefined
+          force()
+          try {
+            const result = await session.controller.withExclusive(async io => {
+              let current
+              try { current = await io.describe() } catch { return { kind: 'unknown' } }
+              if (!alive || !session.active || session !== eng.session) return { kind: 'stale' }
+              if (current.ns !== legacy.ns || current.revision !== legacy.revision || current.value.refreshToken !== legacy.token
+                || contextKeyOf(current) !== legacy.contextKey
+                || current.modelsOrigin !== 'explicit' || !Array.isArray(current.value.models) || current.value.models.length !== 0) return { kind: 'stale' }
+              const marker = markerForLift(current)
+              if (marker.kind !== 'found' || marker.key !== legacy.key || marker.raw !== legacy.raw || marker.source !== legacy.source
+                || marker.marker.token !== legacy.token
+                || marker.marker.previousModels.length !== legacy.previousModels.length
+                || !marker.marker.previousModels.every((id, index) => id === legacy.previousModels[index])) return { kind: 'stale' }
+              let reply
+              try { reply = await io.mutate([{ op: 'set', path: ['models'], value: [...legacy.previousModels] }], legacy.revision) }
+              catch { reply = { ok: false, error: { code: 'transport/unknown' } } }
+              if (reply.ok) return { kind: 'ok' }
+              if (reply.error?.code === 'settings/conflict' || reply.error?.code === 'settings/invalid-revision') {
+                try { await io.describe() } catch { /* keep last readable snapshot */ }
+                return { kind: 'conflict' }
               }
-            }
-          }
-          if (ownRefresh) {
-            const snap = eng.controller?.getState().snapshot
-            const canAnnounce = resolved && outcome.catalogue === 'read' && eng.pendingRefreshAnnouncement !== undefined
-              && snap !== undefined && eng.evidenceValid === true && eng.confirmedFull === true
-              && eng.confirmedContextKey === contextKeyOf(snap) && eng.confirmedToken === snap.value.refreshToken
-            eng.refreshAnnouncementCount = canAnnounce ? eng.pendingRefreshAnnouncement : undefined
-            eng.pendingRefreshAnnouncement = undefined
-          } else {
-            eng.pendingRefreshAnnouncement = undefined
-            eng.refreshAnnouncementCount = undefined
-          }
-          syncCatalogContext()
-          forceView()
-        }
-        maybeRecheckRecovery = session => {
-          if (!alive || !session.active || session !== eng.session) return
-          if (eng.recoveryCheckInFlight || !eng.pendingRecovery) return
-          if (lock === undefined || !eng.storageOk) return
-          const state = session.controller.getState()
-          if (state.snapshot?.writable !== true || publicIdsOf(state.snapshot).length === 0) return
-          eng.recoveryCheckInFlight = true
-          const wasPending = eng.pendingRecovery
-          void session.coordinator.recover().then(outcome => {
-            eng.recoveryCheckInFlight = false
+              // Unknown acknowledgement/transport: reconcile by reading only.
+              try { await io.describe() } catch { /* keep last readable snapshot */ }
+              return { kind: 'unknown' }
+            })
             if (!alive || !session.active || session !== eng.session) return
-            if (outcome === undefined) {
-              if (eng.foreignLift || eng.pendingRecovery) {
-                // Verified no remaining obligation (owner finished, marker gone
-                // or storage readable without a matching marker): adopt the
-                // current snapshot and unlock the protected selection.
-                eng.foreignLift = false
-                eng.pendingRecovery = false
-                eng.heldModels = undefined
-                if (eng.lastOutcome?.recoveryRequired === true || eng.lastOutcome?.selection === 'pending-verification' || eng.lastOutcome?.selection === 'restore-failed') {
-                  eng.lastOutcome = undefined
-                  eng.recoveryNotice = false
-                }
-                syncCatalogContext()
-                forceView()
-              }
-              return
+            if (result.kind === 'ok') eng.legacyRestoreError = undefined
+            else if (result.kind === 'stale' || result.kind === 'conflict') eng.legacyRestoreError = 'legacyRestoreStale'
+            else eng.legacyRestoreError = 'legacyRestoreUnknown'
+          } catch {
+            if (alive && session.active && session === eng.session) {
+              eng.legacyRestoreError = 'legacyRestoreUnknown'
+              // Best effort read-only reconciliation after a thrown transport failure.
+              try {
+                const reply = await eng.host.describe()
+                if (reply?.ok === true && alive && session.active && session === eng.session) session.controller.acceptExternal(reply.value)
+              } catch { /* pull/reconnect will reconcile later */ }
+              if (alive && session === eng.session) eng.legacyRestoreError = 'legacyRestoreUnknown'
             }
-            applyOutcome(outcome, { recoveryNotice: wasPending && outcome.selection === 'restored' })
-          }).catch(() => { eng.recoveryCheckInFlight = false })
+          } finally {
+            if (alive && eng.session === session) {
+              updateLegacyHint(eng.session?.controller?.getState().snapshot)
+              eng.legacyRestoreBusy = false
+              force()
+            }
+          }
         }
+        eng.restoreLegacy = restoreLegacy
         const startSession = session => {
-          void session.controller.start().then(() => {
+          if (session.startPending !== undefined) return session.startPending
+          const task = session.controller.start().then(() => {
             if (!alive || !session.active || session !== eng.session) return
             if (session.controller.getState().status !== 'ready') return
             const initialSnap = session.controller.getState().snapshot
@@ -2686,174 +3242,86 @@ function createRefreshCatalog(face, ns, getPublicIds) {
               eng.catalogSelectionKey = selectionKeyOf(initialSnap)
               eng.catalogTokenKey = initialSnap.value.refreshToken
             }
+            updateLegacyHint(initialSnap)
             syncCatalogContext()
-            if (publicIdsOf(session.controller.getState().snapshot).length > 0) loadCatalog()
+            if (liveGate !== undefined) void refreshLiveCatalog()
+            else if (initialSnap !== undefined && publicIdsOf(initialSnap).length > 0) loadCatalog()
             if (session.pullAfterReady) { session.pullAfterReady = false; void pull() }
-            if (lock !== undefined && eng.storageOk && !eng.recoveryCheckInFlight) {
-              void session.coordinator.recover().then(outcome => {
-                if (!alive || !session.active || session !== eng.session || outcome === undefined) return
-                applyOutcome(outcome, { recoveryNotice: true })
-              }).catch(() => {})
-            }
           })
+          session.startPending = task
+          void task.finally(() => { if (session.startPending === task) session.startPending = undefined })
+          return task
         }
+        eng.retryStart = () => { const session = eng.session; if (session !== undefined && session.active) startSession(session) }
         const createSession = () => {
-          const session = { active: true, controller: undefined, coordinator: undefined, pulling: false, pendingPull: false, pullAfterReady: false }
+          const session = { active: true, controller: undefined, coordinator: undefined, pulling: false, pendingPull: false, pullAfterReady: false, startPending: undefined }
           const controller = new runtime.controller.SettingsController(eng.host, {
             ns: ROW_ID, onChange: onStateChange,
             getCatalogInfo: () => {
               const current = eng.controller?.getState().snapshot
               const context = current === undefined ? undefined : contextKeyOf(current)
-              const ids = eng.evidenceValid === true ? uniqueIds(eng.confirmedIds) : []
-              const full = eng.evidenceValid === true && eng.confirmedFull === true && context !== undefined
-                && eng.confirmedContextKey === context && eng.confirmedToken === current?.value?.refreshToken && ids.length > 0
-              return { ids, full, generation: eng.catalogGen, ...(context === undefined ? {} : { contextKey: context }) }
+              const view = liveView()
+              if (view !== undefined && liveContextMatches(current)) return runtime.controller.catalogInfoFromSnapshot(view.snapshot)
+              // No live owner Remote evidence: retain the 8S read-only refusal.
+              return { ids: [], full: false, generation: eng.catalogGen, ...(context === undefined ? {} : { contextKey: context }) }
             },
             validateModels: (snapshot, target, baseline, proof) => {
-              if (eng.pendingRecovery || eng.foreignLift) return false
-              const lift = markerForLift(snapshot)
-              if (lift.kind !== 'none') return false
-              const coordinator = eng.session?.coordinator
-              if (publicIdsOf(snapshot).length === 0) return false
-              const context = contextKeyOf(snapshot)
-              const token = snapshot.value.refreshToken
-              const evidenceIds = uniqueIds(eng.confirmedIds)
-              const evidenceFresh = eng.evidenceValid === true && evidenceIds.length > 0 && eng.confirmedContextKey === context && eng.confirmedToken === token
-              const targetIds = uniqueIds(target)
-              if (targetIds.length !== target.length || targetIds.length === 0 && target.length !== 0) return 'models-context-changed'
-              const baselineIds = Array.isArray(baseline) ? uniqueIds(baseline) : []
-              if (Array.isArray(baseline) && baselineIds.length !== baseline.length) return 'models-context-changed'
-              if (targetIds.length === 0) {
-                // Per-model normalization must carry an enable proof:
-                // baseline ∪ {id} equals the complete catalogue for this exact
-                // context, token generation and catalog generation. A bare []
-                // intent is never accepted on the production path.
-                if (proof === undefined) return 'models-context-changed'
-                if (proof.action !== 'enable' || typeof proof.id !== 'string' || proof.id.length === 0 || !Array.isArray(proof.baseline)) return 'models-context-changed'
-                if (eng.confirmedFull !== true || !evidenceFresh) return 'models-context-changed'
-                if (proof.contextKey !== context || proof.generation !== eng.catalogGen) return 'models-context-changed'
-                const rawBase = proof.baseline.filter(id => typeof id === 'string' && id.length > 0)
-                const base = uniqueIds(rawBase)
-                if (rawBase.length !== proof.baseline.length || base.length !== rawBase.length) return 'models-context-changed'
-                if (base.includes(proof.id) || !evidenceIds.includes(proof.id)) return 'models-context-changed'
-                if (base.length + 1 !== evidenceIds.length || !base.every(id => evidenceIds.includes(id))) return 'models-context-changed'
-                const snapshotModels = Array.isArray(snapshot.value.models) ? snapshot.value.models : []
-                const snapIds = uniqueIds(snapshotModels)
-                if (snapIds.length !== snapshotModels.length || !sameIdSet(snapIds, base)) return 'models-context-changed'
-                return coordinator?.ensureExplicitAllSafe?.(snapshot.value.refreshToken) === true ? true : 'marker-cleanup-pending'
+              if (liveGate === undefined) return false
+              if (!liveContextMatches(snapshot)) return 'models-context-changed'
+              const view = liveView()
+              if (view === undefined) return 'models-context-changed'
+              const info = runtime.controller.catalogInfoFromSnapshot(view.snapshot)
+              const verdict = runtime.controller.validateCatalogToggleProof(info, snapshot, target, baseline, proof)
+              return verdict === true ? true : verdict
+            },
+            validateModelsAsync: async (snapshot, target, baseline, proof) => {
+              if (liveGate === undefined || typeof props.readCatalog !== 'function') return 'models-context-changed'
+              if (!liveContextMatches(snapshot)) return 'models-context-changed'
+              const previous = liveView()
+              if (previous === undefined) return 'models-context-changed'
+              const gen = liveGate.connectionGen
+              const proofEpoch = ++liveEvidenceEpoch
+              const start = snapshotContext(snapshot)
+              const requestCurrent = () => {
+                if (!alive || liveGate === undefined || gen !== liveGate.connectionGen || proofEpoch !== liveEvidenceEpoch) return false
+                const latest = eng.controller?.getState().snapshot
+                if (latest === undefined) return false
+                const now = snapshotContext(latest)
+                return now.contextKey === start.contextKey && now.token === start.token
               }
-              if (coordinator?.hasPendingInvalidation?.() === true && coordinator.retryPendingInvalidation?.() !== true) return 'marker-cleanup-pending'
-              if (!evidenceFresh) return 'models-context-changed'
-              if (proof !== undefined) {
-                // [] → explicit (turning one model off) is only valid while the
-                // target is exactly the complete catalogue minus that id for the
-                // same context/token/catalog generation. A stale retry must not
-                // silently disable a model the user has never seen.
-                if (proof.action !== 'disable' || typeof proof.id !== 'string' || proof.id.length === 0 || !Array.isArray(proof.baseline) || proof.baseline.length !== 0) return 'models-context-changed'
-                if (eng.confirmedFull !== true || proof.contextKey !== context || proof.generation !== eng.catalogGen) return 'models-context-changed'
-                const snapshotModels = Array.isArray(snapshot.value.models) ? snapshot.value.models : []
-                if (snapshotModels.length !== 0) return 'models-context-changed'
-                if (!evidenceIds.includes(proof.id) || evidenceIds.length < 2) return 'models-context-changed'
-                const expected = evidenceIds.filter(id => id !== proof.id)
-                if (!sameIdSet(targetIds, expected)) return 'models-context-changed'
-                return true
+              let raw
+              let readFailed = false
+              try { raw = await readRawLive() } catch { readFailed = true }
+              // A newer proof/display read or a connection/source change owns the
+              // live view now: discard this request's result without clearing it.
+              if (!requestCurrent()) return 'models-context-changed'
+              const latest = eng.controller?.getState().snapshot
+              if (!liveContextIdentityMatches(latest)) return 'models-context-changed'
+              const parsed = readFailed ? undefined : runtime.catalogClient.parseRemoteCatalogView(raw)
+              // Same-source failure clear is independent of proof freshness: a failed
+              // DTO or throw crossing TTL is still a real failure for the current request.
+              if (readFailed || parsed === undefined || parsed.snapshot.status === 'failed') {
+                liveGate.invalidate(); liveEvidenceEpoch += 1; applyLiveView(undefined); force()
+                return 'models-context-changed'
               }
-              const snapshotModels = Array.isArray(snapshot.value.models) ? snapshot.value.models : []
-              const snapIds = uniqueIds(snapshotModels)
-              if (snapIds.length !== snapshotModels.length) return 'models-context-changed'
-              if (baselineIds.length === 0) return 'models-context-changed'
-              if (!sameIdSet(snapIds, baselineIds)) return 'models-context-changed'
-              if (!targetIds.some(id => evidenceIds.includes(id))) return 'models-context-changed'
-              const inventory = uniqueIds(eng.knownIds)
-              const added = targetIds.filter(id => !baselineIds.includes(id))
-              if (!added.every(id => evidenceIds.includes(id) || inventory.includes(id))) return 'models-context-changed'
-              return true
+              // Only a success response needs a fresh proof to authorize a write.
+              if (liveView() !== previous) {
+                if (eng.liveProofExpired !== true) expireLiveProof()
+                force()
+                return 'models-context-changed'
+              }
+              if (!runtime.catalogClient.sameCatalogEvidence(previous, parsed)) {
+                expireLiveProof(); force()
+                return 'models-context-changed'
+              }
+              const current = liveGate.accept(parsed, gen)
+              if (current === undefined) { liveGate.invalidate(); liveEvidenceEpoch += 1; applyLiveView(undefined); force(); return 'models-context-changed' }
+              applyLiveView(current); force()
+              const info = runtime.controller.catalogInfoFromSnapshot(current.snapshot)
+              return runtime.controller.validateCatalogToggleProof(info, snapshot, target, baseline, proof)
             },
           })
-          const coordinator = new runtime.coordinator.SettingsRefreshCoordinator(
-            controller, storage, makeCatalog(),
-            {
-              ns: ROW_ID, lock, requireLock: true,
-              canRefresh: snapshot => publicIdsOf(snapshot ?? controller.getState().snapshot).length > 0,
-              onCatalog: async (ids, meta) => {
-                if (!alive || !session.active || session !== eng.session) return
-                const current = controller.getState().snapshot
-                if (current === undefined) return
-                const refreshContext = eng.refreshContextKey ?? contextKeyOf(current)
-                const expectedToken = meta?.token ?? current.value.refreshToken
-                let baselineRevision = typeof meta?.revision === 'number' ? meta.revision : undefined
-                let candidateIds = uniqueIds(ids)
-                const validIds = raw => Array.isArray(raw) && raw.every(id => typeof id === 'string' && id.length > 0 && id.trim() === id) && new Set(raw).size === raw.length
-                const failUnverified = () => {
-                  eng.catalogGen += 1
-                  eng.pendingRefreshAnnouncement = undefined
-                  invalidateEvidence()
-                  eng.catalogError = true
-                  eng.catalogStatus = 'failed'
-                  eng.catalogPending = false
-                  forceView()
-                  // Report a failed catalogue to the coordinator so a later
-                  // describe failure cannot be reported as a successful fetch;
-                  // the coordinator still restores the lifted selection.
-                  throw new Error('catalogue-unverified')
-                }
-                let fresh = await freshHostSnapshot()
-                if (!alive || !session.active || session !== eng.session) return
-                for (let attempt = 0; attempt < 2; attempt += 1) {
-                  if (fresh === undefined) failUnverified()
-                  const freshContext = contextKeyOf(fresh)
-                  const freshToken = fresh?.value?.refreshToken
-                  const freshModels = Array.isArray(fresh?.value?.models) ? fresh.value.models : undefined
-                  if (freshContext !== refreshContext || freshToken !== expectedToken || freshModels === undefined) failUnverified()
-                  const stored = uniqueIds([
-                    ...(Array.isArray(eng.heldModels) ? eng.heldModels : []),
-                    ...uniqueIds(current.value.models),
-                    ...uniqueIds(freshModels),
-                  ])
-                  if (freshModels.length !== 0) {
-                    // A concurrent external explicit write filtered the public
-                    // catalogue: partial evidence only, never a complete grant.
-                    eng.catalogGen += 1
-                    eng.pendingRefreshAnnouncement = undefined
-                    commitPartialCandidate(candidateIds, refreshContext, expectedToken, stored, selectionKeyOf(fresh))
-                    try { controller.clearFieldError('models') } catch {}
-                    eng.catalogPending = false
-                    forceView()
-                    return
-                  }
-                  const expectedRevision = typeof baselineRevision === 'number' ? baselineRevision : fresh.revision
-                  if (fresh.revision === expectedRevision) {
-                    eng.catalogGen += 1
-                    eng.pendingRefreshAnnouncement = candidateIds.length
-                    commitFullInventory(candidateIds, refreshContext, expectedToken, stored, selectionKeyOf(fresh))
-                    try { controller.clearFieldError('models') } catch {}
-                    eng.catalogPending = false
-                    forceView()
-                    return
-                  }
-                  if (attempt === 0) {
-                    // Revision changed while the final snapshot is still []:
-                    // an external [A,B] → [] ABA may have filtered this result
-                    // even though the token and final selection look identical.
-                    // Retry the actual probe once from the fresh revision before
-                    // deciding; a Profile write during the read then only costs
-                    // this bounded re-read.
-                    baselineRevision = fresh.revision
-                    let reread
-                    try { reread = await makeCatalog().read() } catch { reread = undefined }
-                    if (!alive || !session.active || session !== eng.session) return
-                    if (reread?.ok !== true || !validIds(reread.models)) failUnverified()
-                    candidateIds = uniqueIds(reread.models)
-                    fresh = await freshHostSnapshot()
-                    if (!alive || !session.active || session !== eng.session) return
-                    continue
-                  }
-                  // Still unstable after the bounded retry: refuse the grant.
-                  failUnverified()
-                }
-              },
-            },
-          )
+          const coordinator = new runtime.coordinator.SettingsRefreshCoordinator(controller, storage, makeCatalog(), { ns: ROW_ID })
           session.controller = controller; session.coordinator = coordinator
           eng.session = session; eng.controller = controller; eng.coordinator = coordinator
           return session
@@ -2862,6 +3330,10 @@ function createRefreshCatalog(face, ns, getPublicIds) {
           if (!alive) return
           eng.connectionGen += 1
           eng.catalogGen += 1
+          if (liveExpiryTimer !== undefined) { clearTimeout(liveExpiryTimer); liveExpiryTimer = undefined }
+          if (eng.catalogGate !== undefined) eng.catalogGate.invalidate()
+          liveReadSeq += 1; liveEvidenceEpoch += 1; liveReadPending = undefined; eng.catalogPending = false
+          eng.liveDisplay = undefined; eng.liveProofExpired = false; eng.liveContextKey = undefined; eng.liveToken = undefined; eng.liveUsable = false
           eng.knownIds = []; eng.confirmedIds = []; eng.catalogError = false
           eng.catalogRoutesKey = undefined; eng.catalogCliKey = undefined; eng.catalogSelectionKey = undefined; eng.catalogTokenKey = undefined
           eng.heldModels = undefined; eng.lastOutcome = undefined; eng.recoveryNotice = false
@@ -2869,6 +3341,7 @@ function createRefreshCatalog(face, ns, getPublicIds) {
           eng.confirmedFull = false; eng.confirmedContextKey = undefined; eng.confirmedToken = undefined; eng.confirmedSelectionKey = undefined; eng.catalogPending = false; eng.catalogStatus = 'idle'
           eng.refreshConnGen = undefined; eng.refreshContextKey = undefined
           eng.fetchFailure = undefined; eng.refreshAnnouncementCount = undefined; eng.pendingRefreshAnnouncement = undefined; eng.lastModelErrorSig = undefined
+          eng.legacyRecovery = undefined; eng.legacyRestoreBusy = false; eng.legacyRestoreError = undefined
           const old = eng.session
           if (old) {
             old.active = false
@@ -2900,36 +3373,18 @@ function createRefreshCatalog(face, ns, getPublicIds) {
             resetSession()
           }) : undefined
         } catch { offSettings = undefined; offReset = undefined }
-        const runRefresh = () => {
-          const session = eng.session
-          if (!session || !session.active) return
-          const current = session.controller.getState()
-          if (!eng.lock || !eng.storageOk || current.refreshing || eng.refreshInFlight || eng.recoveryCheckInFlight || eng.catalogPending === true || !current.snapshot?.writable || publicIdsOf(current.snapshot).length === 0) return
-          const visual = effectiveModelsOf(current)
-          eng.heldModels = Array.isArray(visual) ? [...visual] : []
-          eng.refreshConnGen = eng.connectionGen
-          eng.refreshContextKey = contextKeyOf(current.snapshot)
-          eng.refreshInFlight = true
-          if (!eng.pendingRecovery) { eng.lastOutcome = undefined; eng.recoveryNotice = false }
-          forceView()
-          void session.coordinator.refresh().then(outcome => {
-            if (!alive || session !== eng.session || !session.active) return
-            eng.refreshInFlight = false
-            eng.refreshConnGen = undefined; eng.refreshContextKey = undefined
-            applyOutcome(outcome, { ownRefresh: true })
-          }).catch(() => {
-            if (!alive || session !== eng.session) return
-            eng.refreshInFlight = false
-            eng.refreshConnGen = undefined; eng.refreshContextKey = undefined
-            forceView()
-          })
-        }
+        // Deliberately inert: the button is disabled and this handler never
+        // invokes coordinator refresh, a lock, catalogue read, marker or mutation.
+        const runRefresh = () => { if (liveGate !== undefined) { void refreshLiveCatalog() } }
         eng.runRefresh = runRefresh
         const initial = createSession()
         setEngine(eng)
         startSession(initial)
         return () => {
           alive = false
+          if (liveExpiryTimer !== undefined) clearTimeout(liveExpiryTimer)
+          liveEvidenceEpoch += 1
+          if (eng.catalogGate !== undefined) eng.catalogGate.invalidate()
           if (typeof offSettings === 'function') { try { offSettings() } catch {} }
           const session = eng.session
           if (session) {
@@ -2956,36 +3411,84 @@ function createRefreshCatalog(face, ns, getPublicIds) {
       }
       const controller = engine.controller
       const state = controller.getState()
+      const liveGate = engine.catalogGate
       const p = { padding: '18px 0', color: T.label }
       if (state.status === 'loading' || state.status === 'idle') return frame(h('div', { style: p, role: 'status' }, t('loading')))
-      if (state.status === 'failed' || state.snapshot === undefined) return frame(h('div', { style: { ...p, color: T.error }, role: 'alert' }, t('failed')))
+      if (state.status === 'failed' || state.snapshot === undefined) return frame(h('div', { style: { ...p, color: T.error }, role: 'alert' }, h('div', null, t('failed')), h('button', { type: 'button', className: 'dsh-cx023-control dsh-cx023-button', 'data-dsh-cx-start-retry': true, style: { marginTop: 10 }, onClick: () => { if (typeof engine.retryStart === 'function') engine.retryStart() } }, t('retry'))))
       const snapshot = state.snapshot
+      const liveView = liveGate === undefined ? undefined : liveGate.current(liveGate.connectionGen)
+      const snapshotContextKey = engine.contextKeyOf === undefined ? undefined : engine.contextKeyOf(snapshot)
+      const snapshotToken = snapshot.value.refreshToken
+      const displayedLive = liveGate !== undefined && engine.liveDisplay !== undefined
+        && engine.liveDisplay.contextKey === snapshotContextKey && engine.liveDisplay.token === snapshotToken
+        ? engine.liveDisplay.view : undefined
+      const shownLiveView = liveView !== undefined ? liveView : displayedLive
+      const liveContextMatches = engine.liveProofExpired !== true
+        && engine.liveContextKey === snapshotContextKey && engine.liveToken === snapshotToken
+      const liveTrusted = liveView !== undefined && liveContextMatches
+        && liveView.snapshot.status === 'ready' && liveView.snapshot.complete === true && liveView.snapshot.fresh === true
       const routes = snapshot.value.routes ?? {}
       const routeRank = id => id === 'codex-cli-work' ? 0 : id === 'codex-cli-agent' ? 1 : 2
       const entries = Object.entries(routes).sort(([left], [right]) => routeRank(left) - routeRank(right))
+      const routeState = shownLiveView?.routeState
+      const registeredRows = Array.isArray(routeState?.registered) ? routeState.registered : []
+      const rejectedRows = Array.isArray(routeState?.rejected) ? routeState.rejected : []
+      const legacyMapped = routes['codex-cli-chat'] !== undefined && (routes['codex-cli-chat']?.mode ?? 'chat') === 'chat'
+        && !rejectedRows.some(row => row.provider === 'codex-cli-chat')
+        && registeredRows.some(row => row.provider === 'codex-cli-work')
+      const runtimeText = (id, route) => {
+        if (routeState === undefined) return t('routeRuntimeUnverified')
+        const rejected = rejectedRows.find(row => row.provider === id)
+        if (rejected !== undefined) return `${t('routeRuntimeRejected')} · ${rejected.reason}`
+        if (id === 'codex-cli-chat' && legacyMapped) {
+          const mapped = registeredRows.find(row => row.provider === 'codex-cli-work')
+          if (mapped !== undefined) return `${t('routeRuntimeAliasWork')} · ${mapped.displayName}`
+        }
+        const actual = registeredRows.find(row => row.provider === id)
+        if (actual !== undefined) {
+          const configuredMode = route?.mode ?? (id === 'codex-cli-agent' ? 'agent' : 'chat')
+          const same = actual.mode === configuredMode && actual.displayName === route?.displayName
+          return same ? t('routeRuntimeRegistered') : `${t('routeRuntimePending')} · ${actual.displayName} / ${actual.mode}`
+        }
+        return t('routeRuntimePending')
+      }
+      const removedRows = registeredRows.filter(row => routes[row.provider] === undefined && !(legacyMapped && row.provider === 'codex-cli-work'))
+      const desc = { color: T.secondary, fontSize: 12, lineHeight: '18px', marginTop: 3 }
+      const row = { alignItems: 'center', padding: '13px 0', borderBottom: `${T.hairline} solid ${T.border}` }
+      const routeRows = entries.length === 0
+        ? h('p', { style: desc }, t('routesEmpty'))
+        : entries.map(([id, route]) => {
+          return h('div', { key: id, className: 'dsh-cx023-row', style: row },
+            h('div', { style: { minWidth: 0 } }, h('div', { style: { fontSize: 14, fontWeight: 550 } }, h('span', { style: { marginRight: 8 } }, route?.displayName ?? id), h('code', { style: { fontSize: 11.5, color: T.tertiary, fontFamily: T.code } }, id)),
+              h('div', { style: desc }, rejectedRows.some(candidate => candidate.provider === id) ? `${t('routeRuntimeRejected')} · ${id === 'codex-cli-agent' ? 'reserved-agent-mode' : 'legacy-route-conflict'}` : t(id === 'codex-cli-agent' && !rejectedRows.some(candidate => candidate.provider === id) ? 'routeAgentHelp' : route?.mode === 'agent' ? 'routeDelegatedOnlyHelp' : id === 'codex-cli-work' || (id === 'codex-cli-chat' && legacyMapped) ? 'routeWorkHelp' : 'routeCustomHelp'))),
+            h('div', { style: { textAlign: 'end', fontSize: 11, color: T.tertiary } }, h('div', null, t('configured')), h('div', { 'data-dsh-cx-runtime': id }, runtimeText(id, route))))
+        })
+      const removedNodes = removedRows.map(row => h('div', { key: `runtime-${row.provider}`, className: 'dsh-cx023-row', style: row }, h('div', null, h('div', { style: { fontSize: 14, fontWeight: 550 } }, row.displayName, ' ', h('code', { style: { fontSize: 11.5, color: T.tertiary } }, row.provider)), h('div', { style: desc }, `${t('routeRuntimeRemoved')} · ${row.mode}`)), h('span', { style: { fontSize: 11, color: T.tertiary } }, row.mode)))
+      const allRouteNodes = Array.isArray(routeRows) ? [...routeRows, ...removedNodes] : [routeRows, ...removedNodes]
       const publicIds = engine.getPublicIds()
-      const hasPublicRoute = publicIds.length > 0
+      const hasPublicRoute = routeState !== undefined ? registeredRows.some(row => row.provider !== 'codex-cli-agent' && row.mode === 'chat') : publicIds.length > 0
       const writable = snapshot.writable === true
       const snapshotModels = Array.isArray(snapshot.value.models) ? snapshot.value.models : []
-      // Refresh/pending recovery shows the protected (held) selection; a stale
-      // optimistic value must never paint over it. Otherwise optimistic > snapshot.
-      const modelIds = (state.refreshing || engine.pendingRecovery) && engine.heldModels !== undefined
-        ? engine.heldModels
-        : (Array.isArray(state.optimistic.models) ? state.optimistic.models : snapshotModels)
+      // 8S: show the persisted configuration exactly; no held/lifted/optimistic
+      // model selection is painted over it.
+      const modelIds = snapshotModels
       const unrestricted = modelIds.length === 0
       // Stable inventory rows (never re-ordered or removed by ordinary toggles).
-      const rowIds = [...new Set([...engine.knownIds, ...modelIds])]
-      const isOn = id => unrestricted ? engine.confirmedIds.includes(id) : modelIds.includes(id)
+      const rowIds = [...new Set([...(shownLiveView !== undefined ? shownLiveView.snapshot.visibleRows.map(r => r.id) : engine.knownIds), ...modelIds])]
+      const isOn = id => unrestricted ? true : modelIds.includes(id)
       const catalogFailed = engine.catalogStatus === 'failed'
-      const refreshUnavailable = !engine.lock || !engine.storageOk || !writable || !hasPublicRoute
+      const refreshUnavailable = liveGate === undefined
       const modelsBusy = state.refreshing || engine.refreshInFlight || engine.recoveryCheckInFlight || engine.catalogPending === true
       const fullEvidence = engine.evidenceValid === true && engine.confirmedFull === true
-      const modelsLocked = !writable || modelsBusy || engine.pendingRecovery || !hasPublicRoute || catalogFailed
-        || engine.evidenceValid !== true || (unrestricted && !fullEvidence)
+      // 8R-B: switches unlock only with live trusted owner Remote evidence; absent evidence keeps 8S read-only.
+      const modelsLocked = !(writable && liveTrusted && liveGate !== undefined && engine.liveUsable === true)
+      const modelsPending = state.pending.models === true
+      const modelSwitchesLocked = modelsLocked || modelsPending
       const profileOn = state.optimistic.profile !== undefined ? Boolean(state.optimistic.profile) : Boolean(snapshot.value.injectThirdPartyProfile)
       const cli = state.cliDraft !== undefined ? state.cliDraft : (snapshot.value.codexBin ?? '')
-      const row = { alignItems: 'center', padding: '13px 0', borderBottom: `${T.hairline} solid ${T.border}` }
-      const desc = { color: T.secondary, fontSize: 12, lineHeight: '18px', marginTop: 3 }
+      const cliRestoreState = snapshot.cliOrigin === undefined ? undefined : SETTINGS_RUNTIME.controller.cliRestoreKind(snapshot)
+      const cliRestoreStatus = snapshot.baseCodexBin !== undefined && (cliRestoreState === 'inherited' || cliRestoreState === 'base-value')
+        ? cliRestoreState : undefined
       const sw = (checked, label, action, key, locked, describedBy, softDisabled = false, title) => {
         const inactive = Boolean(locked) || Boolean(softDisabled)
         return h('button', {
@@ -3007,7 +3510,11 @@ function createRefreshCatalog(face, ns, getPublicIds) {
       const errorBox = field => {
         const error = state.errors[field]
         if (error === undefined) return null
-        const canRetry = state.retry[field] !== undefined && writable && field !== 'models'
+        const retryTarget = state.retry.cli
+        const retryDraft = state.cliDraft === undefined ? undefined : state.cliDraft.trim()
+        const cliRetryCurrent = retryTarget === undefined ? true
+          : retryTarget === null ? state.cliDraft === undefined : retryDraft === undefined || retryDraft === retryTarget
+        const canRetry = state.retry[field] !== undefined && writable && field !== 'models' && (field !== 'cli' || cliRetryCurrent)
         return h('div', { 'data-field-error': field, style: { marginTop: 6, color: T.error, fontSize: 12, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
           h('span', null, v023ErrorText(t, error)),
           canRetry ? h('button', { type: 'button', className: 'dsh-cx023-control dsh-cx023-button', onClick: () => controller.retry(field) }, t('retry')) : null)
@@ -3016,42 +3523,52 @@ function createRefreshCatalog(face, ns, getPublicIds) {
       const fieldLabel = field => t(field === 'profile' ? 'fieldProfile' : field === 'models' ? 'fieldModels' : 'fieldCli')
       const errorSummary = Object.entries(state.errors).map(([field, error]) => `${fieldLabel(field)}: ${field === 'models' ? modelErrorText(t, error) : v023ErrorText(t, error)}`).join(' · ')
       const srOnly = { position: 'absolute', width: 1, height: 1, padding: 0, margin: -1, overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap', border: 0 }
-      const refreshTitle = !engine.lock ? t('refreshUnsupported') : !engine.storageOk ? t('refreshStorageUnavailable') : undefined
-      const commitCli = () => { if (writable) controller.commitCli() }
+      const refreshTitle = liveGate === undefined ? t('modelsTemporarilyReadOnly') : t('fetchModels')
+      const commitCli = (explicit = true) => { if (writable) controller.commitCli(explicit) }
       const collapsible = rowIds.length > 12
       const shownIds = collapsible && !engine.modelsExpanded ? rowIds.slice(0, 8) : rowIds
       const listId = listIdRef.current
+      const canRefreshLive = liveGate !== undefined && !modelsBusy
       const refreshButton = h('button', {
         type: 'button', className: 'dsh-cx023-control dsh-cx023-button', 'data-dsh-cx-refresh': true,
-        disabled: refreshUnavailable ? true : undefined,
+        disabled: !canRefreshLive,
         'aria-busy': modelsBusy ? 'true' : undefined,
-        'aria-disabled': modelsBusy && !refreshUnavailable ? 'true' : undefined,
-        ...(refreshTitle === undefined ? {} : { title: refreshTitle }),
-        onClick: () => { if (refreshUnavailable || modelsBusy) return; engine.runRefresh() },
-      }, modelsBusy ? t('fetching') : t('fetchModels'))
+        ...(canRefreshLive ? {} : { 'aria-disabled': 'true' }),
+        title: refreshTitle,
+        'aria-describedby': modelsHelpId,
+        onClick: () => { if (canRefreshLive) engine.runRefresh() },
+      }, t('fetchModels'))
       const modelFieldError = state.errors.models
       const modelsErrorView = (() => {
-        if (engine.pendingRecovery && !modelsBusy) return { text: t('modelsRecoverPending'), error: true, kind: 'recovery' }
         if (!hasPublicRoute) return null
-        if (engine.fetchFailure !== undefined && !modelsBusy) {
-          const key = engine.fetchFailure === 'lock' ? 'modelsFetchLockFailed' : engine.fetchFailure === 'storage' ? 'modelsFetchStorageFailed' : 'modelsFetchNotApplied'
-          return { text: t(key), error: true, kind: 'fetch' }
-        }
-        if (catalogFailed && !modelsBusy) return { text: t('modelsFetchFailed'), error: true, kind: 'fetch' }
         if (modelFieldError !== undefined) return { text: modelErrorText(t, modelFieldError), error: true, kind: 'write' }
         return null
       })()
-      const routeNote = entries.length === 0 ? t('modelsNoRoutes') : !hasPublicRoute ? t('modelsDelegatedOnly') : undefined
-      const refreshBlockedNote = !writable ? undefined : !engine.lock ? t('refreshUnsupported') : !engine.storageOk ? t('refreshStorageUnavailable') : undefined
+      const routeNote = routeState !== undefined
+        ? (registeredRows.length === 0 ? t('modelsNoRegisteredRoutes') : !hasPublicRoute ? t('modelsDelegatedOnly') : undefined)
+        : entries.length === 0 ? t('modelsNoRoutes') : !hasPublicRoute ? t('modelsDelegatedOnly') : undefined
+      const liveNoteFor = view => view.snapshot.status === 'ready' ? undefined
+        : view.snapshot.status === 'partial' ? t('catalogPartial')
+        : view.snapshot.status === 'stale' ? t('catalogStale')
+        : view.snapshot.status === 'failed' ? t('catalogFailed')
+        : (view.snapshot.status === 'empty' || view.snapshot.status === 'all-hidden') ? t('catalogEmpty')
+        : t('catalogNotReady')
+      const liveStatusNote = liveGate === undefined ? undefined
+        : engine.liveProofExpired === true ? ((shownLiveView === undefined ? undefined : liveNoteFor(shownLiveView)) ?? t('catalogStale'))
+        : liveView !== undefined ? liveNoteFor(liveView)
+        : engine.catalogStatus === 'failed' ? t('catalogFailed')
+        : shownLiveView !== undefined ? (liveNoteFor(shownLiveView) ?? t('catalogStale'))
+        : t('catalogNotReady')
+      const refreshBlockedNote = liveGate === undefined ? (hasPublicRoute ? t('modelsTemporarilyReadOnly') : undefined) : liveStatusNote
       const needFetch = hasPublicRoute && !refreshUnavailable && unrestricted && !fullEvidence && !modelsBusy && catalogFailed !== true
       const readonlyHelp = unrestricted ? t('modelsHelpAuto') : t('modelsHelpDisabled')
-      const normalNote = routeNote ?? refreshBlockedNote ?? (needFetch ? t('modelsNeedFetch') : writable ? (unrestricted ? t('modelsHelpAuto') : fullEvidence ? t('modelsHelpDisabled') : t('modelsHelpPartial')) : readonlyHelp)
+      const normalNote = routeNote ?? refreshBlockedNote ?? readonlyHelp
       const noteText = modelsErrorView === null ? normalNote : modelsErrorView.text
       const retryTarget = state.retry.models
       const retryNeedsFull = Array.isArray(retryTarget) && retryTarget.length === 0
       const modelsRetryExecutable = writable && hasPublicRoute && !modelsBusy && !engine.pendingRecovery && engine.catalogStatus !== 'failed'
         && engine.evidenceValid === true && (!retryNeedsFull || fullEvidence)
-      const canRetryModels = modelsErrorView?.kind === 'write' && modelFieldError !== undefined && retryTarget !== undefined && modelsRetryExecutable
+      const canRetryModels = liveGate !== undefined && writable && liveTrusted && !modelsBusy && retryTarget !== undefined
       const politeStatus = !modelsBusy && !engine.pendingRecovery && engine.refreshAnnouncementCount !== undefined
         ? t('modelsUpdated').replace('{n}', String(engine.refreshAnnouncementCount))
         : ''
@@ -3066,8 +3583,25 @@ function createRefreshCatalog(face, ns, getPublicIds) {
       })
       if (modelsErrorView !== null) alertParts.push(`${fieldLabel('models')}: ${modelsErrorView.text}`)
       const alertText = [...new Set(alertParts.filter(Boolean))].join(' · ')
+      const legacy = engine.legacyRecovery
+      const legacyModelsText = legacy === undefined ? '' : JSON.stringify(legacy.previousModels)
+      const legacyView = legacy === undefined ? null : h('div', {
+        'data-dsh-cx-legacy-refresh': true, role: 'status',
+        style: { margin: '8px 0 12px', padding: '10px 11px', border: `${T.hairline} solid ${T.border}`, borderRadius: T.radiusSm, fontSize: 12, lineHeight: '18px', color: T.secondary },
+      },
+      h('div', null, t('legacyRecordNotice').replace('{models}', () => legacyModelsText)),
+      h('div', { style: { marginTop: 8, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+        h('button', {
+          type: 'button', className: 'dsh-cx023-control dsh-cx023-button', 'data-dsh-cx-legacy-restore': true,
+          disabled: !writable || engine.legacyRestoreBusy,
+          onClick: () => { void engine.restoreLegacy(legacy) },
+        }, engine.legacyRestoreBusy ? t('legacyRestoreBusy') : t('legacyRestoreAction').replace('{models}', () => legacyModelsText))),
+      engine.legacyRestoreError === undefined ? null : h('div', {
+        'data-dsh-cx-legacy-error': true, role: 'alert', style: { marginTop: 6, color: T.error },
+      }, t(engine.legacyRestoreError)))
+      const missingFromLive = id => liveGate !== undefined && shownLiveView !== undefined && !shownLiveView.snapshot.visibleRows.some(r => r.id === id)
       const lastProtected = id => {
-        if (!isOn(id) || modelsLocked) return false
+        if (!isOn(id) || modelsLocked || missingFromLive(id)) return false
         if (unrestricted) return fullEvidence && engine.confirmedIds.length <= 1 && engine.confirmedIds.includes(id)
         const next = modelIds.filter(item => item !== id)
         return next.length === 0 || !next.some(item => engine.confirmedIds.includes(item))
@@ -3077,29 +3611,30 @@ function createRefreshCatalog(face, ns, getPublicIds) {
         !writable ? h('div', { role: 'status', style: { marginTop: 12, padding: '9px 11px', border: `${T.hairline} solid ${T.border}`, borderRadius: T.radiusSm } }, t('readOnly')) : null,
         h('div', { role: 'alert', 'aria-live': 'assertive', 'aria-atomic': 'true', 'data-dsh-cx-alert': true, style: srOnly }, alertText),
         h('div', { role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true', 'data-dsh-cx-status': true, style: srOnly }, politeStatus),
-        section(t('routeConfig'), h('div', null,
-          entries.length === 0 ? h('p', { style: desc }, t('routesEmpty')) : entries.map(([id, route]) => h('div', { key: id, className: 'dsh-cx023-row', style: row },
-            h('div', { style: { minWidth: 0 } }, h('div', { style: { fontSize: 14, fontWeight: 550 } }, h('span', { style: { marginRight: 8 } }, route?.displayName ?? id), h('code', { style: { fontSize: 11.5, color: T.tertiary, fontFamily: T.code } }, id)),
-              h('div', { style: desc }, t(id === 'codex-cli-work' ? 'routeWorkHelp' : id === 'codex-cli-agent' ? 'routeAgentHelp' : 'routeCustomHelp'))),
-            h('span', { style: { fontSize: 11, color: T.tertiary } }, t('configured')))))),
+        section(t('routeConfig'), h('div', null, ...allRouteNodes)),
         section(t('models'), h('div', { role: 'group', 'aria-labelledby': modelsTitleId, 'aria-describedby': modelsHelpId, 'data-dsh-cx-models': true },
           h('div', { id: modelsHelpId, className: 'dsh-cx023-models-note', 'data-dsh-cx-note': modelsErrorView === null ? 'help' : 'error', style: { color: modelsErrorView === null ? T.secondary : T.error } },
             h('span', null, noteText),
             canRetryModels ? h('button', { type: 'button', className: 'dsh-cx023-link', onClick: () => controller.retry('models') }, t('retry')) : null),
+          legacyView,
           rowIds.length > 0 ? h('div', { id: listId }, shownIds.map(id => {
             const checked = isOn(id)
-            const unavailableHistorical = unrestricted && !checked && fullEvidence && !engine.confirmedIds.includes(id)
-            const soft = unavailableHistorical ? true : lastProtected(id)
-            const softReason = unavailableHistorical ? unavailableId : soft ? keepOneId : undefined
-            const softTitle = unavailableHistorical ? t('modelUnavailable') : soft ? t('modelKeepOne') : undefined
+            const missing = missingFromLive(id)
+            const unconfirmed = liveGate !== undefined && !liveTrusted && !shownLiveView?.snapshot?.visibleRows?.some(r => r.id === id)
+            const unavailableHistorical = missing || (unrestricted && !checked && fullEvidence && !engine.confirmedIds.includes(id))
+            const soft = missing ? false : (unavailableHistorical ? true : lastProtected(id))
+            const softReason = modelsPending ? modelsHelpId : unconfirmed ? unconfirmedId : missing ? unavailableId : unavailableHistorical ? unavailableId : soft ? keepOneId : undefined
+            const softTitle = modelsPending ? t('pendingWrite') : unconfirmed ? t('modelUnconfirmed') : unavailableHistorical ? t('modelUnavailable') : soft ? t('modelKeepOne') : undefined
+            const lockTitle = modelsLocked ? t('modelsTemporarilyReadOnly') : modelsPending ? t('pendingWrite') : undefined
             return h('div', { key: id, className: 'dsh-cx023-row', style: row },
               h('div', { style: { minWidth: 0 } }, h('code', { style: { fontFamily: T.code, fontSize: 13.5 } }, id)),
-              h('div', { className: 'dsh-cx023-side' }, sw(checked, `${t('enableModelPrefix')} ${id}`, () => controller.toggleModel(id), id, modelsLocked, softReason, soft, softTitle)))
+              h('div', { className: 'dsh-cx023-side' }, sw(checked, `${t('enableModelPrefix')} ${id}`, () => controller.setModelEnabled(id, !checked), id, modelSwitchesLocked, softReason ?? (modelSwitchesLocked ? modelsHelpId : undefined), soft, softTitle ?? lockTitle)))
           })) : null,
           collapsible ? h('div', { style: { padding: '10px 0', borderBottom: `${T.hairline} solid ${T.border}` } },
             h('button', { type: 'button', className: 'dsh-cx023-link', 'aria-expanded': engine.modelsExpanded, 'aria-controls': listId, onClick: () => { engine.modelsExpanded = !engine.modelsExpanded; forceView() } }, engine.modelsExpanded ? t('modelsShowLess') : t('modelsShowAll').replace('{n}', String(rowIds.length)))) : null,
           h('span', { id: keepOneId, style: srOnly }, t('modelKeepOne')),
-          h('span', { id: unavailableId, style: srOnly }, t('modelUnavailable'))
+          h('span', { id: unavailableId, style: srOnly }, t('modelUnavailable')),
+          h('span', { id: unconfirmedId, style: srOnly }, t('modelUnconfirmed'))
         ), undefined, refreshButton, modelsTitleId),
         section(t('profile'), h('div', null,
           h('div', { className: 'dsh-cx023-row', style: row },
@@ -3115,19 +3650,24 @@ function createRefreshCatalog(face, ns, getPublicIds) {
               onCompositionStart: () => { composingRef.current = true; blurPendingRef.current = false },
               onCompositionEnd: () => {
                 composingRef.current = false
-                if (blurPendingRef.current) { blurPendingRef.current = false; commitCli() }
+                if (blurPendingRef.current) { blurPendingRef.current = false; commitCli(false) }
               },
               onBlur: () => {
                 if (composingRef.current) { blurPendingRef.current = true; return }
                 blurPendingRef.current = false
-                commitCli()
+                commitCli(false)
               },
               onKeyDown: event => {
                 if (!composingRef.current && event.key === 'Enter' && !event.nativeEvent?.isComposing && !event.isComposing && event.keyCode !== 229) {
                   event.preventDefault(); commitCli()
                 }
               },
-              style: { padding: '6px 9px', border: `${T.hairline} solid ${T.border}`, borderRadius: T.radiusSm, background: 'transparent', color: T.label } }))),
+              style: { padding: '6px 9px', border: `${T.hairline} solid ${T.border}`, borderRadius: T.radiusSm, background: 'transparent', color: T.label } }),
+            h('button', { type: 'button', className: 'dsh-cx023-control dsh-cx023-button', 'data-dsh-cx-cli-restore': true, disabled: !writable, title: t('restoreInherited'), style: { marginLeft: 8 }, onClick: () => controller.restoreCliInherited() }, t('restoreInherited')))),
+          cliRestoreStatus === undefined ? null : h('div', {
+            'data-dsh-cx-cli-status': cliRestoreStatus, role: 'status',
+            style: { marginTop: 4, color: T.secondary, fontSize: 12, lineHeight: '18px' },
+          }, cliRestoreStatus === 'inherited' ? t('cliInheritedNote') : t('cliBaseValueNote')),
           errorBox('cli')))])
     }
 
@@ -3164,6 +3704,37 @@ function createRefreshCatalog(face, ns, getPublicIds) {
           }).catch(() => { resolveActivityReady() })
         } else {
           resolveActivityReady()
+        }
+        let readCatalog = async () => { throw new Error('codex catalogue is unavailable') }
+        if (typeof ctx.remote?.$mount === 'function') {
+          let resolveCatalogReady
+          const catalogReady = new Promise(resolve => { resolveCatalogReady = resolve })
+          let catalogFace
+          let disposeCatalogMount
+          let disposeCatalogInject
+          void ctx.remote.$mount(CATALOG_REMOTE).then(dispose => {
+            disposeCatalogMount = dispose
+            if (disposedClient) return
+            if (typeof ctx.inject !== 'function') { resolveCatalogReady(); return }
+            disposeCatalogInject = ctx.inject(['remote.codexCliCatalog'], scope => {
+              if (disposedClient) return
+              catalogFace = scope.remote.codexCliCatalog
+              resolveCatalogReady()
+            })
+          }).catch((error) => { try { console.warn('codex-cli catalogue remote mount failed', error?.message ?? String(error)) } catch {} ; resolveCatalogReady() })
+          readCatalog = async () => {
+            await catalogReady
+            if (catalogFace === undefined || typeof catalogFace.read !== 'function') throw new Error('codex catalogue is unavailable')
+            const reply = await catalogFace.read()
+            if (reply?.ok === true) return reply.value
+            throw new Error('codex catalogue is unavailable')
+          }
+          ctx.effect(() => () => {
+            catalogFace = undefined
+            resolveCatalogReady()
+            if (typeof disposeCatalogInject === 'function') void disposeCatalogInject()
+            if (typeof disposeCatalogMount === 'function') void disposeCatalogMount()
+          }, 'codex-cli catalogue remote')
         }
         const readActivity = (request, signal) => activityReady.then(() => activityFace === undefined
           ? { ok: false, error: { code: 'gateway/internal', message: 'agent activity is unavailable' } }
@@ -3218,7 +3789,7 @@ function createRefreshCatalog(face, ns, getPublicIds) {
           // The client half cannot see the Host plugin's variables: provider
           // ids come from the settings value, not from `config`.
           inject: () => ({
-            t, settings: settingsFace, models: modelsFace,
+            t, settings: settingsFace, models: modelsFace, ...(readCatalog === undefined ? {} : { readCatalog }),
             onSettingsUpdated: handler => {
               try {
                 if (typeof ctx.remote?.$on === 'function') return ctx.remote.$on('settings/document-updated', (ns, revision) => { if (ns === ROW_ID) handler(revision) })

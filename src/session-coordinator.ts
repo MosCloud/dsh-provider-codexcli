@@ -48,6 +48,15 @@ export class SessionCoordinator {
     return this.busy.has(sessionId)
   }
 
+  /** Sanitized persistence refusal for adapter diagnostics (never raw records). */
+  persistenceBlock(sessionId: string): { readonly permanent: boolean; readonly detail?: string } | undefined {
+    if (!this.store.isReadable() || this.store.isPersistFenced(sessionId) || this.store.isPersistFenced()) {
+      const detail = this.store.getPersistenceDiagnostic()
+      return { permanent: this.store.isPermanentlyFenced(), ...(detail === undefined ? {} : { detail }) }
+    }
+    return undefined
+  }
+
   /**
    * Snapshot what an adapter needs under the gate before issuing any RPC.
    * A pending persistence fence blocks new work for this session; a broken

@@ -64,7 +64,7 @@ const mod = sandbox.entry.factory(name => {
 
 const registrations = []
 let remoteRead
-let contribution
+const mountedContributions = []
 const remoteCalls = []
 const ctx = {
   locale: { register: () => () => {}, bind: () => key => key },
@@ -75,12 +75,17 @@ const ctx = {
   },
   remote: {
     async $mount(value) {
-      contribution = value
-      ctx.remote.codexCliAgentActivity = {
-        read: async (request, signal) => {
-          remoteCalls.push({ request, hasSignal: signal !== undefined })
-          return remoteRead(request, signal)
-        },
+      mountedContributions.push(value)
+      if (value?.descriptors?.some(d => d?.namespace === 'codexCliAgentActivity')) {
+        ctx.remote.codexCliAgentActivity = {
+          read: async (request, signal) => {
+            remoteCalls.push({ request, hasSignal: signal !== undefined })
+            return remoteRead(request, signal)
+          },
+        }
+      }
+      if (value?.descriptors?.some(d => d?.namespace === 'codexCliCatalog')) {
+        ctx.remote.codexCliCatalog = { read: async () => { throw new Error('catalog read not used in agent UI probe') } }
       }
       return () => {}
     },
@@ -92,12 +97,22 @@ await new Promise(resolve => setTimeout(resolve, 0))
 const tail = registrations.find(entry => entry.options?.name === 'conversation.chat.turnTail')
 check(tail !== undefined && tail.options.id === 'dsh-provider-codexcli' && tail.options.order === 30,
   'client registers a fresh conversation.chat.turnTail contribution')
-const descriptor = contribution?.descriptors?.[0]
-check(contribution?.package === 'dsh-provider-codexcli' && descriptor?.namespace === 'codexCliAgentActivity'
-  && descriptor?.method === 'read' && descriptor?.invocation?.kind === 'direct'
-  && descriptor?.cancellation?.parameter === 'signal' && descriptor?.parameters?.[0]?.wire === 'request'
+const activityContributions = mountedContributions.filter(c => c?.package === 'dsh-provider-codexcli')
+const catalogContributions = mountedContributions.filter(c => c?.package === 'dsh-provider-codexcli-catalog')
+const activityContribution = activityContributions[0]
+const catalogContribution = catalogContributions[0]
+const descriptor = activityContribution?.descriptors?.[0]
+const catalogDescriptor = catalogContribution?.descriptors?.[0]
+check(activityContributions.length === 1 && activityContribution?.descriptors?.length === 1
+  && descriptor?.namespace === 'codexCliAgentActivity' && descriptor?.method === 'read' && descriptor?.invocation?.kind === 'direct'
+  && descriptor?.cancellation?.parameter === 'signal' && descriptor?.parameters?.length === 1 && descriptor?.parameters?.[0]?.wire === 'request'
   && descriptor?.parameters?.[0]?.codec?.mode === 'strict' && descriptor?.result?.mode === 'strict',
-'client mounts one strict, cancellable session-read descriptor', JSON.stringify({ package: contribution?.package, descriptor }))
+'client mounts one strict, cancellable session-read descriptor', JSON.stringify({ package: activityContribution?.package, descriptor }))
+check(catalogContributions.length === 1 && catalogContribution?.descriptors?.length === 1
+  && catalogDescriptor?.namespace === 'codexCliCatalog' && catalogDescriptor?.method === 'read' && catalogDescriptor?.invocation?.kind === 'direct'
+  && catalogDescriptor?.cancellation?.parameter === 'signal' && Array.isArray(catalogDescriptor?.parameters) && catalogDescriptor.parameters.length === 0
+  && catalogDescriptor?.result?.mode === 'strict',
+'client mounts one strict, argument-free cancellable catalogue descriptor', JSON.stringify({ package: catalogContribution?.package, descriptor: catalogDescriptor }))
 
 class Runner {
   constructor(component) {

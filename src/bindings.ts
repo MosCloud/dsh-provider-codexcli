@@ -225,19 +225,15 @@ export function bindingsPath(): string {
   return process.env.DSH_CODEXCLI_BINDINGS ?? join(homedir(), '.dsh', 'codex-cli-bindings.json')
 }
 
-/** Bindings older than this are dropped: their sessions are long gone. */
-export const BINDING_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
-const MAX_AGE_MS = BINDING_MAX_AGE_MS
-
 /**
  * Read the record, dropping anything unusable.
  *
  * A missing, unreadable or malformed file is not an error: it means "no bindings". A v1
  * record is intentionally ignored as a whole; there is no fuzzy migration.
- * @param now - the moment to age entries against.
- * @returns bindings that are still worth restoring.
+ * Idle time never invalidates a valid binding; callers still verify the live thread/digest.
+ * @returns valid persisted bindings.
  */
-export async function loadBindings(now = Date.now()): Promise<PersistedBindings> {
+export async function loadBindings(_now = Date.now()): Promise<PersistedBindings> {
   let raw: string
   try {
     raw = await readFile(bindingsPath(), 'utf8')
@@ -257,7 +253,6 @@ export async function loadBindings(now = Date.now()): Promise<PersistedBindings>
   const out: Record<string, PersistedBinding> = {}
   for (const [sessionId, value] of Object.entries(record.bindings as Record<string, unknown>)) {
     if (!isPersistedBinding(value)) continue
-    if (now - value.lastUsed > MAX_AGE_MS) continue
     out[sessionId] = {
       threadId: value.threadId,
       frontierMessageCount: value.frontierMessageCount,

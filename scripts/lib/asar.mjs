@@ -18,16 +18,37 @@ const PREAMBLE = 16
 /** The header object of an archive, or `undefined` when the file is not one. */
 function headerOf(archive) {
   const bytes = readFileSync(archive)
-  if (bytes.length < PREAMBLE + 4) return undefined
-  const headerSize = bytes.readUInt32LE(12)
-  const start = PREAMBLE
-  const end = start + headerSize
-  if (end > bytes.length) return undefined
-  try {
-    return { tree: JSON.parse(bytes.subarray(start, end).toString('utf8')), base: end, bytes }
-  } catch {
-    return undefined
+  if (bytes.length < PREAMBLE) return undefined
+  const sizePickle = bytes.readUInt32LE(0)
+  const headerPickleSize = bytes.readUInt32LE(4)
+  const innerPayloadSize = bytes.readUInt32LE(8)
+  const declaredStringLength = bytes.readUInt32LE(12)
+  let base
+  if (sizePickle === 0 && headerPickleSize === 0 && innerPayloadSize === 0) {
+    // Legacy simplified fixtures wrote only the JSON length at offset 12 and
+    // left the first three uint32 fields zero. All structural fields must be
+    // zero; a damaged standard header must not silently downgrade to this path.
+    base = PREAMBLE + declaredStringLength
+    if (base > bytes.length) return undefined
+  } else {
+    // Standard Chromium Pickle ASAR layout:
+    //   offset 0: payload size of the outer size pickle (4)
+    //   offset 4: complete header pickle size H starting at offset 8
+    //   offset 8: inner payload size P
+    //   offset 12: unpadded JSON byte length L
+    // H = 8 + align4(L), P = H - 4 = 4 + align4(L), dataStart = 8 + H.
+    if (sizePickle !== 4) return undefined
+    const aligned = Math.ceil(declaredStringLength / 4) * 4
+    if (!Number.isSafeInteger(aligned)) return undefined
+    if (headerPickleSize !== 8 + aligned || innerPayloadSize !== 4 + aligned) return undefined
+    base = 8 + headerPickleSize
+    if (base !== PREAMBLE + aligned || base > bytes.length) return undefined
   }
+  const textEnd = PREAMBLE + declaredStringLength
+  if (textEnd > base || textEnd > bytes.length) return undefined
+  let tree
+  try { tree = JSON.parse(bytes.subarray(PREAMBLE, textEnd).toString('utf8')) } catch { return undefined }
+  return { tree, base, bytes }
 }
 
 /** Walk the header tree to the node for `path` (relative, `/`-separated). */
@@ -47,13 +68,27 @@ function nodeAt(tree, path) {
  * @param path - path inside it, such as `dsh/node_modules/@deepseek-ai/dsh-llm/package.json`.
  * @returns the file contents, or `undefined` when the archive or the path is absent.
  */
+function safeNonNegativeInteger(value) {
+  if (typeof value === 'number') return Number.isSafeInteger(value) && value >= 0 ? value : undefined
+  if (typeof value === 'string' && /^(?:0|[1-9]\d*)$/.test(value)) {
+    const parsed = Number(value)
+    return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : undefined
+  }
+  return undefined
+}
+
 export function readAsarFile(archive, path) {
   const header = headerOf(archive)
   if (header === undefined) return undefined
   const node = nodeAt(header.tree, path)
-  if (node === undefined || node.offset === undefined || node.size === undefined) return undefined
-  const start = header.base + Number(node.offset)
-  return header.bytes.subarray(start, start + Number(node.size)).toString('utf8')
+  if (node === undefined) return undefined
+  const offset = safeNonNegativeInteger(node.offset)
+  const size = safeNonNegativeInteger(node.size)
+  if (offset === undefined || size === undefined) return undefined
+  const dataLength = header.bytes.length - header.base
+  if (dataLength < 0 || offset > dataLength || size > dataLength - offset) return undefined
+  const start = header.base + offset
+  return header.bytes.subarray(start, start + size).toString('utf8')
 }
 
 /**

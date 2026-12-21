@@ -378,34 +378,65 @@ async function freshStore(overrides = {}) {
   })
   const store = await freshStore()
   const loaded = await store.load()
-  const archived = loaded.placement?.inactive['expired:2']
   check(loaded.storeReadable && loaded.placementStatus === 'valid'
-    && loaded.bindings.expired === undefined && loaded.bindings.live !== undefined
-    && loaded.placement?.sessions.expired === undefined
-    && archived?.reason === 'binding_expired'
-    && archived?.preserved.pendingRetirements[0]?.threadId === 'thread-a',
-  'expired binding is dropped; its session becomes an independent archiveId record with inert pending',
+    && loaded.bindings.expired?.threadId === 'thread-b' && loaded.bindings.live !== undefined
+    && loaded.placement?.sessions.expired?.target.threadId === 'thread-b'
+    && Object.keys(loaded.placement?.inactive ?? {}).length === 0
+    && loaded.placement?.sessions.expired?.confirmedCurrent?.threadId === 'thread-a',
+  'idle binding older than seven days stays live with its placement and pending retirement evidence under policy A',
   JSON.stringify({ keys: Object.keys(loaded.bindings), inactive: Object.keys(loaded.placement?.inactive ?? {}) }))
-  await store.commitBinding({ sessionId: 'live2', binding: binding('thread-l2', 'turn-l2') })
+  const unrelated = await store.commitBinding({ sessionId: 'live2', binding: binding('thread-l2', 'turn-l2') })
   const doc = await readDoc()
-  check(Object.hasOwn(doc.placement.inactive, 'expired:2')
-    && doc.placement.sessions.expired === undefined
-    && doc.bindings.expired === undefined,
-  'the next successful write persists the normalized inactive record without resurrecting the expired binding')
+  check(unrelated.ok === true && doc.bindings.live2 !== undefined
+    && doc.placement.sessions.expired?.target.threadId === 'thread-b'
+    && doc.placement.sessions.expired?.pendingRetirements?.[0]?.threadId === 'thread-a'
+    && doc.placement.sessions.expired?.confirmedCurrent?.threadId === 'thread-a'
+    && Object.keys(doc.placement.inactive ?? {}).length === 0
+    && doc.bindings.expired?.threadId === 'thread-b',
+  'unrelated successful write preserves the idle binding, pending retirement evidence and active placement unchanged', JSON.stringify({ unrelated, keys: Object.keys(doc.bindings), session: doc.placement.sessions.expired }))
   const newLifecycle = await store.commitBinding({
     sessionId: 'expired', binding: binding('thread-new-exp', 'turn-new-exp'),
     placement: session({ threadId: 'thread-new-exp', lastTurnId: 'turn-new-exp' }),
     expectedPlacement: null,
   })
-  const coexistence = await readDoc()
-  check(newLifecycle.ok
-    && coexistence.placement.sessions.expired?.target.threadId === 'thread-new-exp'
-    && coexistence.placement.sessions.expired?.generation === 1
-    && coexistence.placement.inactive['expired:2']?.reason === 'binding_expired'
-    && coexistence.placement.inactive['expired:2']?.preserved.pendingRetirements[0]?.threadId === 'thread-a'
-    && coexistence.bindings.expired?.threadId === 'thread-new-exp',
-  'new managed lifecycle for the same session coexists with its older inactive archive record',
-  JSON.stringify({ newLifecycle, inactive: coexistence.placement.inactive['expired:2'], session: coexistence.placement.sessions.expired }))
+  const after = await readDoc()
+  check(newLifecycle.ok === false && newLifecycle.code === 'stale'
+    && after.placement.sessions.expired?.target.threadId === 'thread-b'
+    && after.bindings.expired?.threadId === 'thread-b'
+    && Object.keys(after.placement.inactive ?? {}).length === 0,
+  'old idle binding cannot be silently replaced by a new lifecycle without matching placement evidence',
+  JSON.stringify({ newLifecycle, session: after.placement.sessions.expired }))
+  const reopened = await freshStore(); const again = await reopened.load()
+  check(again.placement?.sessions.expired?.target.threadId === 'thread-b'
+    && again.bindings.expired?.threadId === 'thread-b' && again.bindings.live2 !== undefined
+    && Object.keys(again.placement?.inactive ?? {}).length === 0,
+  'reopen after unrelated write still loads the eight-day managed binding and placement unchanged')
+}
+
+// 6b. Historical legitimate binding_expired inactive records remain inert across load/write/reopen.
+{
+  rmSync(filePath, { force: true })
+  const rawPlacement = {
+    version: 1, revision: 5, sessions: {},
+    inactive: {
+      'old:2': {
+        archiveId: 'old:2', sessionId: 'old', generation: 2, scope,
+        reason: 'binding_expired', preserved: { pendingPromotion: null, pendingRetirements: [{ threadId: 'thread-old', retiredGeneration: 1, expectedTurnId: 'turn-old', expectedStatus: 'completed', sectionId: scope.sectionId, historySectionId: scope.historySectionId }] }, issues: [], archivedAt: NOW,
+      },
+    },
+    inFlight: [],
+  }
+  await writeDoc({ v: 2, bindings: { live: binding('thread-live', 'turn-live') }, placement: rawPlacement })
+  const store = await freshStore(); const loaded = await store.load()
+  check(loaded.placement?.inactive['old:2']?.reason === 'binding_expired' && loaded.bindings.old === undefined && loaded.placement?.sessions.old === undefined,
+    'historical legitimate binding_expired inactive loads inert with no revived binding')
+  const commit = await store.commitBinding({ sessionId: 'live2', binding: binding('thread-l2', 'turn-l2') })
+  const doc = await readDoc()
+  check(commit.ok && doc.placement.inactive['old:2']?.preserved.pendingRetirements[0]?.threadId === 'thread-old' && doc.bindings.old === undefined,
+    'unrelated commit preserves historical inactive record intact and never revives old binding')
+  const reopened = await freshStore(); const again = await reopened.load()
+  check(again.placement?.inactive['old:2']?.preserved.pendingRetirements[0]?.threadId === 'thread-old' && again.bindings.old === undefined && again.bindings.live2 !== undefined,
+    'reopen keeps historical inactive intact while current live bindings remain usable')
 }
 
 // 7. Corrupt placement subtree is preserved raw; binding-only writes remain possible.

@@ -2,6 +2,8 @@
 
 # OpenAI models in DeepSeek Harness, through the codex CLI
 
+Contribution and clean-environment offline reproduction: [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md).
+
 A model route for DeepSeek Harness that serves OpenAI models over the locally signed-in
 `codex` CLI. It reuses the login the CLI already holds: no second credential, no OAuth
 screen, no API key.
@@ -37,6 +39,15 @@ read and write any file this process can, `~/.codex/auth.json` included.
 
 ## Install
 
+### Choose the installation path and know the dependencies
+
+- **Bundle (recommended, full installation):** enable the packaged bundle through the DSH plugin manager. It supplies Work, Agent, presets and fixed tools without hand-written patch entries or a manual checkout symlink.
+- **Manual path (Work only):** use the profile `node_modules` symlink and the hand-written patch below. This suits deployments enabling only `codex-cli-work` without Agent, activity summaries or fixed delegation.
+
+Self-check/development dependencies: Node.js and npm (build, TypeScript, offline probes); `zstd` (some session/Agent integration probes decompress logs); `sqlite3` (some real-CLI probes read thread databases); and an installed, logged-in Codex CLI with account entitlement (only real turns need it). Locate DSH with `DSH_BIN` or `DSH_INSTALL_DIR`; probes fail clearly when a required tool or host integration is missing. Native Windows and Linux host support is **NOT RUN (unverified)**; offline Node gates can run on a platform but do not establish native-platform support.
+
+The **read-only registration checks** described here never rewrite or repair profile configuration; actually installing/enabling the plugin (build, symlink, Bundle enablement or writing a patch) changes the target profile or its dependencies. To judge registration, inspect raw YAML layers, the effective provider table, tool rows and presets; do not treat a `grep` count as proof.
+
 DSH runs a linked directory as shipped, so `lib/` is committed and the gate keeps it equal
 to the sources — you still have to build after a fresh checkout:
 
@@ -47,69 +58,53 @@ npm ci --include=peer --no-audit --no-fund
 npm run build
 ```
 
-The loader resolves a bundle's name from the profile, so the checkout has to be reachable
-from there:
+The lockfile uses the standard npm registry. Install directly from the default registry with the command above. To install through the npmmirror mirror, keep the lockfile unchanged and add a one-off registry flag:
 
 ```bash
-mkdir -p ~/.dsh/profiles/<profile>/node_modules
-ln -sfn "$PWD" ~/.dsh/profiles/<profile>/node_modules/dsh-provider-codexcli
+npm ci --include=peer --no-audit --no-fund --registry=https://registry.npmmirror.com
 ```
 
-Not every profile has a `node_modules` yet, and `-sfn` makes the step repeatable when a
-checkout moves.
+If you still use an older lockfile whose `resolved` entries point at `registry.npmmirror.com`, add `--replace-registry-host=registry.npmmirror.com` once to map those mirror hosts to the current default registry. Do not change global npm configuration for this.
 
-Then enable it, one of two ways — **not both**:
+**Manual Work-only path:**
 
-- **Bundle path.** Enable the bundle in DSH's plugin manager. It applies the patch the
-  package already carries, so nothing has to be written by hand — and it links the checkout
-  itself, which makes the symlink above redundant (harmless, but only the manual path needs
-  it).
-- **Manual path.** Add the row to `~/.dsh/profiles/<profile>/cordis.patch.yml`. **Keep the
-  `id` exactly as written**: the settings panel finds its namespace by that id, and a
-  renamed row leaves the plugin loaded but its settings claiming nothing was found.
+1. Make the checkout reachable from the profile:
 
-  ```yaml
-  - insert:
-      - id: llm-codex-cli
-        name: dsh-provider-codexcli
-        config:
-          routeDefaultsVersion: 3
-          disabledDefaultRoutes:
-            - codex-cli-agent
-          routes:
-            codex-cli-work:
-              displayName: OpenAI (Codex CLI) · Work
-  ```
+   ```bash
+   mkdir -p ~/.dsh/profiles/<profile>/node_modules
+   ln -sfn "$PWD" ~/.dsh/profiles/<profile>/node_modules/dsh-provider-codexcli
+   ```
 
-  In v0.2.2, a profile with no `routes` declaration first initializes the complete canonical
-  table (Work + Agent) and then applies `disabledDefaultRoutes`. The example above instead
-  uses marker 3 plus the disabled Agent entry to run only `codex-cli-work` and installs no activity
-  storage/Remote. For the complete out-of-the-box setup (also adding `codex-cli-agent`, the
-  `codex-agent` preset and `subagent_codex_local` tool row), use the Bundle path or declare
-  the full set from the package's `cordis.patch.yml`. At the current version an explicit
-  empty `routes: {}` stays empty (legacy profiles still follow v1/v2 rules), and a
-  zero-route profile can load.
+2. Add this entry to `~/.dsh/profiles/<profile>/cordis.patch.yml` (`id` must stay `llm-codex-cli`; the settings panel looks up its namespace by that id):
 
-The package carries its own insertion of the same row. Doing both registers the route twice,
-which the patch file itself warns is how one route's state leaks into another. If the bundle
-already shows as enabled once the symlink is in place, the bundle path was taken — do not add
-the row. After a restart, the row should appear exactly once:
+   ```yaml
+   - insert:
+       - id: llm-codex-cli
+         name: dsh-provider-codexcli
+         config:
+           routeDefaultsVersion: 3
+           disabledDefaultRoutes:
+             - codex-cli-agent
+           routes:
+             codex-cli-work:
+               displayName: OpenAI (Codex CLI) · Work
+   ```
 
-```bash
-grep -c llm-codex-cli ~/.dsh/profiles/<profile>/cordis.patch.yml   # 1 by hand, 0 via the bundle
-```
+In v0.2.2 a profile without `routes` first initializes the canonical Work + Agent table and then applies `disabledDefaultRoutes`; the example uses marker 3 and disables Agent to run only `codex-cli-work`, with no activity storage/Remote. Explicit empty `routes: {}` stays empty (legacy v1/v2 rules remain) and can load.
 
-(`grep -c` exits 1 when nothing matches, which is the successful bundle case — read the
-number, do not script the exit code.)
+**The Bundle path** needs neither that manual link nor the patch: enable the packaged bundle in the DSH plugin manager and it supplies Work + Agent, presets and fixed tools. Do not also add the manual patch. The real leak risk is two entries sharing one adapter/runtime state, not the raw count of an ID in a file: a legal `insert` + `override` can show two occurrences of the same ID, two IDs can collide on one provider, and two inserts do not automatically register two providers. Diagnose installation from raw YAML layers, the effective provider table, tool rows and presets — not a `grep` count, not an empty Agent public catalogue, and not whether the CLI merely started.
 
 Open the plugin's settings: it should show the **Codex CLI** page in the Flat Ledger layout.
 The route configuration area lists the Work/Agent rows present in the profile and marks
 them as configured; that means the settings snapshot contains the entry, **not that the
-route is registered or healthy at runtime**. Actual catalogue results appear in the Models
-area: a successful read shows model rows and one short state note; while fetching, the
-button reads “Fetching…”, and a failure shows “Couldn't load models. Check Codex CLI and
-try again.” in the fixed note slot and locks model switches. If the catalogue fails or the
-public model selector lacks Work models, check the CLI.
+route is registered or healthy at runtime**. When a trusted live owner catalogue view is
+available (complete `ready` evidence and a writable snapshot), the Models area shows the real
+intersection, allows explicit switches and lets “Fetch available models” re-read. If the real
+catalogue ∩ enabled scope is empty, the ordinary picker may temporarily hide that provider;
+open settings, enable a real confirmed model first, then edit. Without a trusted live owner
+catalogue Remote (or when evidence is incomplete/stale or the snapshot is not writable) the
+section stays read-only degraded; Web Locks/browser storage are not model-editing conditions.
+Mixed-version risk remains open until controlled cutover.
 
 ## First run
 
@@ -123,60 +118,24 @@ public model selector lacks Work models, check the CLI.
 
 ## Settings the panel shows
 
-`codexBin`, the model switches and the **third-party profile prompt injection** switch. The
+`codexBin`, the model switches and the **third-party profile prompt injection** switch. Clearing the CLI field (or whitespace) commits explicit `codexBin=""` (use PATH); the separate “Restore inherited” button sends `unset codexBin`. The two actions have distinct semantics. rc.4 resolves `unset` to the current base value and deletes the override only when the whole plugin config equals the base: with sibling overrides (for example an explicit `models` list) the Host keeps an explicit `codexBin` (or explicit `null`) equal to the current base. The page separates genuine inheritance (no explicit `codexBin`; later base changes follow) from “value equals the current base but an explicit override remains” (later upper-layer changes are not followed); a normal success or a lost-ACK readback of that same value settles as value-level restoration without a false write failure, while an explicit Host revision conflict with the explicit override still present reports a conflict instead of silently claiming inheritance. The
 working directory, catalogue cache, idle re-attach window and thread-pool ceiling live in
 the configuration file, because a reader would not want to change them.
 
-v0.2.3 uses a single-column Flat Ledger with **no Save/Revert draft**: Profile and model
-switches commit on click; the CLI text commits on Enter or blur and does not write while
-typing. Profile shows its own pending state and every field keeps localized errors/retries
-separate; model switches update optimistically and roll back rejected writes to the confirmed value without a
-separate pending label. Unknown outcomes are reconciled by re-reading. The model area is one
-stable list with one switch per model; the All/Custom controls are gone.
+**Current model editing (06c/8R-B) conditions.**
 
-- **`models: []` means unrestricted**: all current models are enabled and new models added
-  later are enabled automatically. A non-empty array is an explicit allowlist. Switches
-  only express this meaning.
-- Turning any model off from `[]` writes “complete available catalogue − that model”. When
-  a trusted complete catalogue is present and the user actively re-enables the last missing
-  model so the set equals that catalogue, it normalizes back to `[]` — so after reopening
-  every model, future additions default on. Partial catalogues, mount, external sync and
-  cache never trigger normalization.
-- At least one confirmed available model is kept: the last one stays focusable but
-  `aria-disabled`, with “Keep at least one available model enabled.” Explicit historical ids
-  can be removed. Under `[]`, a historical row outside the complete catalogue stays in
-  place OFF and non-operable (“Currently unavailable”) and produces no error. In explicit
-  mode a cached, not-yet-confirmed model can be re-enabled, but that does not upgrade it to
-  confirmed.
-- Ordinary switches never reread the catalogue, reorder rows, insert a hint row or drop
-  focus; a disabled model stays OFF in place. A failed read keeps rows and selection and
-  locks switches; a successful fetch clears stale model write errors and retries.
+- Display: a readable settings snapshot shows persisted `models` plus rows/route runtime from the last successful owner catalogue view. A real read failure or revoked permission clears live-derived rows and reports failure. Expiry of the finite (5 s) catalogue write-proof only revokes write proof: the last successful view stays visible read-only with a neutral refresh hint, not a “read failed / permission revoked” error.
+- “Fetch available models”: available when the live owner catalogue Remote exists and no fetch is pending; it only re-reads the Remote and writes no config.
+- Model switches: require a writable settings snapshot, a live owner catalogue Remote and a trusted complete view (`status:'ready'`, `complete:true`, `fresh:true`, convertible with at least one public chat route), plus the existing last-available-model protection. Every write re-reads synchronously and asynchronously and requires the same instance/source epoch/snapshot generation and the same routes/CLI/refreshToken context before mutating; otherwise it writes nothing and reports a context conflict. While a model write is pending its switches are disabled and repeated activation is idempotent for the target the user saw, so a switch still painted ON can never be misread as auto-enabling everything with `[]`; explicitly enabling the last missing model after seeing it OFF still normalizes to `[]` with the existing proof.
+- Context and failure: mount and every new connection (reconnect/reset/restart rebuilding the session) each perform one initial live catalogue read (coalesced for a same-context in-flight read); successful same-context confirmations and unrelated external document updates—including the confirmation event emitted after a user-initiated Profile toggle—cause no additional config write and no additional background catalogue read; the user's Profile toggle itself still commits its normal settings write through the Host. An external `[]` without complete evidence or an explicit selection containing unknown ids triggers one silent read. The user's “Fetch available models” action explicitly re-reads only the Remote (no config write), and a user model-switch click is not such a background event—it still re-reads the catalogue synchronously and asynchronously before writing, writes once when the proof is valid (zero writes and an error otherwise), and the page paints the persisted snapshot. CLI, route or refreshToken changes immediately revoke the old catalogue read generation, in-flight read, timer, inventory and write proof, so a late old reply cannot unlock the new context or overwrite newer rows before the new source is read. Real read failures, malformed sources, failed DTOs or revoked permission uniformly clear live rows and report failure, including a same-source failed DTO or throw crossing the write-proof TTL; a failed or thrown old request superseded by a newer request epoch/refresh is discarded without touching newer rows. Plain TTL expiry only revokes write proof (without advancing the connection generation): it blocks writing while keeping the last successful view visible read-only with a neutral expiry hint, and lets an in-flight same-context refresh complete, replace rows and re-evaluate editability.
+- **Web Locks and `localStorage` are not prerequisites for model editing.** They are used only for legacy marker history hints/compatibility caches; when unavailable, old hints or caches are merely absent and a trusted live owner catalogue still permits editing. Model read-only state comes from no trusted owner Remote, incomplete/non-fresh evidence, no public chat route or a non-writable snapshot. Profile and CLI keep their ordinary writes.
+- If real V∩E is empty, public discovery publishes no synthetic ghost rows and the provider may temporarily disappear; settings keeps historical selected ids as unconfirmed/unavailable so a real model can be enabled first and history removed without auto-normalizing to `[]`.
 
-**Fetch available models** first records a browser recovery marker, lifts the restriction
-with `models: [] + new refreshToken` (only the token when already `[]`), waits for the Host
-to really re-probe the CLI and verifies the result was a complete catalogue before restoring
-the selection. Selection, token or revision changes during the read (including an external
-`[A,B] → []` ABA) are never accepted as complete evidence: the probe is retried a bounded
-number of times, then downgraded to partial evidence or reported as failed. Success is
-silent visually and only announces the updated count to assistive tech; failure shows one
-actionable sentence in the fixed note. Only a real catalogue read or complete-candidate
-verification failure invalidates evidence and locks switches; a fetch that never ran (Host
-rejected the lift, lock acquisition failed, marker persistence failed) reports its reason,
-creates no recovery obligation and does not lock an existing valid list. Refresh requires Web Locks: mutually exclusive across
-tabs, blocks model editing while waiting/running, keeps Profile writable and defers CLI
-commits; other tabs protect a foreign lift, silently re-confirm under the new token
-generation and wait on the same lock. Interrupted refreshes are reconciled on the next open
-or when writability returns; refresh recovery never overwrites foreign non-empty selections,
-unknown tokens, or model configuration whose origin is unknown/dynamic `__jsExpr`. That
-protection is for recovery only, not a restriction on the user's own edits. Without Web
-Locks or readable browser storage the button is disabled, shows the real reason and writes
-nothing.
+Old pages can still call generic mutate; controlled cutover remains an open release gate.
 
-The fixed model note shows one current fact: “New models are enabled automatically.” for
-`[]`; “Disabled models won't appear in the chat model picker.” for a complete explicit set;
-“Fetch available models to see more options.” when only a partial catalogue is known. Failure,
-recovery and route-specific explanations replace the same slot by priority without moving
-the model rows.
+Existing new or legacy browser markers are read-only history: only when the effective settings are an explicit `[]` (All) and the recorded prior scope is non-empty does the page show a notice naming the current All scope and the recorded `[ids]`. The notice says this is history and cannot prove All was a mistake; it does not automatically restore, lock model display, or delete/overwrite a marker. Only an explicit “Restore to `[ids]`” click submits: it binds the seen revision, connection/session generation, token, marker content and target list, then re-reads and re-checks inside the exclusive write lane. If settings are still writable explicit `[]` and the marker is unchanged it writes `set models` once, never `refreshToken`. Conflict, unknown acknowledgement, disconnect or any change cancels that confirmation and only re-reads; it never retries against a newer revision. Marker cleanup is not automatic even after success; a non-empty scope hides the hint. Unset/inherited or unknown-origin `[]`, corrupt/completed tombstone, token mismatch or an empty recorded prior scope offer no restore action. `[]` without a marker is never assumed to be an incident.
+
+An old page can still call generic mutate/lift, so mixed-version risk remains open. Controlled cutover remains the 8R-C2 release gate (currently OPEN/BLOCKED). Model read-only conditions are listed above and do not depend on Web Locks or browser storage.
 
 The page supports light/dark themes, keyboard and screen readers (native button `role=switch`,
 persistent polite/assertive live regions), long list collapse (over 12 shows 8; toggling does
@@ -204,10 +163,26 @@ remain untouched with no placement record created. Auxiliary and sessionless req
 not take bindings or participate in grouping; setting
 `threadSection` to an empty string disables presentation management while ordinary
 conversation reuse still works.
+Legacy v1 binding files accept only strict four-field rows (or a complete `cwd`+`mode`
+six-field extension, mixed in one table; expired rows are still validated and
+`lastUsed=0` is valid). They load as readable-but-empty: old threads are not resumed,
+no digests/placement are synthesized, and no legacy RPC is issued. Before the first
+persistent write, original bytes are preserved exclusively at the sibling
+`${file}.legacy-v1.orig` (0600, sync, byte readback; an existing trusted identical
+backup is reused), and source bytes are rechecked immediately before rename; after a
+successful replacement only active v2 rows remain. Invalid rows/versions/UTF-8/read
+errors block the store. Any first-migration failure (backup conflict/permission/symlink,
+temp write, source change/disappearance, rename/unknown outcome, late timeout failure)
+sets an instance-permanent fence covering already queued sessions; recovery requires
+stopping writers, manual inspection, and reloading a new store. The backup is retained
+and never auto-restores over committed v2. External edits during a live instance are
+outside the single-writer contract.
 This release assumes a **single plugin instance and single writer**: hot-thread
 follow-ups do not query the latest CLI turn, so concurrent or prior changes by another
 Codex client may not be noticed; external-change protection applies only where a cold
 restore/resume or pre-retirement readback actually verifies and finds a mismatch.
+
+Valid persisted bindings no longer expire on idle age (09a policy A): restart verifies and attempts to reuse existing threads, while old inactive history stays inert and is never auto-revived; metadata grows with session count and explicit cleanup is a separate future feature.
 
 `codex-cli-agent` accepts only DSH subagent sessions for ordinary requests (ordinary and
 sessionless requests are rejected before RPC); auxiliary purposes remain ephemeral. The
@@ -215,9 +190,10 @@ agent model must be present and enabled in the Codex catalog; `gpt-6.3-astra` is
 explicit configurable default. Agent mode aggregates agentMessages by item ID and delivers
 one determined final answer only after successful terminal completion (prefer
 `final_answer`, else the last non-commentary; commentary-only is an error). DSH automatic
-retry is disabled so native tool side effects are not replayed; cancellation is best-effort
-and does not roll back executed changes. The `codex-cli-work` (formerly `codex-cli-chat`)
-projection, streaming, retry and thread behavior is unchanged. Because Agent publishes no
+retry is declared as zero on every route (Work and Agent) so native tool side effects are not
+replayed; a post-dispatch failure asks the reader to check changes before retrying, while an
+explicit retry remains a new user operation and CLI in-turn retry frames are unaffected.
+Cancellation is best-effort and does not roll back executed changes. The `codex-cli-work` route (formerly `codex-cli-chat`) uses strict 17B progress isolation: agentMessage itemId/phase/completed evidence is buffered and one selected final body is published only after a successful terminal (first text may arrive only at turn completion), recognized commentary never enters the answer, an explicit empty completed snapshot never revives deltas, and failed/cancelled turns deliver no partial answer or binding; a lone delta-only legacy item without a completed record remains a post-terminal compatibility exception. Because Agent publishes no
 public model catalog, a continuable child can no longer pick a different model from the
 selector menu; its current model label may appear as a prompt to choose. Fixed delegation,
 follow-up, stop and activity summaries do not depend on that menu.
@@ -268,13 +244,16 @@ sections. See
 ## Development
 
 ```bash
-npm run verify            # 38 steps: typecheck, build, protocol/lifecycle and v0.2 offline probes, context projection, gates, upgrade-tool self-test, package shape, fixture digests
+npm run verify -- --offline # offline layer only (no real DSH/CLI/model)
+npm run verify -- --host    # offline + isolated host/fake-CLI layer (g0 --fake-path arm runs; real lifecycle/live and 9a live remain BLOCKED)
+npm run verify -- --cli     # offline + real CLI non-inference checks (e0 currently BLOCKED)
+npm run verify -- --help    # modes; --list lists responsibilities, both start zero children
 npm run smoke             # starts a real codex child and reads its model catalogue (no model inference)
 npm run upgrade:audit     # static candidate protocol audit (no repo writes, no model calls)
 npm run upgrade:check     # static audit + real handshake; add -- --live for one isolated model turn (uses quota)
 ```
 
-`npm run verify` is the contract. It runs the probes under `probe/scripts/`; what it cannot
+`npm run verify -- --offline` is the offline gate entry; bare verify/bare --quiet exits 2 with migration guidance. `--full/--live` require explicit `--authorized-by` and `--budget-turns`, and real live/full stays explicitly BLOCKED until shared selection gates and authorized host/CLI prerequisites are wired (Step 29) — not a real full pass. It runs the probes under `probe/scripts/`; what it cannot
 see — real rendering, real DPR, a packed install — is a short manual walk in
 [`docs/P2-7-MANUAL-WALK.md`](docs/P2-7-MANUAL-WALK.md), run before a release.
 [`probe/README.md`](probe/README.md) explains which probes are gates and which are snapshots

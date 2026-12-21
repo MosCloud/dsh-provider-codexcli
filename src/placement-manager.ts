@@ -18,6 +18,7 @@ import {
   type PersistedPlacement, type PlacementIssue, type PlacementIssueReason,
   type PlacementScope, type PlacementSession, type SuspendedReason,
 } from './placement.ts'
+import type { SectionRevokeReason } from './section-guard.ts'
 import type { SessionCoordinator } from './session-coordinator.ts'
 
 export const PLACEMENT_CALL_TIMEOUT_MS = 4_000
@@ -41,6 +42,8 @@ export interface PlacementCommitContext {
   readonly binding: PersistedBinding
   readonly server: CodexAppServer
   readonly scopeName: string
+  readonly sectionGuard?: import('./section-guard.ts').SectionGuard
+  readonly sectionState?: () => { name: string; epoch: number; usable?: boolean }
 }
 
 export interface PlacementCommitResult {
@@ -106,6 +109,27 @@ interface GrantClean {
   readonly serverGeneration: number
 }
 
+type MoveOperation = Extract<InFlightPlacementOperation, { kind: 'move' }>
+
+type RevokedPendingRef =
+  | { readonly kind: 'promotion'; readonly pending: PendingPromotion }
+  | { readonly kind: 'retirement'; readonly item: PendingRetirement }
+
+interface RevocationExtraIssue {
+  readonly threadId?: string
+  readonly generation?: number
+  readonly reason: PlacementIssueReason
+}
+
+interface RevocationSuspendOptions {
+  readonly opToRemove?: InFlightPlacementOperation
+  readonly removeJournal?: boolean
+  readonly extraIssues?: readonly RevocationExtraIssue[]
+  readonly clearConfirmedCurrent?: boolean
+}
+
+type RevocationSuspendResult = 'suspended' | 'superseded' | 'failed'
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
@@ -120,6 +144,34 @@ function clone<T>(value: T): T {
 
 function sameTarget(a: PlacementSession['target'], b: PlacementSession['target']): boolean {
   return a.generation === b.generation && a.threadId === b.threadId && a.lastTurnId === b.lastTurnId
+}
+
+function sameScope(a: PlacementScope, b: PlacementScope): boolean {
+  return a.sectionName === b.sectionName
+    && a.historyName === b.historyName
+    && a.sectionId === b.sectionId
+    && a.historySectionId === b.historySectionId
+}
+
+function samePendingPromotion(a: PendingPromotion, b: PendingPromotion): boolean {
+  if (a.generation !== b.generation || a.threadId !== b.threadId || a.sectionId !== b.sectionId) return false
+  if (a.source.kind !== b.source.kind) return false
+  return a.source.kind === 'unfiled' || b.source.kind === 'unfiled'
+    ? a.source.kind === b.source.kind
+    : a.source.sectionId === b.source.sectionId
+}
+
+function samePendingRetirement(a: PendingRetirement, b: PendingRetirement): boolean {
+  return a.threadId === b.threadId
+    && a.retiredGeneration === b.retiredGeneration
+    && a.expectedTurnId === b.expectedTurnId
+    && a.expectedStatus === b.expectedStatus
+    && a.sectionId === b.sectionId
+    && a.historySectionId === b.historySectionId
+}
+
+function samePlacementState(a: PlacementSession, b: PlacementSession): boolean {
+  return JSON.stringify(a) === JSON.stringify(b)
 }
 
 /**
@@ -282,6 +334,57 @@ export class PlacementManager {
       reason,
       at,
     })
+  }
+
+  /** Immutable snapshot of the currently managed A target, validated against its binding. */
+  captureManagedTarget(sessionId: string): { threadId: string; lastTurnId: string; generation: number; revision: number } | undefined {
+    if (typeof sessionId !== 'string' || sessionId.length === 0 || !this.store.isReadable() || this.store.getPlacementStatus() !== 'valid') return undefined
+    const current = this.store.getPlacement(sessionId)
+    if (current === undefined) return undefined
+    const binding = this.store.getBinding(sessionId)
+    if (binding === undefined || binding.threadId !== current.target.threadId || binding.lastTurnId !== current.target.lastTurnId) return undefined
+    return Object.freeze({ threadId: current.target.threadId, lastTurnId: current.target.lastTurnId, generation: current.generation, revision: current.revision })
+  }
+
+  /**
+   * Persist a minimal "replacement candidate not confirmed" issue under the
+   * existing schema. No target/move/create/delete/reconcile or success advance.
+   * Returns false on stale identity, unknown fence or failed/unverified write;
+   * callers treat this as diagnostic-only and keep the original failure.
+   */
+  async recordUnconfirmedCandidate(input: {
+    sessionId: string
+    candidateThreadId: string
+    expected: { threadId: string; lastTurnId: string; generation: number; revision: number }
+  }): Promise<{ ok: boolean; detail?: string }> {
+    const { sessionId, candidateThreadId, expected } = input
+    if (typeof sessionId !== 'string' || sessionId.length === 0 || typeof candidateThreadId !== 'string' || candidateThreadId.length === 0) return { ok: false, detail: 'invalid candidate identity' }
+    if (candidateThreadId === expected.threadId) return { ok: false, detail: 'same-thread append is not a replacement candidate' }
+    if (!this.store.isReadable() || this.store.getPlacementStatus() !== 'valid') return { ok: false, detail: 'store is not readable or placement is not valid' }
+    if (this.store.isPersistFenced(sessionId)) {
+      await Promise.race([this.store.waitForPersistFence(sessionId), new Promise<void>(resolve => setTimeout(resolve, 10))])
+      if (this.store.isPersistFenced(sessionId)) return { ok: false, detail: 'persistence result still unknown after bounded fence observation' }
+      if (!this.store.isReadable()) return { ok: false, detail: 'store is no longer readable after fence observation' }
+    }
+    const current = this.store.getPlacement(sessionId)
+    if (current === undefined || current.generation !== expected.generation || current.revision !== expected.revision
+      || current.target.threadId !== expected.threadId || current.target.lastTurnId !== expected.lastTurnId) return { ok: false, detail: 'managed identity changed' }
+    const reason = 'target_not_confirmed' as const
+    if (current.unresolved.some(entry => entry.threadId === candidateThreadId && entry.generation === expected.generation && entry.reason === reason)) return { ok: true }
+    try {
+      const next = clone(current)
+      next.revision = current.revision + 1
+      this.issue(next, reason, this.now(), candidateThreadId, expected.generation)
+      const ack = await this.store.updatePlacement({ sessionId, expectedPlacement: { revision: current.revision, generation: current.generation }, placement: next })
+      if (ack.ok !== true) return { ok: false, detail: `update ${ack.code}` }
+      if (!this.ackUpdateMatches(ack, sessionId, next)) return { ok: false, detail: 'ack did not match unconfirmed candidate update' }
+      const read = this.store.getPlacement(sessionId)
+      if (read === undefined || read.revision !== next.revision || read.generation !== current.generation || read.target.threadId !== current.target.threadId
+        || !read.unresolved.some(entry => entry.threadId === candidateThreadId && entry.generation === expected.generation && entry.reason === reason)) return { ok: false, detail: 'readback did not match unconfirmed candidate evidence' }
+      return { ok: true }
+    } catch (error) {
+      return { ok: false, detail: error instanceof Error ? error.message : String(error) }
+    }
   }
 
   private ensureScan(): void {
@@ -550,7 +653,11 @@ export class PlacementManager {
     deadline: number,
     expectedScope?: string,
     expectedParentSectionId?: string,
+    sessionId?: string,
   ): Promise<SectionEnsureResult> {
+    const captured = sessionId === undefined ? undefined : this.sectionAuthorities.get(sessionId)
+    const denied = (): boolean => captured !== undefined && this.sectionDenied(captured.guard, captured.state)
+    if (denied()) return { kind: 'blocked' }
     const cache = this.serverCache(server)
     if (this.abandonedSectionBlocked(name)) return { kind: 'blocked' }
     // An active single-flight create is joined; a timed-out unresolved create
@@ -559,6 +666,7 @@ export class PlacementManager {
     if (inflight !== undefined) {
       const raced = await this.race(inflight, this.remaining(deadline))
       if (raced.timedOut) return { kind: 'unavailable', detail: 'section create still in flight' }
+      if (denied()) return { kind: 'blocked' }
       return raced.value
     }
     if (this.sectionBlocked(name)) return { kind: 'blocked' }
@@ -570,7 +678,7 @@ export class PlacementManager {
       return failed.kind === 'ambiguous' ? { kind: 'ambiguous' } : { kind: 'unavailable', detail: 'create already failed this turn' }
     }
     const task = this.ensureSectionInternal(
-      server, name, deadline, expectedScope, expectedParentSectionId,
+      server, name, deadline, expectedScope, expectedParentSectionId, captured,
     )
     cache.inflightCreates.set(name, task)
     void task.then(() => {
@@ -580,6 +688,7 @@ export class PlacementManager {
     })
     const raced = await this.race(task, this.remaining(deadline))
     if (raced.timedOut) return { kind: 'unavailable', detail: 'section create still in flight' }
+    if (denied()) return { kind: 'blocked' }
     return raced.value
   }
 
@@ -589,7 +698,9 @@ export class PlacementManager {
     deadline: number,
     expectedScope?: string,
     expectedParentSectionId?: string,
+    authority?: { guard: { checkValue(live: { name: string; epoch: number; usable?: boolean }): { allowed: boolean } }; state: () => { name: string; epoch: number; usable?: boolean } },
   ): Promise<SectionEnsureResult> {
+    const denied = (): boolean => authority !== undefined && this.sectionDenied(authority.guard, authority.state)
     const cache = this.serverCache(server)
     const scopeStillCurrent = (): boolean => expectedScope === undefined
       || (expectedScope.length > 0 && this.liveScope(expectedScope) === expectedScope)
@@ -604,7 +715,9 @@ export class PlacementManager {
       }
       return true
     }
+    if (denied()) return { kind: 'blocked' }
     const listed = await this.listSections(server, deadline)
+    if (denied()) return { kind: 'blocked' }
     if (listed.kind === 'unavailable') return { kind: 'unavailable', detail: listed.detail }
     this.cacheFromSections(cache, listed.sections)
     const matches = listed.sections.filter(section => section.name === name)
@@ -620,13 +733,14 @@ export class PlacementManager {
     if (!parentScopeOk(listed.sections)) {
       return { kind: 'unavailable', detail: 'parent scope is no longer current' }
     }
-    if (this.remaining(deadline) <= 0 || !scopeStillCurrent() || this.sectionBlocked(name)
+    if (denied() || this.remaining(deadline) <= 0 || !scopeStillCurrent() || this.sectionBlocked(name)
       || parentScopeBlocked()) {
       return { kind: 'unavailable', detail: 'create not authorized at this trigger' }
     }
     const token = this.uniqueToken('create')
     const op: InFlightPlacementOperation = { token, kind: 'create', sectionName: name, startedAt: this.now() }
     const added = await this.store.updateJournal({ journal: { add: op } })
+    if (denied()) { await this.discardUnsentToken(token, op); return { kind: 'blocked' } }
     if (!added.ok) return { kind: 'unavailable', detail: `create journal was not durable (${added.code})` }
     if (!this.journalTokenMatches(op)) {
       await this.discardUnsentToken(token, op)
@@ -637,12 +751,13 @@ export class PlacementManager {
     }
     // Re-read after the journal await: another writer may have created the
     // section, the config may have changed, or the budget may have expired.
-    if (this.remaining(deadline) <= 0 || !scopeStillCurrent() || this.sectionBlocked(name, token)
+    if (denied() || this.remaining(deadline) <= 0 || !scopeStillCurrent() || this.sectionBlocked(name, token)
       || parentScopeBlocked()) {
       await cleanupUnsent()
       return { kind: 'unavailable', detail: 'create invalidated while persisting journal' }
     }
     const rechecked = await this.listSections(server, deadline)
+    if (denied()) { await cleanupUnsent(); return { kind: 'blocked' } }
     if (rechecked.kind !== 'ok') {
       await cleanupUnsent()
       return { kind: 'unavailable', detail: 'create readback before send unavailable' }
@@ -664,7 +779,7 @@ export class PlacementManager {
       cache.sectionsByName.set(name, afterMatches[0])
       return { kind: 'found', section: afterMatches[0] }
     }
-    if (this.remaining(deadline) <= 0 || !scopeStillCurrent() || this.sectionBlocked(name, token)
+    if (denied() || this.remaining(deadline) <= 0 || !scopeStillCurrent() || this.sectionBlocked(name, token)
       || !parentScopeOk(rechecked.sections) || parentScopeBlocked() || !this.journalTokenMatches(op)) {
       await cleanupUnsent()
       return { kind: 'unavailable', detail: 'create invalidated before send' }
@@ -819,7 +934,13 @@ export class PlacementManager {
     server: CodexAppServer,
     op: Extract<InFlightPlacementOperation, { kind: 'move' }>,
     deadline: number,
-  ): Promise<{ record?: RuntimeTokenRecord; state: 'not_sent' | 'pending' | 'terminal'; terminal?: DetachedRpcTerminal }> {
+  ): Promise<{ record?: RuntimeTokenRecord; state: 'not_sent' | 'denied' | 'pending' | 'terminal'; reason?: SectionRevokeReason; terminal?: DetachedRpcTerminal }> {
+    const boundAuthority = this.opAuthorities.get(op) ?? (op.sessionId === undefined ? undefined : this.sectionAuthorities.get(op.sessionId))
+    if (boundAuthority !== undefined) {
+      this.opAuthorities.set(op, boundAuthority)
+      const reason = this.authorityReason(boundAuthority)
+      if (reason !== undefined) return { state: 'denied', reason }
+    }
     const record: RuntimeTokenRecord = { token: op.token, op, server, serverTerminated: false }
     this.runtimeTokens.set(op.token, record)
     const sent = await this.sendAndAwaitTerminal(record, 'thread/section/move', {
@@ -871,7 +992,7 @@ export class PlacementManager {
       ? current.scope.sectionId
       : sMatches.length === 1 ? sMatches[0].id : undefined
     const confirmed = await this.ensureSection(
-      server, historyName, deadline, S, parentSectionId,
+      server, historyName, deadline, S, parentSectionId, sessionId,
     )
     if (confirmed.kind !== 'found') return { kind: 'stop' }
     const historyId = confirmed.section.id
@@ -896,14 +1017,179 @@ export class PlacementManager {
     return { kind: 'move', historyId }
   }
 
+  /** Per-session current-request authority captured from the adapter; cleared when the next request has none. */
+  private readonly sectionAuthorities = new Map<string, { guard: { checkValue(live: { name: string; epoch: number; usable?: boolean }): { allowed: boolean } }; state: () => { name: string; epoch: number; usable?: boolean } }>()
+  private readonly opAuthorities = new WeakMap<object, { guard: { checkValue(live: { name: string; epoch: number; usable?: boolean }): { allowed: boolean } }; state: () => { name: string; epoch: number; usable?: boolean } }>()
+
+  private rememberAuthority(sessionId: string, guard?: { checkValue(live: { name: string; epoch: number; usable?: boolean }): { allowed: boolean } }, state?: () => { name: string; epoch: number; usable?: boolean }): void {
+    if (guard !== undefined && state !== undefined) this.sectionAuthorities.set(sessionId, { guard, state })
+    else this.sectionAuthorities.delete(sessionId)
+  }
+
+  /** Drop only the finished request's own authority; never a successor with the same sessionId. */
+  releaseAuthority(sessionId: string, guard?: { checkValue(live: { name: string; epoch: number; usable?: boolean }): { allowed: boolean } }): void {
+    if (guard === undefined) return
+    const current = this.sectionAuthorities.get(sessionId)
+    if (current !== undefined && current.guard === guard) this.sectionAuthorities.delete(sessionId)
+  }
+
+  private authorityReason(authority?: { guard: { checkValue(live: { name: string; epoch: number; usable?: boolean }): { allowed: boolean } }; state: () => { name: string; epoch: number; usable?: boolean } }): SectionRevokeReason | undefined {
+    if (authority === undefined) return undefined
+    try {
+      const decision = authority.guard.checkValue(authority.state()) as { allowed: boolean; reason?: SectionRevokeReason }
+      return decision.allowed ? undefined : (decision.reason ?? 'display_disabled')
+    } catch { return 'display_disabled' }
+  }
+
+  private opAuthorityReason(op?: object): SectionRevokeReason | undefined {
+    return op === undefined ? undefined : this.authorityReason(this.opAuthorities.get(op))
+  }
+
+  private sessionAuthorityReason(sessionId: string): SectionRevokeReason | undefined {
+    return this.authorityReason(this.sectionAuthorities.get(sessionId))
+  }
+
+  /** Original operation authority wins; a successor request can still revoke conservatively. */
+  private effectiveAuthorityReason(sessionId: string, op?: object): SectionRevokeReason | undefined {
+    return this.opAuthorityReason(op) ?? this.sessionAuthorityReason(sessionId)
+  }
+
+  private matchesPersistedBase(current: PlacementSession | undefined, base: PlacementSession): current is PlacementSession {
+    return current !== undefined
+      && current.revision === base.revision
+      && current.generation === base.generation
+      && sameTarget(current.target, base.target)
+      && sameScope(current.scope, base.scope)
+  }
+
+  private hasExactPending(current: PlacementSession, ref: RevokedPendingRef): boolean {
+    if (ref.kind === 'promotion') {
+      return current.pendingPromotion !== null && samePendingPromotion(current.pendingPromotion, ref.pending)
+    }
+    return current.pendingRetirements.some(item => samePendingRetirement(item, ref.item))
+  }
+
+  /**
+   * Persist the first observed revocation against the exact still-active
+   * placement snapshot. This is a placement-only CAS update: it preserves the
+   * real binding/target/generation and never overwrites a newer owner.
+   */
+  private async suspendPlacementForRevocation(
+    sessionId: string,
+    base: PlacementSession,
+    reason: SectionRevokeReason,
+    options: RevocationSuspendOptions = {},
+  ): Promise<RevocationSuspendResult> {
+    const current = this.livePlacement(sessionId)
+    if (current === undefined || current.status !== 'active' || !this.matchesPersistedBase(current, base)) {
+      return 'superseded'
+    }
+    const next = clone(current)
+    next.revision = current.revision + 1
+    next.status = 'suspended'
+    next.suspendedReason = reason
+    const at = this.now()
+    if (current.pendingPromotion !== null) {
+      this.issue(next, reason, at, current.pendingPromotion.threadId, current.pendingPromotion.generation)
+    }
+    for (const item of current.pendingRetirements) {
+      this.issue(next, reason, at, item.threadId, item.retiredGeneration)
+    }
+    for (const extra of options.extraIssues ?? []) {
+      this.issue(next, extra.reason, at, extra.threadId, extra.generation)
+    }
+    this.issue(next, reason, at)
+    next.pendingPromotion = null
+    next.pendingRetirements = []
+    if (options.clearConfirmedCurrent === true) next.confirmedCurrent = null
+
+    let removeExpected: InFlightPlacementOperation | undefined
+    if (options.removeJournal === true && options.opToRemove !== undefined) {
+      const stored = this.store.getInFlight().find(entry => entry.token === options.opToRemove!.token)
+      if (stored !== undefined && this.sameJournalOperation(stored, options.opToRemove)) {
+        removeExpected = options.opToRemove
+      } else if (stored !== undefined) {
+        // Never remove a token now owned by a different operation; leave it as
+        // a conservative barrier and still persist suspension if possible.
+        this.rememberForeignOperation(stored)
+      }
+    }
+    const write = async (withJournal: boolean) => await this.store.updatePlacement({
+      sessionId,
+      expectedPlacement: { revision: current.revision, generation: current.generation },
+      placement: next,
+      ...withJournal && removeExpected !== undefined ? {
+        journal: { removeToken: removeExpected.token, removeExpected },
+      } : {},
+    })
+    const ack = await write(removeExpected !== undefined)
+    if (this.ackUpdateMatches(ack, sessionId, next)) return 'suspended'
+    const readAfter = this.livePlacement(sessionId)
+    if (readAfter !== undefined && samePlacementState(readAfter, next)) return 'suspended'
+    if (removeExpected !== undefined) {
+      this.handleAtomicRemovalFailure(removeExpected.token, removeExpected)
+      const again = this.livePlacement(sessionId)
+      if (again !== undefined && again.status === 'active' && this.matchesPersistedBase(again, current)) {
+        const retryAck = await this.store.updatePlacement({
+          sessionId,
+          expectedPlacement: { revision: current.revision, generation: current.generation },
+          placement: next,
+        })
+        if (this.ackUpdateMatches(retryAck, sessionId, next)) {
+          await this.discardUnsentToken(removeExpected.token, removeExpected)
+          return 'suspended'
+        }
+        const retryRead = this.livePlacement(sessionId)
+        if (retryRead !== undefined && samePlacementState(retryRead, next)) {
+          await this.discardUnsentToken(removeExpected.token, removeExpected)
+          return 'suspended'
+        }
+      }
+    }
+    return 'failed'
+  }
+
+  /**
+   * Suspend only while the exact persisted pending item still exists. Old
+   * promotion/retirement results must not touch a newer generation, target or
+   * revision, nor clear another pending item that replaced them.
+   */
+  private async suspendPendingForRevocation(
+    sessionId: string,
+    base: PlacementSession,
+    ref: RevokedPendingRef,
+    reason: SectionRevokeReason,
+    options: RevocationSuspendOptions = {},
+  ): Promise<RevocationSuspendResult> {
+    const current = this.livePlacement(sessionId)
+    if (current === undefined || current.status !== 'active' || !this.matchesPersistedBase(current, base)
+      || !this.hasExactPending(current, ref)) {
+      return 'superseded'
+    }
+    return await this.suspendPlacementForRevocation(sessionId, current, reason, options)
+  }
+
+  private authorityDenied(sessionId: string): boolean {
+    const authority = this.sectionAuthorities.get(sessionId)
+    return authority !== undefined && this.sectionDenied(authority.guard, authority.state)
+  }
+
+  private sectionDenied(guard?: { checkValue(live: { name: string; epoch: number; usable?: boolean }): { allowed: boolean } }, state?: () => { name: string; epoch: number; usable?: boolean }): boolean {
+    if (guard === undefined || state === undefined) return false
+    try { return !guard.checkValue(state()).allowed } catch { return true }
+  }
+
   /** Stage a fresh candidate in H when available; unavailable H leaves it unfiled. */
   async stageCandidate(
     server: CodexAppServer,
     sessionId: string,
     threadId: string,
     scopeName: string,
+    sectionGuard?: { checkValue(live: { name: string; epoch: number; usable?: boolean }): { allowed: boolean } },
+    sectionState?: () => { name: string; epoch: number; usable?: boolean },
   ): Promise<void> {
-    if (!this.store.isReadable()) return
+    this.rememberAuthority(sessionId, sectionGuard, sectionState)
+    if (this.sectionDenied(sectionGuard, sectionState) || !this.store.isReadable()) return
     const status = this.store.getPlacementStatus()
     if (status === 'invalid' || status === 'unknown_version' || status === 'read_failed') return
     const S = this.liveScope(scopeName)
@@ -912,31 +1198,37 @@ export class PlacementManager {
     const deadline = this.deadline()
     try {
       const ready = await this.stagingTarget(server, sessionId, S, threadId, deadline)
-      if (ready.kind !== 'move') return
+      if (this.sectionDenied(sectionGuard, sectionState) || ready.kind !== 'move') return
       const historyId = ready.historyId
       const token = this.uniqueToken('stage')
       const op: InFlightPlacementOperation = {
         token, kind: 'move', purpose: 'stage', sessionId, threadId,
         sourceSectionId: null, targetSectionId: historyId, startedAt: this.now(),
       }
+      const stageAuthority = this.sectionAuthorities.get(sessionId)
+      if (stageAuthority !== undefined) this.opAuthorities.set(op, stageAuthority)
       const added = await this.store.updateJournal({ journal: { add: op } })
-      if (!added.ok) return
+      if (this.sectionDenied(sectionGuard, sectionState) || !added.ok) { await this.discardUnsentToken(token, op); return }
       if (!this.journalTokenMatches(op)) {
         await this.discardUnsentToken(token, op)
         return
       }
       const recheck = await this.stagingTarget(server, sessionId, S, threadId, deadline)
-      if (recheck.kind !== 'move' || recheck.historyId !== historyId) {
+      if (this.sectionDenied(sectionGuard, sectionState) || recheck.kind !== 'move' || recheck.historyId !== historyId) {
         await this.discardUnsentToken(token, op)
         return
       }
-      if (this.remaining(deadline) <= 0 || this.liveScope(S) !== S
+      if (this.sectionDenied(sectionGuard, sectionState) || this.remaining(deadline) <= 0 || this.liveScope(S) !== S
         || this.sectionBlocked(S) || this.sectionStagingBlocked(server, `${S} · 历史`)
         || this.threadBlocked(threadId) || !this.journalTokenMatches(op)) {
         await this.discardUnsentToken(token, op)
         return
       }
       const sent = await this.sendMoveToken(server, op, deadline)
+      if (sent.state === 'denied') {
+        await this.discardUnsentToken(token, op)
+        return
+      }
       if (sent.state !== 'terminal' || sent.record === undefined) return
       const record = sent.record
       if (record.readbackSectionId === historyId) {
@@ -955,9 +1247,12 @@ export class PlacementManager {
     server: CodexAppServer,
     sessionId: string,
     scopeName: string,
+    sectionGuard?: { checkValue(live: { name: string; epoch: number; usable?: boolean }): { allowed: boolean } },
+    sectionState?: () => { name: string; epoch: number; usable?: boolean },
   ): Promise<void> {
     this.turnEpoch += 1
-    if (!this.store.isReadable()) return
+    this.rememberAuthority(sessionId, sectionGuard, sectionState)
+    if (this.sectionDenied(sectionGuard, sectionState) || !this.store.isReadable()) return
     this.ensureScan()
     try {
       await this.reconcileSession(server, sessionId, scopeName, this.deadline(), undefined)
@@ -1039,11 +1334,12 @@ export class PlacementManager {
     server: CodexAppServer,
     S: string,
     deadline: number,
+    sessionId?: string,
   ): Promise<{ kind: 'ok'; scope: PlacementScope; issues: PlacementIssueReason[] } | { kind: 'no_scope'; detail: string }> {
-    const s = await this.ensureSection(server, S, deadline, S)
+    const s = await this.ensureSection(server, S, deadline, S, undefined, sessionId)
     if (s.kind !== 'found') return { kind: 'no_scope', detail: `S ${s.kind}` }
     const historyName = `${S} · 历史`
-    const h = await this.ensureSection(server, historyName, deadline, S, s.section.id)
+    const h = await this.ensureSection(server, historyName, deadline, S, s.section.id, sessionId)
     const issues: PlacementIssueReason[] = []
     let historySectionId: string | null = null
     if (h.kind === 'found') historySectionId = h.section.id
@@ -1090,6 +1386,7 @@ export class PlacementManager {
    */
   async commitTurn(context: PlacementCommitContext): Promise<PlacementCommitResult> {
     const { sessionId, binding, server } = context
+    this.rememberAuthority(sessionId, context.sectionGuard, context.sectionState)
     try {
       this.ensureScan()
       if (!this.store.isReadable()) return { ok: false, detail: 'binding store unavailable' }
@@ -1101,6 +1398,40 @@ export class PlacementManager {
       const current = this.livePlacement(sessionId)
       const existingBinding = this.store.getBindings()[sessionId]
       const deadline = this.deadline()
+      const revokedReason = (): import('./section-guard.ts').SectionRevokeReason | undefined => {
+        if (context.sectionGuard === undefined || context.sectionState === undefined) return undefined
+        const decision = context.sectionGuard.checkValue(context.sectionState())
+        return decision.allowed ? undefined : decision.reason
+      }
+      const compensatePlacementOnly = async (reason: import('./section-guard.ts').SectionRevokeReason, expectedRevision: number, expectedGeneration: number): Promise<void> => {
+        try {
+          const fresh = this.livePlacement(sessionId)
+          if (fresh === undefined || fresh.revision !== expectedRevision || fresh.generation !== expectedGeneration
+            || fresh.target.threadId !== binding.threadId || fresh.target.lastTurnId !== binding.lastTurnId) {
+            this.logger?.warn('codex-cli: revoked-scope compensation skipped because a newer binding/placement state exists')
+            return
+          }
+          const ack = await this.suspendSession(sessionId, fresh, reason, reason, binding, fresh.generation, false)
+          if (ack.ok !== true) this.logger?.warn(`codex-cli: revoked-scope compensation did not persist (${ack.code})`)
+        } catch (error) {
+          this.logger?.warn(`codex-cli: revoked-scope compensation failed: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
+
+      // Step 20 entry authority: once revoked by an in-turn scope change, this
+      // request may only update/suspend real managed work, never expand or take over.
+      if (context.sectionGuard !== undefined && context.sectionState !== undefined) {
+        const decision = context.sectionGuard.checkValue(context.sectionState())
+        if (!decision.allowed) {
+          if (current === undefined) return await this.bindingOnlyCommit(sessionId, binding)
+          const sameThread = current.target.threadId === binding.threadId
+          const generation = sameThread ? current.generation : current.generation + 1
+          const suspended = await this.suspendSession(sessionId, current, decision.reason, decision.reason, binding, generation, true)
+          return this.ackCommitMatches(suspended, sessionId, binding, current.revision + 1, generation)
+            ? { ok: true }
+            : { ok: false, detail: `revoked scope suspension ${suspended.ok ? 'ack mismatch' : suspended.code}` }
+        }
+      }
 
       if (current !== undefined) {
         const expected = { revision: current.revision, generation: current.generation }
@@ -1124,6 +1455,11 @@ export class PlacementManager {
           const ack = await this.store.commitBinding({ sessionId, binding, placement: next, expectedPlacement: expected })
           if (!this.ackCommitMatches(ack, sessionId, binding, next.revision, next.generation)) {
             return { ok: false, detail: `append commit ${ack.ok ? 'ack mismatch' : ack.code}` }
+          }
+          const appendRevoked = revokedReason()
+          if (appendRevoked !== undefined) {
+            await compensatePlacementOnly(appendRevoked, next.revision, next.generation)
+            return { ok: true }
           }
           if (current.status === 'active' && current.pendingPromotion === null
             && current.confirmedCurrent !== null
@@ -1168,7 +1504,7 @@ export class PlacementManager {
         let nextScope = clone(current.scope)
         if (nextScope.historySectionId === null) {
           const hName = `${S} · 历史`
-          const h = await this.ensureSection(server, hName, deadline, S, nextScope.sectionId)
+          const h = await this.ensureSection(server, hName, deadline, S, nextScope.sectionId, sessionId)
           if (h.kind === 'found') nextScope = { ...nextScope, historySectionId: h.section.id }
         }
         const source = await this.verifyNewSource(server, binding, nextScope, deadline)
@@ -1180,6 +1516,15 @@ export class PlacementManager {
           return this.ackCommitMatches(suspended, sessionId, binding, current.revision + 1, current.generation + 1)
             ? { ok: true }
             : { ok: false, detail: `uncertain source suspension ${suspended.ok ? 'ack mismatch' : suspended.code}` }
+        }
+        {
+          const sourceRevoked = revokedReason()
+          if (sourceRevoked !== undefined) {
+            const suspended = await this.suspendSession(sessionId, current, sourceRevoked, sourceRevoked, binding, current.generation + 1, true)
+            return this.ackCommitMatches(suspended, sessionId, binding, current.revision + 1, current.generation + 1)
+              ? { ok: true }
+              : { ok: false, detail: `revoked replacement suspension ${suspended.ok ? 'ack mismatch' : suspended.code}` }
+          }
         }
         const generation = current.generation + 1
         const next = clone(current)
@@ -1218,6 +1563,11 @@ export class PlacementManager {
         if (!this.ackCommitMatches(ack, sessionId, binding, next.revision, next.generation)) {
           return { ok: false, detail: `replacement T1 ${ack.ok ? 'ack mismatch' : ack.code}` }
         }
+        const replacementRevoked = revokedReason()
+        if (replacementRevoked !== undefined) {
+          await compensatePlacementOnly(replacementRevoked, next.revision, next.generation)
+          return { ok: true }
+        }
         const grant: GrantClean = {
           threadId: binding.threadId, lastTurnId: binding.lastTurnId, generation,
           serverGeneration: this.coordinator.serverGeneration(server),
@@ -1231,9 +1581,10 @@ export class PlacementManager {
       }
       if (S === '') return await this.bindingOnlyCommit(sessionId, binding)
       if (this.threadBlocked(binding.threadId)) return await this.bindingOnlyCommit(sessionId, binding)
-      const resolved = await this.resolveScopeForNew(server, S, deadline)
+      const resolved = await this.resolveScopeForNew(server, S, deadline, sessionId)
       if (resolved.kind !== 'ok') return await this.bindingOnlyCommit(sessionId, binding)
       const source = await this.verifyNewSource(server, binding, resolved.scope, deadline)
+      if (context.sectionGuard !== undefined && context.sectionState !== undefined && !context.sectionGuard.checkValue(context.sectionState()).allowed) return await this.bindingOnlyCommit(sessionId, binding)
       if (source.kind !== 'ok') return await this.bindingOnlyCommit(sessionId, binding)
       const next: PlacementSession = {
         generation: 1, revision: 1, status: 'active', scope: resolved.scope,
@@ -1252,6 +1603,15 @@ export class PlacementManager {
       })
       if (!this.ackCommitMatches(ack, sessionId, binding, 1, 1)) {
         return { ok: false, detail: `first T1 ${ack.ok ? 'ack mismatch' : ack.code}` }
+      }
+      if (context.sectionGuard !== undefined && context.sectionState !== undefined) {
+        const afterAck = context.sectionGuard.checkValue(context.sectionState())
+        if (!afterAck.allowed) {
+          // Real binding/placement commit is durable and must stay successful; placement-only
+          // conditional compensation avoids overwriting any newer binding committed meanwhile.
+          await compensatePlacementOnly(afterAck.reason, 1, 1)
+          return { ok: true }
+        }
       }
       const grant: GrantClean = {
         threadId: binding.threadId, lastTurnId: binding.lastTurnId, generation: 1,
@@ -1369,14 +1729,66 @@ export class PlacementManager {
       await this.cleanupJournalToken(record)
       return
     }
+    const pending = current!.pendingPromotion!
+    const matchedCurrent = current!
+    const revokeReason = this.effectiveAuthorityReason(sessionId, record.op)
+    if (revokeReason !== undefined) {
+      if (this.terminalReady(record) && record.readbackSectionId === undefined) {
+        const row = await this.readbackMove(server, record, deadline)
+        if (row !== undefined) record.readbackSectionId = row.sectionId
+      }
+      const tokenRemovable = this.terminalReady(record) && record.readbackSectionId !== undefined
+      const extraIssues: RevocationExtraIssue[] = record.readbackSectionId !== undefined
+        && record.readbackSectionId !== op.targetSectionId
+        ? [{ threadId: pending.threadId, generation: pending.generation, reason: 'promotion_uncertain' }]
+        : []
+      const outcome = await this.suspendPendingForRevocation(
+        sessionId, matchedCurrent, { kind: 'promotion', pending }, revokeReason,
+        {
+          opToRemove: record.op,
+          removeJournal: tokenRemovable,
+          extraIssues,
+        },
+      )
+      if (outcome === 'suspended') {
+        if (tokenRemovable) this.runtimeTokens.delete(record.token)
+      } else if (outcome === 'superseded') {
+        if (tokenRemovable) await this.cleanupJournalToken(record)
+      } else {
+        this.logger?.warn('codex-cli: revoked promotion late resolution did not persist suspension')
+      }
+      return
+    }
     if (this.terminalReady(record) && record.readbackSectionId === undefined) {
       const row = await this.readbackMove(server, record, deadline)
       if (row !== undefined) record.readbackSectionId = row.sectionId
     }
+    const postReason = this.effectiveAuthorityReason(sessionId, record.op)
+    if (postReason !== undefined) {
+      const tokenRemovable = this.terminalReady(record) && record.readbackSectionId !== undefined
+      const extraIssues: RevocationExtraIssue[] = record.readbackSectionId !== undefined
+        && record.readbackSectionId !== op.targetSectionId
+        ? [{ threadId: pending.threadId, generation: pending.generation, reason: 'promotion_uncertain' }]
+        : []
+      const outcome = await this.suspendPendingForRevocation(
+        sessionId, matchedCurrent, { kind: 'promotion', pending }, postReason,
+        {
+          opToRemove: record.op,
+          removeJournal: tokenRemovable,
+          extraIssues,
+        },
+      )
+      if (outcome === 'suspended') {
+        if (tokenRemovable) this.runtimeTokens.delete(record.token)
+      } else if (outcome === 'superseded') {
+        if (tokenRemovable) await this.cleanupJournalToken(record)
+      } else {
+        this.logger?.warn('codex-cli: revoked promotion late readback did not persist suspension')
+      }
+      return
+    }
     if (record.readbackSectionId === op.targetSectionId) return
     if (record.readbackSectionId !== undefined) {
-      const matchedCurrent = current!
-      const pending = matchedCurrent.pendingPromotion!
       const next = clone(matchedCurrent)
       next.revision = matchedCurrent.revision + 1
       this.issue(next, 'promotion_uncertain', this.now(), pending.threadId, pending.generation)
@@ -1387,8 +1799,16 @@ export class PlacementManager {
         placement: next,
         journal: { removeToken: record.token, removeExpected: record.op },
       })
-      if (this.ackUpdateMatches(ack, sessionId, next)) this.runtimeTokens.delete(record.token)
-      else if (this.handleAtomicRemovalFailure(record.token, record.op, record) === 'same') {
+      if (this.ackUpdateMatches(ack, sessionId, next)) {
+        this.runtimeTokens.delete(record.token)
+        const writeReason = this.effectiveAuthorityReason(sessionId, record.op)
+        if (writeReason !== undefined) {
+          const outcome = await this.suspendPlacementForRevocation(sessionId, next, writeReason, {
+            extraIssues: [{ threadId: pending.threadId, generation: pending.generation, reason: writeReason }],
+          })
+          if (outcome === 'failed') this.logger?.warn('codex-cli: revoked promotion-failed compensation did not persist')
+        }
+      } else if (this.handleAtomicRemovalFailure(record.token, record.op, record) === 'same') {
         this.abandonRecord(record)
       }
     }
@@ -1417,6 +1837,36 @@ export class PlacementManager {
       await this.cleanupJournalToken(record)
       return
     }
+    const initialCurrent = this.livePlacement(sessionId)!
+    const initialItem = matchedInitial.item
+    const initialReason = this.effectiveAuthorityReason(sessionId, record.op)
+    if (initialReason !== undefined) {
+      if (this.terminalReady(record) && record.readbackSectionId === undefined && this.remaining(deadline) > 0) {
+        const row = await this.readbackMove(server, record, deadline)
+        if (row !== undefined) record.readbackSectionId = row.sectionId
+      }
+      const tokenRemovable = this.terminalReady(record) && record.readbackSectionId !== undefined
+      const extraIssues: RevocationExtraIssue[] = record.readbackSectionId !== undefined
+        && record.readbackSectionId !== op.targetSectionId
+        ? [{ threadId: initialItem.threadId, generation: initialItem.retiredGeneration, reason: 'retirement_uncertain' }]
+        : []
+      const outcome = await this.suspendPendingForRevocation(
+        sessionId, initialCurrent, { kind: 'retirement', item: initialItem }, initialReason,
+        {
+          opToRemove: record.op,
+          removeJournal: tokenRemovable,
+          extraIssues,
+        },
+      )
+      if (outcome === 'suspended') {
+        if (tokenRemovable) this.runtimeTokens.delete(record.token)
+      } else if (outcome === 'superseded') {
+        if (tokenRemovable) await this.cleanupJournalToken(record)
+      } else {
+        this.logger?.warn('codex-cli: revoked retirement late resolution did not persist suspension')
+      }
+      return
+    }
     if (!this.terminalReady(record)) return
     if (this.remaining(deadline) <= 0) return
     if (record.readbackSectionId === undefined) {
@@ -1428,6 +1878,29 @@ export class PlacementManager {
     const matched = this.retainedRetirementForOp(current, op)
     if (current === undefined || matched === undefined) {
       await this.cleanupJournalToken(record)
+      return
+    }
+    const postReason = this.effectiveAuthorityReason(sessionId, record.op)
+    if (postReason !== undefined) {
+      const item = matched.item
+      const extraIssues: RevocationExtraIssue[] = record.readbackSectionId !== op.targetSectionId
+        ? [{ threadId: item.threadId, generation: item.retiredGeneration, reason: 'retirement_uncertain' }]
+        : []
+      const outcome = await this.suspendPendingForRevocation(
+        sessionId, current, { kind: 'retirement', item }, postReason,
+        {
+          opToRemove: record.op,
+          removeJournal: this.terminalReady(record) && record.readbackSectionId !== undefined,
+          extraIssues,
+        },
+      )
+      if (outcome === 'suspended') {
+        if (this.terminalReady(record) && record.readbackSectionId !== undefined) this.runtimeTokens.delete(record.token)
+      } else if (outcome === 'superseded') {
+        if (this.terminalReady(record) && record.readbackSectionId !== undefined) await this.cleanupJournalToken(record)
+      } else {
+        this.logger?.warn('codex-cli: revoked retirement late readback did not persist suspension')
+      }
       return
     }
     const next = clone(current)
@@ -1444,6 +1917,13 @@ export class PlacementManager {
     })
     if (this.ackUpdateMatches(ack, sessionId, next)) {
       this.runtimeTokens.delete(record.token)
+      const writeReason = this.effectiveAuthorityReason(sessionId, record.op)
+      if (writeReason !== undefined) {
+        const outcome = await this.suspendPlacementForRevocation(sessionId, next, writeReason, {
+          extraIssues: [{ threadId: item.threadId, generation: item.retiredGeneration, reason: writeReason }],
+        })
+        if (outcome === 'failed') this.logger?.warn('codex-cli: revoked retirement removal compensation did not persist')
+      }
       return
     }
     const stored = this.store.getInFlight().find(entry => entry.token === record.token)
@@ -1660,8 +2140,17 @@ export class PlacementManager {
     if (!this.store.isReadable()) return
     if (!await this.isolateAbandonedForSession(server, sessionId, deadline)) return
     await this.resolveRuntimeTokens(server, sessionId, scopeName, deadline)
-    if (!await this.pruneUncleanRetirements(server, sessionId)) return
     let current = this.livePlacement(sessionId)
+    if (current !== undefined && current.status === 'active') {
+      const revoked = this.sessionAuthorityReason(sessionId)
+      if (revoked !== undefined) {
+        const outcome = await this.suspendPlacementForRevocation(sessionId, current, revoked)
+        if (outcome === 'failed') this.logger?.warn('codex-cli: revoked placement suspension did not persist')
+        return
+      }
+    }
+    if (!await this.pruneUncleanRetirements(server, sessionId)) return
+    current = this.livePlacement(sessionId)
     if (current === undefined) return
     if (current.status === 'suspended') return
     const S = this.liveScope(scopeName)
@@ -1843,40 +2332,117 @@ export class PlacementManager {
       || scopeSections === undefined) return false
     const pending = current.pendingPromotion
     const scope = current.scope
+    const pendingRef: RevokedPendingRef = { kind: 'promotion', pending }
     let evidence = this.verifiedPromoteRecord(sessionId, pending)
+    const stopForRevocation = async (reason: SectionRevokeReason): Promise<false> => {
+      const tokenRemovable = evidence !== undefined && this.terminalReady(evidence)
+      const outcome = await this.suspendPendingForRevocation(sessionId, current, pendingRef, reason, {
+        opToRemove: evidence?.op,
+        removeJournal: tokenRemovable,
+      })
+      if (outcome === 'suspended') {
+        if (tokenRemovable && evidence !== undefined) this.runtimeTokens.delete(evidence.token)
+      } else if (outcome === 'superseded') {
+        if (tokenRemovable && evidence !== undefined) await this.cleanupJournalToken(evidence)
+      } else {
+        this.logger?.warn('codex-cli: revoked promotion suspension did not persist')
+      }
+      return false
+    }
+    const suspendUnsent = async (reason: SectionRevokeReason, op: MoveOperation): Promise<false> => {
+      const outcome = await this.suspendPendingForRevocation(sessionId, current, pendingRef, reason, {
+        opToRemove: op,
+        removeJournal: true,
+      })
+      if (outcome === 'superseded') await this.discardUnsentToken(op.token, op)
+      else if (outcome === 'failed') this.logger?.warn('codex-cli: revoked unsent promotion suspension did not persist')
+      return false
+    }
+    const settleActiveAfterRevocation = async (): Promise<false> => {
+      const reason = this.effectiveAuthorityReason(sessionId, evidence?.op)
+      if (reason !== undefined) {
+        const fresh = this.livePlacement(sessionId)
+        if (fresh !== undefined && fresh.status === 'active') {
+          const outcome = await this.suspendPlacementForRevocation(sessionId, fresh, reason, {
+            extraIssues: [{ threadId: pending.threadId, generation: pending.generation, reason }],
+          })
+          if (outcome === 'failed') this.logger?.warn('codex-cli: post-promotion-failure revocation suspension did not persist')
+        }
+      }
+      return false
+    }
+    {
+      const entryReason = this.effectiveAuthorityReason(sessionId, evidence?.op)
+      if (entryReason !== undefined) return await stopForRevocation(entryReason)
+    }
     if (this.threadBlocked(pending.threadId, evidence?.token)) return false
     if (this.sectionBlocked(scope.sectionName)) return false
     if (pending.source.kind === 'history' && this.sectionBlocked(scope.historyName)) return false
     if (this.remaining(deadline) <= 0) return false
     const read = await this.readThreadRow(server, pending.threadId, deadline)
+    {
+      const reason = this.effectiveAuthorityReason(sessionId, evidence?.op)
+      if (reason !== undefined) return await stopForRevocation(reason)
+    }
     if (read.kind === 'unavailable') {
       await this.addIssueToStore(sessionId, 'section_unavailable', deadline)
       return false
     }
     if (read.kind === 'missing') {
       await this.removePromotionToUnresolved(sessionId, 'target_not_current', evidence?.op)
-      return false
+      return await settleActiveAfterRevocation()
     }
     const row = read.row
     const targetOk = !row.ephemeral && row.statusType !== 'active' && row.statusType !== 'systemError'
     if (row.sectionId === scope.sectionId) {
       if (!targetOk) {
         await this.removePromotionToUnresolved(sessionId, 'target_not_current', evidence?.op)
-        return false
+        return await settleActiveAfterRevocation()
       }
       const latest = await this.readLatestTurn(server, pending.threadId, deadline)
+      {
+        const reason = this.effectiveAuthorityReason(sessionId, evidence?.op)
+        if (reason !== undefined) return await stopForRevocation(reason)
+      }
       if (latest.kind === 'unavailable') return false
       const latestOk = latest.kind === 'found' && latest.id === current.target.lastTurnId && latest.status === 'completed'
       if (!latestOk) {
         await this.removePromotionToUnresolved(sessionId, 'target_not_current', evidence?.op)
-        return false
+        return await settleActiveAfterRevocation()
       }
       if (evidence === undefined) {
         await this.removePromotionToUnresolved(sessionId, 'target_not_current')
-        return false
+        return await settleActiveAfterRevocation()
       }
       // T2: only a token persisted by this process for this exact promotion,
-      // with terminal + successful readback, permits confirmation.
+      // with terminal + successful readback, permits confirmation. If the originating
+      // request's scope authority was revoked while the already-sent move completed,
+      // consume the token by its original readback but suspend instead of confirming active.
+      const preReason = this.opAuthorityReason(evidence.op)
+      if (preReason !== undefined) {
+        const suspendedNext = clone(current)
+        suspendedNext.revision = current.revision + 1
+        const at = this.now()
+        this.issue(suspendedNext, preReason, at, pending.threadId, pending.generation)
+        for (const retirement of current.pendingRetirements) this.issue(suspendedNext, preReason, at, retirement.threadId, retirement.retiredGeneration)
+        this.issue(suspendedNext, preReason, at)
+        suspendedNext.status = 'suspended'
+        suspendedNext.suspendedReason = preReason
+        suspendedNext.pendingPromotion = null
+        suspendedNext.pendingRetirements = []
+        const deniedAck = await this.store.updatePlacement({
+          sessionId,
+          expectedPlacement: { revision: current.revision, generation: current.generation },
+          placement: suspendedNext,
+          journal: { removeToken: evidence.token, removeExpected: evidence.op },
+        })
+        if (!this.ackUpdateMatches(deniedAck, sessionId, suspendedNext)) {
+          this.handleAtomicRemovalFailure(evidence.token, evidence.op, evidence)
+          return false
+        }
+        this.runtimeTokens.delete(evidence.token)
+        return true
+      }
       const next = clone(current)
       next.revision = current.revision + 1
       next.confirmedCurrent = {
@@ -1895,6 +2461,40 @@ export class PlacementManager {
         return false
       }
       this.runtimeTokens.delete(evidence.token)
+      const postReason = this.opAuthorityReason(evidence.op)
+      if (postReason !== undefined) {
+        // T2 became durable while the originating request lost authority. Keep the
+        // already-sent move/readback, but conditionally close the newest active snapshot
+        // with placement-only update and never grant clean evidence.
+        try {
+          const fresh = this.livePlacement(sessionId)
+          if (fresh !== undefined && fresh.revision === next.revision && fresh.generation === next.generation
+            && fresh.target.threadId === next.target.threadId && fresh.target.lastTurnId === next.target.lastTurnId) {
+            const comp = clone(fresh)
+            comp.revision = fresh.revision + 1
+            const at = this.now()
+            this.issue(comp, postReason, at, pending.threadId, pending.generation)
+            for (const retirement of fresh.pendingRetirements) this.issue(comp, postReason, at, retirement.threadId, retirement.retiredGeneration)
+            this.issue(comp, postReason, at)
+            comp.status = 'suspended'
+            comp.suspendedReason = postReason
+            comp.confirmedCurrent = null
+            comp.pendingPromotion = null
+            comp.pendingRetirements = []
+            const compAck = await this.store.updatePlacement({
+              sessionId,
+              expectedPlacement: { revision: fresh.revision, generation: fresh.generation },
+              placement: comp,
+            })
+            if (!this.ackUpdateMatches(compAck, sessionId, comp)) this.logger?.warn('codex-cli: revoked T2 placement-only compensation did not persist')
+          } else {
+            this.logger?.warn('codex-cli: revoked T2 compensation skipped because a newer placement state exists')
+          }
+        } catch (error) {
+          this.logger?.warn(`codex-cli: revoked T2 compensation failed: ${error instanceof Error ? error.message : String(error)}`)
+        }
+        return true
+      }
       if (grantClean !== undefined && grantClean.threadId === pending.threadId
         && grantClean.generation === pending.generation
         && grantClean.lastTurnId === current.target.lastTurnId
@@ -1909,25 +2509,29 @@ export class PlacementManager {
 
     if (!targetOk) {
       await this.removePromotionToUnresolved(sessionId, 'target_not_current', evidence?.op)
-      return false
+      return await settleActiveAfterRevocation()
     }
     const sourceLatest = await this.readLatestTurn(server, pending.threadId, deadline)
+    {
+      const reason = this.effectiveAuthorityReason(sessionId, evidence?.op)
+      if (reason !== undefined) return await stopForRevocation(reason)
+    }
     if (sourceLatest.kind === 'unavailable') return false
     if (sourceLatest.kind !== 'found' || sourceLatest.id !== current.target.lastTurnId
       || sourceLatest.status !== 'completed') {
       await this.removePromotionToUnresolved(sessionId, 'target_not_current', evidence?.op)
-      return false
+      return await settleActiveAfterRevocation()
     }
     const sourceMatches = pending.source.kind === 'history'
       ? row.sectionId === pending.source.sectionId
       : row.sectionId === null
     if (!sourceMatches) {
       await this.removePromotionToUnresolved(sessionId, 'target_not_current', evidence?.op)
-      return false
+      return await settleActiveAfterRevocation()
     }
     if (evidence !== undefined) {
       await this.removePromotionToUnresolved(sessionId, 'target_not_current', evidence.op)
-      return false
+      return await settleActiveAfterRevocation()
     }
     const token = this.uniqueToken('promote')
     const op: InFlightPlacementOperation = {
@@ -1936,14 +2540,26 @@ export class PlacementManager {
       sourceSectionId: row.sectionId, targetSectionId: scope.sectionId,
       startedAt: this.now(),
     }
+    {
+      const reason = this.effectiveAuthorityReason(sessionId)
+      if (reason !== undefined) return await stopForRevocation(reason)
+    }
+    const promoteAuthority = this.sectionAuthorities.get(sessionId)
+    if (promoteAuthority !== undefined) this.opAuthorities.set(op, promoteAuthority)
     const added = await this.store.updateJournal({ journal: { add: op } })
     if (!added.ok) return false
     if (!this.journalTokenMatches(op)) {
       await this.discardUnsentToken(token, op)
       return false
     }
+    {
+      const reason = this.effectiveAuthorityReason(sessionId, op)
+      if (reason !== undefined) return await suspendUnsent(reason, op)
+    }
     const recheck = await this.promoteRecheckBeforeSend(server, sessionId, current, pending, deadline)
     if (!recheck.ok) {
+      const reason = this.effectiveAuthorityReason(sessionId, op)
+      if (reason !== undefined) return await suspendUnsent(reason, op)
       await this.discardUnsentToken(token, op)
       if (recheck.action === 'scope') {
         const live = this.liveScope()
@@ -1955,17 +2571,47 @@ export class PlacementManager {
       } else if (recheck.issue !== undefined) {
         await this.addIssueToStore(sessionId, recheck.issue, deadline)
       }
-      return false
+      return await settleActiveAfterRevocation()
+    }
+    {
+      const reason = this.effectiveAuthorityReason(sessionId, op)
+      if (reason !== undefined) return await suspendUnsent(reason, op)
     }
     if (this.remaining(deadline) <= 0
       || this.liveScope(scope.sectionName) !== scope.sectionName
       || this.sectionBlocked(scope.sectionName)
       || (pending.source.kind === 'history' && this.sectionBlocked(scope.historyName))
       || this.threadBlocked(pending.threadId) || !this.journalTokenMatches(op)) {
+      const reason = this.effectiveAuthorityReason(sessionId, op)
+      if (reason !== undefined) return await suspendUnsent(reason, op)
       await this.discardUnsentToken(token, op)
       return false
     }
     const sent = await this.sendMoveToken(server, op, deadline)
+    if (sent.state === 'denied') return await suspendUnsent(sent.reason ?? 'display_disabled', op)
+    if (sent.record !== undefined) {
+      const sentReason = this.effectiveAuthorityReason(sessionId, sent.record.op)
+      if (sentReason !== undefined) {
+        const tokenRemovable = sent.state === 'terminal' && sent.record.readbackSectionId !== undefined
+        const extraIssues: RevocationExtraIssue[] = tokenRemovable
+          && sent.record.readbackSectionId !== scope.sectionId
+          ? [{ threadId: pending.threadId, generation: pending.generation, reason: 'promotion_failed' }]
+          : []
+        const outcome = await this.suspendPendingForRevocation(sessionId, current, pendingRef, sentReason, {
+          opToRemove: sent.record.op,
+          removeJournal: tokenRemovable,
+          extraIssues,
+        })
+        if (outcome === 'suspended') {
+          if (tokenRemovable) this.runtimeTokens.delete(sent.record.token)
+        } else if (outcome === 'superseded') {
+          if (tokenRemovable) await this.cleanupJournalToken(sent.record)
+        } else {
+          this.logger?.warn('codex-cli: revoked sent promotion suspension did not persist')
+        }
+        return false
+      }
+    }
     if (sent.state === 'not_sent' || sent.state === 'pending' || sent.record === undefined) return false
     const record = sent.record
     if (record.readbackSectionId === scope.sectionId) {
@@ -1990,8 +2636,16 @@ export class PlacementManager {
         placement: next,
         journal: { removeToken: token, removeExpected: record.op },
       })
-      if (this.ackUpdateMatches(ack, sessionId, next)) this.runtimeTokens.delete(token)
-      else if (this.handleAtomicRemovalFailure(token, record.op, record) === 'same') {
+      if (this.ackUpdateMatches(ack, sessionId, next)) {
+        this.runtimeTokens.delete(token)
+        const writeReason = this.effectiveAuthorityReason(sessionId, record.op)
+        if (writeReason !== undefined) {
+          const outcome = await this.suspendPlacementForRevocation(sessionId, next, writeReason, {
+            extraIssues: [{ threadId: pending.threadId, generation: pending.generation, reason: writeReason }],
+          })
+          if (outcome === 'failed') this.logger?.warn('codex-cli: revoked promotion-failed compensation did not persist')
+        }
+      } else if (this.handleAtomicRemovalFailure(token, record.op, record) === 'same') {
         this.abandonRecord(record)
       }
     }
@@ -2170,28 +2824,129 @@ export class PlacementManager {
       if (initial.confirmedCurrent === null || !sameTarget(initial.confirmedCurrent, initial.target)
         || initial.confirmedCurrent.generation !== initial.generation) return
       const initialItem = initial.pendingRetirements[0]
+      const initialRef: RevokedPendingRef = { kind: 'retirement', item: initialItem }
       const evidence = this.verifiedRetireRecord(
         sessionId, initialItem, initial.generation, initial.scope.historySectionId ?? '',
       )
+      const stopInitialForRevocation = async (reason: SectionRevokeReason): Promise<void> => {
+        const tokenRemovable = evidence !== undefined && this.terminalReady(evidence)
+        const extraIssues: RevocationExtraIssue[] = evidence !== undefined
+          && evidence.readbackSectionId !== undefined
+          && evidence.readbackSectionId !== initial.scope.historySectionId
+          ? [{
+              threadId: initialItem.threadId,
+              generation: initialItem.retiredGeneration,
+              reason: 'retirement_uncertain',
+            }]
+          : []
+        const outcome = await this.suspendPendingForRevocation(
+          sessionId, initial, initialRef, reason,
+          {
+            opToRemove: evidence?.op,
+            removeJournal: tokenRemovable,
+            extraIssues,
+          },
+        )
+        if (outcome === 'suspended') {
+          if (tokenRemovable && evidence !== undefined) this.runtimeTokens.delete(evidence.token)
+        } else if (outcome === 'superseded') {
+          if (tokenRemovable && evidence !== undefined) await this.cleanupJournalToken(evidence)
+        } else {
+          this.logger?.warn('codex-cli: revoked retirement suspension did not persist')
+        }
+      }
+      {
+        const entryReason = this.effectiveAuthorityReason(sessionId, evidence?.op)
+        if (entryReason !== undefined) {
+          await stopInitialForRevocation(entryReason)
+          return
+        }
+      }
       const check = await this.retirementCheck(
         server, sessionId, initialItem.threadId, deadline, evidence?.token,
       )
+      {
+        const reason = this.effectiveAuthorityReason(sessionId, evidence?.op)
+        if (reason !== undefined) {
+          await stopInitialForRevocation(reason)
+          return
+        }
+      }
       if (!check.ok) {
         const next = await this.handleRetirementFailure(sessionId, check, deadline, evidence?.op)
+        const revokeReason = this.effectiveAuthorityReason(sessionId, evidence?.op)
+        if (revokeReason !== undefined) {
+          const fresh = this.livePlacement(sessionId)
+          if (fresh !== undefined && fresh.status === 'active') {
+            const outcome = await this.suspendPlacementForRevocation(sessionId, fresh, revokeReason, {
+              extraIssues: [{
+                threadId: initialItem.threadId,
+                generation: initialItem.retiredGeneration,
+                reason: revokeReason,
+              }],
+            })
+            if (outcome === 'failed') this.logger?.warn('codex-cli: post-failure revoked retirement suspension did not persist')
+          }
+          return
+        }
         if (next === 'stop') return
         continue
       }
       if (this.remaining(deadline) <= 0) return
       if (evidence !== undefined) {
-        if (!await this.clearRetirementItem(sessionId, check.item.threadId, 'retirement_uncertain', evidence.op)) return
+        const cleared = await this.clearRetirementItem(sessionId, check.item.threadId, 'retirement_uncertain', evidence.op)
+        const postReason = this.effectiveAuthorityReason(sessionId, evidence.op)
+        if (postReason !== undefined) {
+          const fresh = this.livePlacement(sessionId)
+          if (fresh !== undefined && fresh.status === 'active') {
+            const outcome = await this.suspendPlacementForRevocation(sessionId, fresh, postReason, {
+              extraIssues: [{
+                threadId: check.item.threadId,
+                generation: check.item.retiredGeneration,
+                reason: postReason,
+              }],
+            })
+            if (outcome === 'failed') this.logger?.warn('codex-cli: revoked retirement-evidence suspension did not persist')
+          }
+          return
+        }
+        if (!cleared) return
         continue
       }
+      const checkRef: RevokedPendingRef = { kind: 'retirement', item: check.item }
+      const suspendUnsent = async (reason: SectionRevokeReason, op: MoveOperation): Promise<void> => {
+        const outcome = await this.suspendPendingForRevocation(sessionId, check.current, checkRef, reason, {
+          opToRemove: op,
+          removeJournal: true,
+        })
+        if (outcome === 'superseded') await this.discardUnsentToken(op.token, op)
+        else if (outcome === 'failed') this.logger?.warn('codex-cli: revoked unsent retirement suspension did not persist')
+      }
+      {
+        const reason = this.effectiveAuthorityReason(sessionId)
+        if (reason !== undefined) {
+          const outcome = await this.suspendPendingForRevocation(
+            sessionId, check.current, checkRef, reason,
+          )
+          if (outcome === 'failed') this.logger?.warn('codex-cli: revoked retirement suspension did not persist')
+          return
+        }
+      }
       const token = this.uniqueToken('retire')
-      const op: InFlightPlacementOperation = {
+      const op: MoveOperation = {
         token, kind: 'move', purpose: 'retire', sessionId,
         generation: check.current.generation, threadId: check.item.threadId,
         sourceSectionId: check.current.scope.sectionId,
         targetSectionId: check.historyId, startedAt: this.now(),
+      }
+      const retireAuthority = this.sectionAuthorities.get(sessionId)
+      if (retireAuthority !== undefined) this.opAuthorities.set(op, retireAuthority)
+      {
+        const reason = this.effectiveAuthorityReason(sessionId, op)
+        if (reason !== undefined) {
+          await suspendUnsent(reason, op)
+          return
+        }
       }
       const added = await this.store.updateJournal({ journal: { add: op } })
       if (!added.ok) return
@@ -2199,7 +2954,21 @@ export class PlacementManager {
         await this.discardUnsentToken(token, op)
         return
       }
+      {
+        const reason = this.effectiveAuthorityReason(sessionId, op)
+        if (reason !== undefined) {
+          await suspendUnsent(reason, op)
+          return
+        }
+      }
       const recheck = await this.retirementCheck(server, sessionId, check.item.threadId, deadline)
+      {
+        const reason = this.effectiveAuthorityReason(sessionId, op)
+        if (reason !== undefined) {
+          await suspendUnsent(reason, op)
+          return
+        }
+      }
       if (!recheck.ok) {
         await this.discardUnsentToken(token, op)
         if (recheck.action === 'scope' && this.liveScope(check.current.scope.sectionName) === '') {
@@ -2219,28 +2988,88 @@ export class PlacementManager {
         await this.discardUnsentToken(token, op)
         return
       }
+      {
+        const reason = this.effectiveAuthorityReason(sessionId, op)
+        if (reason !== undefined) {
+          await suspendUnsent(reason, op)
+          return
+        }
+      }
       if (this.remaining(deadline) <= 0
         || this.liveScope(check.current.scope.sectionName) !== check.current.scope.sectionName
         || this.sectionBlocked(check.current.scope.sectionName)
         || this.sectionBlocked(check.current.scope.historyName)
         || this.threadBlocked(check.item.threadId) || !this.journalTokenMatches(op)) {
+        const reason = this.effectiveAuthorityReason(sessionId, op)
+        if (reason !== undefined) {
+          await suspendUnsent(reason, op)
+          return
+        }
         await this.discardUnsentToken(token, op)
         return
       }
       const sent = await this.sendMoveToken(server, op, deadline)
+      if (sent.state === 'denied') {
+        await suspendUnsent(sent.reason ?? 'display_disabled', op)
+        return
+      }
+      if (sent.record !== undefined) {
+        const sentReason = this.effectiveAuthorityReason(sessionId, sent.record.op)
+        if (sentReason !== undefined) {
+          const tokenRemovable = sent.state === 'terminal' && sent.record.readbackSectionId !== undefined
+          const extraIssues: RevocationExtraIssue[] = tokenRemovable
+            && sent.record.readbackSectionId !== check.historyId
+            ? [{
+                threadId: check.item.threadId,
+                generation: check.item.retiredGeneration,
+                reason: 'retirement_uncertain',
+              }]
+            : []
+          const outcome = await this.suspendPendingForRevocation(
+            sessionId, check.current, checkRef, sentReason,
+            {
+              opToRemove: sent.record.op,
+              removeJournal: tokenRemovable,
+              extraIssues,
+            },
+          )
+          if (outcome === 'suspended') {
+            if (tokenRemovable) this.runtimeTokens.delete(sent.record.token)
+          } else if (outcome === 'superseded') {
+            if (tokenRemovable) await this.cleanupJournalToken(sent.record)
+          } else {
+            this.logger?.warn('codex-cli: revoked sent retirement suspension did not persist')
+          }
+          return
+        }
+      }
       if (sent.state === 'not_sent' || sent.state === 'pending' || sent.record === undefined) return
       const record = sent.record
       if (record.readbackSectionId === check.historyId) {
         const fresh = this.livePlacement(sessionId)
         if (fresh === undefined) return
-        const idx = fresh.pendingRetirements.findIndex(entry => entry.threadId === check.item.threadId)
+        const idx = fresh.pendingRetirements.findIndex(entry => samePendingRetirement(entry, check.item))
         if (idx < 0) {
           await this.cleanupJournalToken(record)
           continue
         }
+        const postReadReason = this.effectiveAuthorityReason(sessionId, record.op)
+        if (postReadReason !== undefined) {
+          const outcome = await this.suspendPendingForRevocation(
+            sessionId, fresh, checkRef, postReadReason,
+            {
+              opToRemove: record.op,
+              removeJournal: this.terminalReady(record),
+            },
+          )
+          if (outcome === 'suspended') this.runtimeTokens.delete(record.token)
+          else if (outcome === 'superseded') await this.cleanupJournalToken(record)
+          else this.logger?.warn('codex-cli: revoked retirement readback suspension did not persist')
+          return
+        }
         const next = clone(fresh)
         next.revision = fresh.revision + 1
-        next.pendingRetirements.splice(idx, 1)
+        const removed = next.pendingRetirements.splice(idx, 1)[0]
         const ack = await this.store.updatePlacement({
           sessionId,
           expectedPlacement: { revision: fresh.revision, generation: fresh.generation },
@@ -2249,6 +3078,18 @@ export class PlacementManager {
         })
         if (this.ackUpdateMatches(ack, sessionId, next)) {
           this.runtimeTokens.delete(token)
+          const writeReason = this.effectiveAuthorityReason(sessionId, record.op)
+          if (writeReason !== undefined) {
+            const outcome = await this.suspendPlacementForRevocation(sessionId, next, writeReason, {
+              extraIssues: [{
+                threadId: removed.threadId,
+                generation: removed.retiredGeneration,
+                reason: writeReason,
+              }],
+            })
+            if (outcome === 'failed') this.logger?.warn('codex-cli: revoked retirement ACK compensation did not persist')
+            return
+          }
           continue
         }
         if (this.handleAtomicRemovalFailure(token, record.op, record) === 'same') {
@@ -2259,10 +3100,29 @@ export class PlacementManager {
       if (record.readbackSectionId !== undefined) {
         const fresh = this.livePlacement(sessionId)
         if (fresh === undefined) return
-        const idx = fresh.pendingRetirements.findIndex(entry => entry.threadId === check.item.threadId)
+        const idx = fresh.pendingRetirements.findIndex(entry => samePendingRetirement(entry, check.item))
         if (idx < 0) {
           await this.cleanupJournalToken(record)
           continue
+        }
+        const postReadReason = this.effectiveAuthorityReason(sessionId, record.op)
+        if (postReadReason !== undefined) {
+          const outcome = await this.suspendPendingForRevocation(
+            sessionId, fresh, checkRef, postReadReason,
+            {
+              opToRemove: record.op,
+              removeJournal: this.terminalReady(record),
+              extraIssues: [{
+                threadId: check.item.threadId,
+                generation: check.item.retiredGeneration,
+                reason: 'retirement_uncertain',
+              }],
+            },
+          )
+          if (outcome === 'suspended') this.runtimeTokens.delete(record.token)
+          else if (outcome === 'superseded') await this.cleanupJournalToken(record)
+          else this.logger?.warn('codex-cli: revoked retirement mismatch suspension did not persist')
+          return
         }
         const next = clone(fresh)
         next.revision = fresh.revision + 1
@@ -2276,6 +3136,18 @@ export class PlacementManager {
         })
         if (this.ackUpdateMatches(ack, sessionId, next)) {
           this.runtimeTokens.delete(token)
+          const writeReason = this.effectiveAuthorityReason(sessionId, record.op)
+          if (writeReason !== undefined) {
+            const outcome = await this.suspendPlacementForRevocation(sessionId, next, writeReason, {
+              extraIssues: [{
+                threadId: removed.threadId,
+                generation: removed.retiredGeneration,
+                reason: writeReason,
+              }],
+            })
+            if (outcome === 'failed') this.logger?.warn('codex-cli: revoked retirement-mismatch ACK compensation did not persist')
+            return
+          }
           continue
         }
         if (this.handleAtomicRemovalFailure(token, record.op, record) === 'same') {

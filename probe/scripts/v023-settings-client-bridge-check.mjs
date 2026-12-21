@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { createRefreshCatalog, createSettingsHost, findNamespace, modelsOriginOf } from '../../lib/settings-client-bridge.js'
+import { createRefreshCatalog, createSettingsHost, findNamespace, modelsOriginOf, snapshotFromEntry } from '../../lib/settings-client-bridge.js'
+import { cliRestoreKind } from '../../lib/settings-controller.js'
 let failed = 0
 const check = (ok, name, detail) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail === undefined ? '' : `  ${JSON.stringify(detail)}`}`); if (!ok) failed += 1 }
 const ns = 'llm-codex-cli'
@@ -31,6 +32,21 @@ check(missing.ok === false, 'missing models face reports catalogue unavailable r
   const mixed = modelsOriginOf({ user: { models: ['a', { $jsExpr: 'x' }] } })
   const empty = modelsOriginOf({ user: { models: [] } })
   check(dynamic === 'unknown' && mixed === 'unknown' && empty === 'explicit', 'dynamic expressions and mixed arrays are unknown; explicit [] stays explicit', { dynamic, mixed, empty })
+}
+// B5: bridge exposes base/user CLI provenance without guessing inheritance from effective value alone.
+{
+  const explicitBase = snapshotFromEntry({ ns, revision: 3, value: { codexBin: '/base', models: ['a'] }, user: { codexBin: '/base', models: ['a'] }, base: { codexBin: '/base' } }, ns, true)
+  const nullBase = snapshotFromEntry({ ns, revision: 4, value: { codexBin: null, models: ['a'] }, user: { codexBin: null, models: ['a'] }, base: { codexBin: null } }, ns, true)
+  const inherited = snapshotFromEntry({ ns, revision: 5, value: { codexBin: '/base', models: ['a'] }, user: { models: ['a'] }, base: { codexBin: '/base' } }, ns, true)
+  check(explicitBase?.baseCodexBin === '/base' && explicitBase.userCodexBin === '/base' && explicitBase.cliOrigin === 'explicit'
+    && cliRestoreKind(explicitBase) === 'base-value',
+    'B5 bridge preserves explicit base-valued CLI provenance and classifies it as base-value', explicitBase)
+  check(nullBase?.baseCodexBin === null && nullBase.userCodexBin === null && nullBase.cliOrigin === 'unknown'
+    && cliRestoreKind(nullBase) === 'base-value',
+    'B5 bridge preserves explicit-null provenance and controller classifies it as base-value', nullBase)
+  check(inherited?.baseCodexBin === '/base' && inherited.userCodexBin === undefined && inherited.cliOrigin === 'unset'
+    && cliRestoreKind(inherited) === 'inherited',
+    'B5 bridge keeps genuine unset inheritance distinct from base-value', inherited)
 }
 // Real Remote namespace shape (extra schema/secrets/applies fields) is accepted.
 {

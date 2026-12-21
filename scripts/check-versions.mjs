@@ -2,8 +2,8 @@
 /**
  * Version guard.
  *
- * The bundle is typechecked against local rc.1 declaration packages while the packed
- * Desktop app runs rc.2 with declarations stripped. That gap is allowed only through
+ * The bundle is typechecked against local declaration packages while a packed
+ * Desktop app may run a different release line with declarations stripped. That gap is allowed only through
  * `verified-compat.json`: exact local/installed version pairs, hashes of every local
  * declaration file, vendored reviewed npm tarballs whose own SHA-512 and extracted
  * declaration hashes are computed here. Those version and declaration checks are hard
@@ -13,21 +13,22 @@
  * Installed runtime files are also compared with the reviewed upstream baseline, but
  * byte drift is informational by default: locally patched hosts are legitimate and
  * unchanged bytes cannot prove API compatibility anyway. Missing runtime entry files
- * still fail. Pass `--strict-runtime` (or use the script directly) when a pristine
- * upstream host installation must be enforced, e.g. for a reproducible release build.
+ * still fail. Pass `--strict-runtime` explicitly when a pristine upstream host
+ * installation must be enforced, e.g. for a reproducible release build.
  * The Codex CLI remains pinned through its schema anchor.
  */
 import { execFile } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { gunzipSync } from 'node:zlib'
 import { isDeepStrictEqual, promisify } from 'node:util'
 import { dirname, join, relative, resolve } from 'node:path'
 import { readAsarFile } from './lib/asar.mjs'
+import { resolveDshRuntimeSource } from './lib/dsh-runtime-source.mjs'
 import { checkCodexAnchor, readCodexAnchor } from './lib/codex-anchor.mjs'
 import { codexBin } from './lib/codex-bin.mjs'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const execFileAsync = promisify(execFile)
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -113,20 +114,70 @@ function findInstallRoot() {
   return undefined
 }
 
-const INSTALL = findInstallRoot()
-const PACKED = INSTALL !== undefined && INSTALL.endsWith('.asar')
-/** One locked root (harness root inside app.asar or install dir); no cross-root fallback. */
-const INSTALL_PREFIX = PACKED ? 'dsh/' : ''
+const cliArgv = process.argv.slice(2); let candidateHost = false; let candidateExpected; let candidateInstall
+const selectedLayerArgs = []
+let strictRuntimeFlag = false
+const layerModes = { '--offline': 'offline', '--host': 'host', '--cli': 'cli' }
+for (let i = 0; i < cliArgv.length; i += 1) {
+  const arg = cliArgv[i]
+  if (Object.hasOwn(layerModes, arg)) {
+    if (selectedLayerArgs.includes(arg)) { console.error(`duplicate ${arg}`); process.exit(2) }
+    selectedLayerArgs.push(arg); continue
+  }
+  if (arg === '--strict-runtime') {
+    if (strictRuntimeFlag) { console.error('duplicate --strict-runtime'); process.exit(2) }
+    strictRuntimeFlag = true; continue
+  }
+  if (arg === '--candidate-host') { if (candidateHost) { console.error('duplicate --candidate-host'); process.exit(2) } candidateHost = true; continue }
+  if (arg === '--expected-version' || arg === '--install-dir') {
+    const value = cliArgv[i + 1]; if (typeof value !== 'string' || value.length === 0 || value.startsWith('--')) { console.error(`${arg} requires a value`); process.exit(2) }
+    if (arg === '--expected-version') { if (candidateExpected !== undefined) { console.error('duplicate --expected-version'); process.exit(2) } candidateExpected = value } else { if (candidateInstall !== undefined) { console.error('duplicate --install-dir'); process.exit(2) } candidateInstall = value }
+    i += 1; continue
+  }
+  console.error(`unknown argument: ${arg}`); process.exit(2)
+}
+const selectedLayers = selectedLayerArgs.map(arg => layerModes[arg])
+if (selectedLayerArgs.length > 1) {
+  console.error(`conflicting version guard modes: ${selectedLayerArgs.join(', ')} (selected layers: ${selectedLayers.join(', ')}); choose exactly one of --offline, --host, --cli`)
+  process.exit(2)
+}
+if (strictRuntimeFlag && (selectedLayerArgs.includes('--offline') || selectedLayerArgs.includes('--cli'))) {
+  console.error(`conflicting version guard parameters: --strict-runtime requires host/full mode (selected layers: ${selectedLayers.join(', ')})`)
+  process.exit(2)
+}
+if ((candidateExpected !== undefined || candidateInstall !== undefined) && !candidateHost) { console.error('--expected-version/--install-dir require --candidate-host'); process.exit(2) }
+if (candidateHost) {
+  if (selectedLayerArgs.includes('--offline') || selectedLayerArgs.includes('--cli')) { console.error('--candidate-host cannot be combined with --offline/--cli'); process.exit(2) }
+  if (candidateExpected === undefined || candidateInstall === undefined) { console.error('--candidate-host requires --expected-version and --install-dir'); process.exit(2) }
+  if (!/^\d+\.\d+\.\d+(?:-rc\.\d+)?$/.test(candidateExpected)) { console.error('--expected-version must be exact X.Y.Z or X.Y.Z-rc.N'); process.exit(2) }
+  if (!candidateInstall.startsWith('/')) { console.error('--install-dir must be absolute'); process.exit(2) }
+  if (typeof process.env.DSH_BIN !== 'string' || process.env.DSH_BIN.trim().length === 0) { console.error('candidate mode requires explicit DSH_BIN'); process.exit(2) }
+  if (typeof process.env.DSH_INSTALL_DIR === 'string' && process.env.DSH_INSTALL_DIR.length > 0 && process.env.DSH_INSTALL_DIR !== candidateInstall) { console.error('conflicting DSH_INSTALL_DIR and --install-dir'); process.exit(2) }
+}
+const mode = selectedLayerArgs.includes('--offline') ? 'offline' : (selectedLayerArgs.includes('--host') || candidateHost) ? 'host' : selectedLayerArgs.includes('--cli') ? 'cli' : 'full'
+const WANT_HOST = mode === 'full' || mode === 'host'
+const WANT_CLI = mode === 'full' || mode === 'cli'
+let runtimeSource
+if (WANT_HOST) {
+  const explicit = candidateHost ? candidateInstall : process.env.DSH_INSTALL_DIR?.trim()
+  const expectedBaseline = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'verified-compat.json'), 'utf8')).installedDshVersion
+  runtimeSource = resolveDshRuntimeSource({ bin: process.env.DSH_BIN, installDir: explicit, expectedVersion: candidateHost ? candidateExpected : expectedBaseline })
+  console.log(`${candidateHost ? 'CANDIDATE DSH runtime source (evaluation only; not formal compatibility approval)' : 'DSH runtime source'}: layout=${runtimeSource.layout} root=${runtimeSource.installRoot} bin=${runtimeSource.binRealpath} entry=${runtimeSource.entryRealpath} modules=${runtimeSource.modulesRoot} version=${runtimeSource.version} reason=${runtimeSource.selectionReason}`)
+}
+const INSTALL = runtimeSource?.installRoot
+const PACKED = runtimeSource?.asar !== undefined
+const ASAR_ARCHIVE = runtimeSource?.asar?.archive
+const ASAR_INNER = runtimeSource?.asar?.inner ?? ''
 const problems = []
 const runtimeDrift = []
-const strictRuntime = process.argv.includes('--strict-runtime')
+const candidateDifferences = []
+const strictRuntime = strictRuntimeFlag
 let compatibilitySummary
 
 function readInstalledRaw(relativePath) {
   if (INSTALL === undefined) return undefined
-  const path = `${INSTALL_PREFIX}${relativePath}`
-  if (PACKED) return readAsarFile(INSTALL, path)
-  const full = join(INSTALL, path)
+  if (PACKED) return readAsarFile(ASAR_ARCHIVE, `${ASAR_INNER ? `${ASAR_INNER}/` : ''}${relativePath}`.replaceAll('\\', '/'))
+  const full = join(INSTALL, relativePath)
   return existsSync(full) ? readFileSync(full, 'utf8') : undefined
 }
 
@@ -190,9 +241,9 @@ function isValidDate(value) {
  * npm tarballs use ordinary ustar headers for these package/lib/types paths. We parse
  * the 512-byte headers ourselves rather than trusting manifest-provided hashes.
  */
-function tarballDeclarations(path) {
+function tarballDeclarations(path, runtimeFiles = []) {
   const tar = gunzipSync(readFileSync(path))
-  const out = {}
+  const out = {}; const runtime = {}; const wantedRuntime = new Set(runtimeFiles)
   let offset = 0
   while (offset + 512 <= tar.length) {
     const header = tar.subarray(offset, offset + 512)
@@ -209,9 +260,13 @@ function tarballDeclarations(path) {
       const relativePath = fullName.slice('package/lib/types/'.length)
       out[relativePath] = sha256Bytes(tar.subarray(dataStart, dataStart + size))
     }
+    if ((type === '0' || type === '\0') && fullName.startsWith('package/')) {
+      const relativePath = fullName.slice('package/'.length)
+      if (wantedRuntime.has(relativePath)) runtime[relativePath] = sha256Bytes(tar.subarray(dataStart, dataStart + size))
+    }
     offset = dataStart + Math.ceil(size / 512) * 512
   }
-  return out
+  return { declarations: out, runtime }
 }
 
 /** Parse `1.2.3` or `1.2.3-rc.1` into core parts and prerelease identifiers. */
@@ -286,15 +341,18 @@ async function checkCompatibility() {
   if (!isValidDate(manifest.verifiedAt)) {
     problems.push('verified-compat.json has no valid calendar YYYY-MM-DD verifiedAt date')
   }
-  if (INSTALL === undefined) {
-    problems.push('cannot locate the harness installation; set DSH_INSTALL_DIR to a valid path inside it')
-    return
-  }
-  const harness = readInstalled('node_modules/@deepseek-ai/dsh/package.json')
-  if (harness === undefined) {
-    problems.push('cannot read the installed @deepseek-ai/dsh package manifest')
-  } else if (harness.version !== manifest.installedDshVersion) {
-    problems.push(`installed DSH is ${harness.version}, verified-compat.json records ${String(manifest.installedDshVersion)}`)
+  if (WANT_HOST) {
+    if (INSTALL === undefined) {
+      problems.push('cannot locate the harness installation; set DSH_INSTALL_DIR to a valid path inside it')
+      return
+    }
+    const harness = readInstalled('node_modules/@deepseek-ai/dsh/package.json')
+    if (harness === undefined) {
+      problems.push('cannot read the installed @deepseek-ai/dsh package manifest')
+    } else if (harness.version !== manifest.installedDshVersion) {
+      if (candidateHost) candidateDifferences.push(`dsh: installed ${harness.version} differs from formal baseline ${String(manifest.installedDshVersion)}`)
+      else problems.push(`installed DSH is ${harness.version}, verified-compat.json records ${String(manifest.installedDshVersion)}`)
+    }
   }
   const packages = manifest.packages
   if (packages === null || typeof packages !== 'object') {
@@ -323,11 +381,15 @@ async function checkCompatibility() {
     if (localPkg.version !== entry.localVersion) {
       problems.push(`${name}: local version is ${localPkg.version}, verified record is ${String(entry.localVersion)}`)
     }
-    const installedPkg = readInstalled(`node_modules/@deepseek-ai/${name}/package.json`)
-    if (installedPkg === undefined) {
-      problems.push(`${name}: not present in the installation`)
-    } else if (installedPkg.version !== entry.installedVersion) {
-      problems.push(`${name}: installed version is ${installedPkg.version}, verified record is ${String(entry.installedVersion)}`)
+    const installedPkg = WANT_HOST ? readInstalled(`node_modules/@deepseek-ai/${name}/package.json`) : undefined
+    if (WANT_HOST) {
+      if (installedPkg === undefined) {
+        problems.push(`${name}: not present in the installation`)
+      } else if (installedPkg.version !== entry.installedVersion) {
+        const installedParsed = parse(installedPkg.version); const baselineParsed = parse(entry.installedVersion)
+        if (candidateHost && installedParsed !== undefined && baselineParsed !== undefined && compareParsed(installedParsed, baselineParsed) > 0) candidateDifferences.push(`${name}: candidate host ${installedPkg.version} upgrades formal baseline ${entry.installedVersion} (REVIEW)`)
+        else problems.push(`${name}: installed version is ${String(installedPkg.version)}, verified record is ${String(entry.installedVersion)}`)
+      }
     }
     const wanted = pkgJson.dependencies?.[`@deepseek-ai/${name}`] ?? pkgJson.devDependencies?.[`@deepseek-ai/${name}`]
     if (DIRECT_PACKAGES.has(name)) {
@@ -352,7 +414,7 @@ async function checkCompatibility() {
     if (tarball === null || typeof tarball !== 'object') {
       problems.push(`${name}: missing reviewedTarball record`)
     } else {
-      const expectedSpec = `@deepseek-ai/${name}@${installedPkg?.version ?? entry.installedVersion}`
+      const expectedSpec = `@deepseek-ai/${name}@${entry.installedVersion}`
       if (tarball.spec !== expectedSpec) {
         problems.push(`${name}: reviewedTarball.spec must equal ${expectedSpec}`)
       }
@@ -372,13 +434,27 @@ async function checkCompatibility() {
             problems.push(`${name}: reviewed tarball SHA-512 does not match verified-compat.json`)
           }
           try {
-            const actualTarballDeclarations = tarballDeclarations(tarballPath)
+            const evidence = tarballDeclarations(tarballPath, REQUIRED_RUNTIME_FILES[name])
+            const actualTarballDeclarations = evidence.declarations
             if (Object.keys(actualTarballDeclarations).length === 0) {
               problems.push(`${name}: reviewed tarball contains no declaration files under package/lib/types`)
             } else if (!isDeepStrictEqual(actualTarballDeclarations, tarball.declarations)) {
               problems.push(`${name}: extracted tarball declaration hashes differ from verified-compat.json`)
             } else if (!isDeepStrictEqual(actualTarballDeclarations, actualLocal)) {
               problems.push(`${name}: reviewed tarball declarations do not match local declarations`)
+            }
+            const runtimeRecord = entry.installedRuntimeFiles
+            if (runtimeRecord === null || typeof runtimeRecord !== 'object' || Array.isArray(runtimeRecord)) {
+              problems.push(`${name}: installedRuntimeFiles record is missing`)
+            } else if (!isDeepStrictEqual(Object.keys(runtimeRecord).sort(), [...REQUIRED_RUNTIME_FILES[name]].sort())) {
+              problems.push(`${name}: installedRuntimeFiles set differs from locked required set [${REQUIRED_RUNTIME_FILES[name].join(', ')}]`)
+            } else {
+              for (const relativePath of REQUIRED_RUNTIME_FILES[name]) {
+                const expected = runtimeRecord[relativePath]
+                if (!isSha256Hex(expected)) { problems.push(`${name}: installedRuntimeFiles[${relativePath}] is not a SHA-256 hex digest`); continue }
+                if (evidence.runtime[relativePath] === undefined) { problems.push(`${name}: reviewed tarball is missing runtime file package/${relativePath} for digest audit`); continue }
+                if (evidence.runtime[relativePath] !== expected) problems.push(`${name}: reviewed tarball runtime digest ${relativePath} differs from verified-compat.json`)
+              }
             }
           } catch (error) {
             problems.push(`${name}: cannot read reviewed tarball declarations: ${error instanceof Error ? error.message : String(error)}`)
@@ -390,33 +466,36 @@ async function checkCompatibility() {
     // The manifest shape and hash format stay hard checks; byte drift is informative
     // unless --strict-runtime is requested. Local host patches are not compatibility
     // failures by themselves and are never allow-listed by a special marker.
-    const runtimeFiles = entry.installedRuntimeFiles
-    const requiredFiles = REQUIRED_RUNTIME_FILES[name]
-    if (runtimeFiles === null || typeof runtimeFiles !== 'object') {
-      problems.push(`${name}: installedRuntimeFiles record is missing`)
-    } else if (!isDeepStrictEqual(Object.keys(runtimeFiles).sort(), [...requiredFiles].sort())) {
-      problems.push(`${name}: installedRuntimeFiles set differs from the locked required set [${requiredFiles.join(', ')}]`)
-    } else {
-      for (const relativePath of requiredFiles) {
-        const expectedHash = runtimeFiles[relativePath]
-        if (!isSha256Hex(expectedHash)) {
-          problems.push(`${name}: installedRuntimeFiles[${relativePath}] is not a SHA-256 hex digest`)
-          continue
-        }
-        const text = readInstalledRaw(`node_modules/@deepseek-ai/${name}/${relativePath}`)
-        if (text === undefined) {
-          if (!relativePath.startsWith('src/')) {
-            problems.push(`${name}: required installed runtime entry ${relativePath} is unavailable`)
-          } else if (strictRuntime) {
-            problems.push(`${name}: installed runtime file ${relativePath} is unavailable`)
-          } else {
-            runtimeDrift.push(`${name}/${relativePath} (optional source absent)`)
+    if (WANT_HOST) {
+      const runtimeFiles = entry.installedRuntimeFiles
+      const requiredFiles = REQUIRED_RUNTIME_FILES[name]
+      if (runtimeFiles === null || typeof runtimeFiles !== 'object') {
+        problems.push(`${name}: installedRuntimeFiles record is missing`)
+      } else if (!isDeepStrictEqual(Object.keys(runtimeFiles).sort(), [...requiredFiles].sort())) {
+        problems.push(`${name}: installedRuntimeFiles set differs from the locked required set [${requiredFiles.join(', ')}]`)
+      } else {
+        for (const relativePath of requiredFiles) {
+          const expectedHash = runtimeFiles[relativePath]
+          if (!isSha256Hex(expectedHash)) {
+            problems.push(`${name}: installedRuntimeFiles[${relativePath}] is not a SHA-256 hex digest`)
+            continue
           }
-        } else if (sha256Bytes(Buffer.from(text, 'utf8')) !== expectedHash) {
-          if (strictRuntime) {
-            problems.push(`${name}: installed runtime file ${relativePath} changed from verified-compat.json`)
-          } else {
-            runtimeDrift.push(`${name}/${relativePath}`)
+          const text = readInstalledRaw(`node_modules/@deepseek-ai/${name}/${relativePath}`)
+          if (text === undefined) {
+            if (!relativePath.startsWith('src/')) {
+              problems.push(`${name}: required installed runtime entry ${relativePath} is unavailable`)
+            } else if (strictRuntime) {
+              problems.push(`${name}: installed runtime file ${relativePath} is unavailable`)
+            } else {
+              runtimeDrift.push(`${name}/${relativePath} (optional source absent)`)
+            }
+          } else if (sha256Bytes(Buffer.from(text, 'utf8')) !== expectedHash) {
+            if (strictRuntime) {
+              problems.push(`${name}: installed runtime file ${relativePath} changed from verified-compat.json`)
+            } else {
+              runtimeDrift.push(`${name}/${relativePath}`)
+              if (candidateHost) candidateDifferences.push(`${name}/${relativePath}: installed runtime bytes differ from formal baseline (REVIEW)`)
+            }
           }
         }
       }
@@ -440,6 +519,7 @@ async function checkEngines() {
     problems.push(`engines.dsh must be one caret range, got ${JSON.stringify(range)}`)
     return
   }
+  if (!WANT_HOST) return
   if (INSTALL === undefined) return
   const harness = readInstalled('node_modules/@deepseek-ai/dsh/package.json')
   if (harness === undefined) {
@@ -447,7 +527,8 @@ async function checkEngines() {
     return
   }
   if (match[1] !== harness.version) {
-    problems.push(`engines.dsh lower bound is ${match[1]} but the running harness is ${harness.version}`)
+    if (candidateHost) candidateDifferences.push(`engines.dsh lower bound ${match[1]} differs from candidate harness ${harness.version}`)
+    else problems.push(`engines.dsh lower bound is ${match[1]} but the running harness is ${harness.version}`)
   }
 }
 
@@ -461,7 +542,7 @@ async function checkV020Dependencies() {
   ]) {
     const declared = pkg.devDependencies?.[name]
     const localPath = join(root, 'node_modules', name, 'package.json')
-    const installed = readInstalled(`node_modules/${name}/package.json`)
+    const installed = WANT_HOST ? readInstalled(`node_modules/${name}/package.json`) : undefined
     if (typeof declared !== 'string') {
       problems.push(`${name}: v0.2 runtime dependency declaration is missing`)
       continue
@@ -474,11 +555,64 @@ async function checkV020Dependencies() {
     if (!satisfies(declared, local.version)) {
       problems.push(`${name}: declared ${declared} does not admit local ${local.version}`)
     }
-    if (installed === undefined) {
-      problems.push(`${name}: not present in the harness installation`)
-    } else if (installed.version !== local.version) {
-      problems.push(`${name}: local ${local.version} differs from harness ${installed.version}`)
+    if (WANT_HOST) {
+      if (installed === undefined) {
+        problems.push(`${name}: not present in the harness installation`)
+      } else if (installed.version !== local.version) {
+        const localParsed = parse(local.version); const installedParsed = parse(installed.version)
+        if (candidateHost && localParsed !== undefined && installedParsed !== undefined && compareParsed(installedParsed, localParsed) > 0) candidateDifferences.push(`${name}: candidate host ${installed.version} upgrades local ${local.version} (REVIEW; behavior still required)`)
+        else problems.push(`${name}: local ${local.version} differs from harness ${installed.version}`)
+      }
     }
+  }
+  if (!WANT_HOST || INSTALL === undefined) return
+  if (PACKED) { console.log(`runtime dependencies behavior: NOT_RUN (ASAR static-only host root ${INSTALL})`); return }
+  const installReal = realpathSync(INSTALL)
+  const script = `
+import { realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+const names = ['@deepseek-ai/dsh-storage-domain', '@deepseek-ai/dsh-typert-protocol', 'zod'];
+const origins = {};
+const out = {};
+for (const name of names) {
+  const url = import.meta.resolve(name);
+  if (!url.startsWith('file:')) throw new Error('non-file resolution for ' + name);
+  const real = realpathSync(fileURLToPath(url));
+  if (!real.startsWith(${JSON.stringify(installReal)} + '/')) throw new Error(name + ' resolves outside target host: ' + real);
+  origins[name] = real;
+}
+const storage = await import('@deepseek-ai/dsh-storage-domain');
+const z = await import('zod');
+const typert = await import('@deepseek-ai/dsh-typert-protocol');
+if (typeof storage.defineDomain !== 'function' || typeof storage.domainTable !== 'function' || typeof z.z?.string !== 'function') throw new Error('storage-domain/zod key exports missing');
+const schema = z.z.string();
+const table = storage.domainTable(schema);
+if (table?.valueSchema === undefined) throw new Error('domainTable minimal use failed');
+const domain = storage.defineDomain({ name: 'v024_probe_domain', version: 1, tables: { items: table } });
+if (domain?.name !== 'v024_probe_domain') throw new Error('defineDomain minimal use failed');
+const parsed = z.z.object({ ok: schema }).parse({ ok: 'yes' });
+if (parsed.ok !== 'yes') throw new Error('zod minimal schema use failed');
+if (typeof typert.Remote !== 'function' || typeof typert.RemoteError !== 'function' || typeof typert.TypertRemoteService !== 'function') throw new Error('typert-protocol key exports missing');
+const inits = [];
+class TemporaryRemoteService {}
+const implementation = async function read(request) { return request; };
+const decorate = typert.Remote({ resources: { session: request => request.sessionId } });
+if (typeof decorate !== 'function') throw new Error('Remote decorator factory failed');
+decorate(implementation, { name: 'read', kind: 'method', private: false, static: false, addInitializer: callback => inits.push(callback) });
+const temporary = new TemporaryRemoteService();
+for (const initialize of inits) initialize.call(temporary);
+const methods = typert.remoteMethods(temporary);
+if (methods.length !== 1 || methods[0].method !== 'read' || typeof methods[0].resources?.session !== 'function' || methods[0].resources.session({ sessionId: 'probe-session' }) !== 'probe-session') throw new Error('Remote decorator application/remoteMethods registration failed');
+const remoteError = new typert.RemoteError('v024 probe remote error');
+if (!(remoteError instanceof Error)) throw new Error('RemoteError minimal construction failed');
+console.log(JSON.stringify({ origins, loaded: true }));
+`
+  try {
+    const { stdout } = await execFileAsync(process.execPath, ['--input-type=module', '-e', script], { cwd: INSTALL, encoding: 'utf8', timeout: 20_000 })
+    const result = JSON.parse(stdout.trim().split('\n').at(-1)); console.log(`runtime dependencies behavior: PASS (${JSON.stringify(result.origins)})`)
+  } catch (error) {
+    const detail = error?.stderr && String(error.stderr).trim().length > 0 ? String(error.stderr).trim().split('\n').filter(Boolean).slice(0,3).join(' | ') : (error instanceof Error ? error.message : String(error))
+    problems.push(`runtime dependencies actual load/use in target host failed: ${detail}`)
   }
 }
 
@@ -494,6 +628,7 @@ async function checkCodex() {
   } catch (error) {
     problems.push(`cannot read the Codex schema anchor: ${error instanceof Error ? error.message : String(error)}`)
   }
+  if (!WANT_CLI) return
   try {
     const { stdout } = await execFileAsync(bin, ['--version'], { timeout: 15_000 })
     const match = /^codex-cli\s+(\d+\.\d+\.\d+)$/.exec(stdout.trim())
@@ -511,7 +646,7 @@ async function checkCodex() {
   }
 }
 
-if (INSTALL === undefined) {
+if (WANT_HOST && INSTALL === undefined) {
   problems.push('cannot locate the harness installation; set DSH_INSTALL_DIR to a valid path inside it')
 }
 
@@ -524,10 +659,12 @@ if (problems.length > 0) {
   for (const problem of problems) console.error(`  - ${problem}`)
   process.exitCode = 1
 } else {
-  if (compatibilitySummary !== undefined) console.log(compatibilitySummary)
+  if (candidateHost) { console.log(`CANDIDATE REVIEW ${JSON.stringify({ status: 'PASS_WITH_REVIEW', source: process.env.DSH_UPGRADE_FIXTURE === '1' ? 'fixture' : 'unknown', expectedVersion: candidateExpected, actualVersion: runtimeSource.version, root: runtimeSource.installRoot, differences: candidateDifferences, formalCompatibility: false, adoptionEligible: false })}`); process.exitCode = 0 }
+  else { if (compatibilitySummary !== undefined) console.log(compatibilitySummary)
   if (runtimeDrift.length > 0) {
     console.log(`runtime baseline differs: ${runtimeDrift.length} file(s) (informational; pass --strict-runtime to require upstream bytes)`)
     for (const file of runtimeDrift) console.log(`  ${file}`)
   }
   console.log('version guard ok')
+  }
 }

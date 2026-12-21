@@ -1,24 +1,57 @@
 // Settings that used to need a plugin reload, exercised without one.
 //
-// `codexBin` and `modelCacheTtlMinutes` are volatile settings: saving them updates the
-// value in place and the plugin is not recomposed, so anything captured during
-// activation goes stale. Both are read on use now, and this checks the two observable
-// consequences — a lowered TTL is honoured, and a changed binary replaces the child.
-//
-// The `apply` half runs against a stub context: it registers real adapters and starts a
-// real `codex app-server`, which is why it takes a few seconds.
-// Live CLI/process probe: run only with explicit Step 5 authorization.
+// Live CLI/process probe. This direct entry is intentionally disabled until the
+// isolated source, fake-path arm and explicit authorization are implemented
+// (Step 25). Direct invocation never imports the live body or touches user state.
 import { execFileSync } from 'node:child_process'
 import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { ModelCatalog } from '../../lib/catalog.js'
-import { CodexAppServer } from '../../lib/appserver.js'
-import { DEFAULT_IDLE_TIMEOUT_MS } from '../../lib/adapter.js'
-import { apply } from '../../lib/index.js'
-import { codexBin, codexCliVersion } from '../../scripts/lib/codex-bin.mjs'
 
+import { preflightLiveStart, PreflightError } from './lib/live-probe-contract.mjs'
+
+const USAGE = `Usage:
+  node probe/scripts/g0-settings-live-check.mjs --help
+  node probe/scripts/g0-settings-live-check.mjs --fake-path   (offline host arm: recording fake CLI only)
+  node probe/scripts/g0-settings-live-check.mjs --live   (temporarily disabled: isolated real lifecycle not enabled yet)`
+
+const args = process.argv.slice(2)
+if (args.length === 1 && args[0] === '--fake-path') {
+  const { runFakePathArm } = await import('./lib/g0-fake-path.mjs')
+  const failed = await runFakePathArm()
+  process.exit(failed === 0 ? 0 : 1)
+}
+if (args.length === 1 && (args[0] === '--help' || args[0] === '-h')) {
+  console.log(USAGE)
+  process.exit(0)
+}
+let preflight
+try {
+  preflight = preflightLiveStart(args, { allowModel: false, tools: [] })
+} catch (error) {
+  if (error instanceof PreflightError) {
+    console.error(`preflight refused: ${error.message}`)
+    process.exit(2)
+  }
+  throw error
+}
+if (preflight.help === true) { console.log(USAGE); process.exit(0) }
+// Authorization/source/tools passed, but the isolated live body is enabled only in a
+// later Step 25 sub-step; fail closed without creating a root or spawning any process.
+console.error('preflight passed, but isolated live execution is not enabled yet (Step 25 subsequent arm); no CLI was started.')
+process.exit(2)
+
+
+// Not reachable until Step 25 opens the explicit live/host arms. The body stays
+// wrapped so module evaluation performs no library imports, version lookup,
+// PATH creation or bindings-file writes.
+async function live() {
+  const { ModelCatalog } = await import('../../lib/catalog.js')
+  const { CodexAppServer } = await import('../../lib/appserver.js')
+  const { DEFAULT_IDLE_TIMEOUT_MS } = await import('../../lib/adapter.js')
+  const { apply } = await import('../../lib/index.js')
+  const { codexBin, codexCliVersion } = await import('../../scripts/lib/codex-bin.mjs')
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 for (const [source, built] of [['src/index.ts', 'lib/index.js'], ['src/catalog.ts', 'lib/catalog.js']]) {
   if (statSync(join(root, source)).mtimeMs > statSync(join(root, built)).mtimeMs) {
@@ -56,7 +89,7 @@ process.env.PATH = `${PATH_BIN_DIR}:${process.env.PATH ?? ''}`
     async request(method) {
       if (method !== 'model/list') return {}
       calls += 1
-      return { data: [{ model: 'gpt-6.3-astra', displayName: 'Astra', hidden: false }] }
+      return { data: [{ id: 'gpt-6.3-astra', model: 'gpt-6.3-astra', displayName: 'Astra', hidden: false, supportedReasoningEfforts: [{ reasoningEffort: 'low', description: 'low' }], defaultReasoningEffort: 'low' }], nextCursor: null }
     },
   }
   const catalog = new ModelCatalog(() => server, () => ttlMinutes * 60_000)
@@ -75,12 +108,12 @@ process.env.PATH = `${PATH_BIN_DIR}:${process.env.PATH ?? ''}`
     async request(method) {
       if (method !== 'model/list') return {}
       await new Promise(resolve => { setTimeout(resolve, 80) })
-      return { data: [{ model: 'old-model', displayName: 'Old', hidden: false }] }
+      return { data: [{ id: 'old-model', model: 'old-model', displayName: 'Old', hidden: false, supportedReasoningEfforts: [{ reasoningEffort: 'low' }], defaultReasoningEffort: 'low' }], nextCursor: null }
     },
   }
   const replacement = {
     async request(method) {
-      return method === 'model/list' ? { data: [{ model: 'new-model', displayName: 'New', hidden: false }] } : {}
+      return method === 'model/list' ? { data: [{ id: 'new-model', model: 'new-model', displayName: 'New', hidden: false, supportedReasoningEfforts: [{ reasoningEffort: 'low' }], defaultReasoningEffort: 'low' }], nextCursor: null } : {}
     },
   }
   let active = slow
@@ -338,3 +371,4 @@ rmSync(BINDINGS_FILE, { force: true })
 rmSync(PATH_BIN_DIR, { recursive: true, force: true })
 console.log(failed === 0 ? 'ALL PASS' : `${failed} CHECK(S) FAILED`)
 process.exitCode = failed === 0 ? 0 : 1
+}

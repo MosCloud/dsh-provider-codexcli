@@ -6,12 +6,15 @@
 
 ## 1. 核心不变量
 
+- **历史 v1 绑定只读兼容、首次写前原字节保全。** `BindingStore` 生产路径对 `v:1` 做严格校验：四必需字段（`lastUsed` 为 0..MAX_SAFE_INTEGER 安全整数，`sentUserMessages` 非负安全整数、`threadId` 非空、`awaitingFirstTurn` boolean）或完整 `cwd`+`mode`（`read-only|workspace-write|danger-full-access`）六字段，混合表/空表/过期行可接受；任何坏行/半套扩展/未知顶层或字段/v99/坏 UTF-8 整表 `storeReadable=false` 且给 sanitized diagnostic。合法 v1 以空绑定起步，不恢复旧线程、不推算摘要/placement；首次任意持久写（含 journal/其他会话排队）统一在 `writeDocument` 前独占创建 `${file}.legacy-v1.orig`（`wx` 0600、sync、逐字节读回；已存在须普通文件/私有权限/归属可信且字节相同才复用），temp 写后 rename 前复核源字节；成功后写 v2 且不带旧行。备份冲突/权限/符号链接、临时写失败、源变/消失、rename 失败或未知、超时后迟到失败都设 `migrationFailure` 实例永久围栏（`isReadable()=false`，覆盖所有排队会话含普通 write_failed），只能停写人工核查后新建 store 重载恢复；不自动用备份覆盖 v2。不要把备份检查移到 `commitBinding` 之外或删除统一写入口的校验；外部改动在单写者契约之外。
+
 - `codex-cli-work` 是**模型路由**，不转发 DSH 工具、skill loader、PTC、workflow 或 schedule 工具；
   Codex 原生命令工具仍运行在 Codex 自己的沙箱中，不经过 DSH 审批或会话工具日志。
-- `codex-cli-agent` 的保留 id 本身就是执行身份：schema 物化的默认 `mode:'chat'` 不能把它变成
-  普通模型；缺省按 Agent 注册，显式解析为非 Agent 要告警拒绝。Agent 的 `listModels()` 返回空、
-  不发布公共目录，但固定委派仍走严格解析；设置页必须按保留 id 与 mode 双重识别非公共路由，
-  不能把空目录/缓存当作 Agent 健康或当前模型。
+- `codex-cli-agent` 的保留 id 本身就是执行身份：schema 不物化省略的 `mode` 默认值，apply
+  用已求值配置区分“省略”与“显式非 Agent”；缺省按 Agent 注册，静态/字段/整行/整表/根
+  `!!js` 解析出显式非 Agent 要告警拒绝，绝不能为判断再执行表达式或改写 raw 配置。Agent 的
+  `listModels()` 返回空、不发布公共目录，但固定委派仍走严格解析；设置页必须按保留 id 与 mode
+  双重识别非公共路由，不能把空目录/缓存当作 Agent 健康或当前模型。
 - **每个有 sessionId 的普通会话同时维护一个当前受管 Codex thread 绑定，必要时按既有证据换代**。
   不同子代理各自拥有独立 DSH Session 和独立 Codex thread；同一子代理的后续消息才复用其自身
   thread。`threadSection` 只是 Codex 客户端的分组展示，不是共享上下文。
@@ -99,10 +102,12 @@
   与模型 switch 点击即走 controller 串行写；CLI 文本由本地 draft 保存，只有 Enter 或失焦
   （含 IME composition 结束后）才 `commitCli()`，输入停顿不写。
 - 模型语义：`models: []` 为不限制（含未来新增模型）；非空为显式列表。UI 每个模型一个
-  `role=switch`，行来自稳定 inventory（按 routes+CLI 上下文缓存到浏览器
-  `localStorage: dsh-codexcli.catalogue.v2:<context>`，仅显示缓存非配置真源），与最近确认证据
-  分开。普通切换不重读目录、不重排、不插加载/提示行；`[]` 下不在确认集合的历史行保持原位
-  OFF 且非操作（aria-disabled+原因“当前不可用”），显式模式下缓存模型可重新开启但不算确认。
+  `role=switch`，行来自稳定 inventory：有 live owner 目录 Remote 时取最近一次接受的
+  owner 目录视图（与写证明分开持有；TTL 到期只撤写证明并保留只读展示），仅无 live Remote
+  的旧 fallback 才用按 routes+CLI 上下文缓存的 `localStorage: dsh-codexcli.catalogue.v2:<context>`
+  显示缓存（非配置真源），与最近确认证据分开。挂载与每次新连接（重连/reset/重启重建会话）各一次初始目录读；同上下文成功 ACK 及无关外部文档更新（包括用户切换 Profile 后的确认事件）不额外读、不额外写配置；用户主动切换 Profile 仍按原契约正常写入且不触发目录读；外部 `[]` 缺完整证据或显式选择含未知 id 时静默补读；用户手动开关提交前仍做同步+异步 proof 复读并按需写一次；显示不重排、不插加载/提示行；
+  `[]` 下不在确认集合的历史行保持原位 OFF 且非操作（aria-disabled+原因“当前不可用”），显式
+  模式下缓存模型可重新开启但不算确认。
 - 证明与归一：从 `[]` 关闭写入完整目录减去 id，必带 `{action:'disable',id,contextKey,generation}`
   proof；主动开启最后缺失项仅在可信完整证据、无 pending invalidation/recovery、baseline∪id
   恰等于完整目录时生成 `target: []` + `{action:'enable',...}` proof。proof 必须随 intent 保存并
@@ -111,27 +116,32 @@
   `aria-disabled` + title + `aria-describedby` 原因 + handler 守卫，不能用原生 disabled 让它
   从 Tab 顺序消失。`src/settings-controller.ts` 的 `clearFieldError` 用于成功获取或上下文切换
   后清旧模型错误/重试，但当前真实上下文冲突（`models-context-changed`）要保留。
-- Refresh 是**跨标签局部锁**：持 `dsh-codexcli-refresh:llm-codex-cli` Web Lock 才执行；等待/运行
-  期间只锁模型编辑，Profile 仍可写，CLI 提交延后到 restore。lift 原子写 `models: [] +
-  refreshToken`（本来 `[]` 只写 token）；Coordinator 在 lift 前写恢复 marker，token 绑定；
-  completed marker 尽量删除，删除失败写 tombstone；无法清除 invalidation 时归一 `[]` 写入被拒绝。
-  恢复只在不覆盖外部非空选择、未知 token 或来源不明/动态 `__jsExpr` 模型配置时进行；这不限制
-  用户主动编辑。刷新恢复（resolved）若未读目录，必须丢弃旧证据并静默确认一次后才解锁编辑。
-- 完整目录核验：`onCatalog` 必须再读一次 fresh describe，只有同一 context/token、final
-  `models: []` 且 revision 等于本轮 lift baseline 时才提交 full evidence；final 非空只 partial；
-  revision 变了（含外部 `[A,B] → []` ABA）最多从 fresh.revision 实际重读一次，再不稳则 failed，
-  不提交第三次过滤读。原 full 候选只在 fresh 证明失败时判失败，coordinator 仍需继续 restore。
-  主动 refresh 未应用（Host 拒绝/锁请求失败/marker 存储失败）在 `RefreshOutcome.failure` 区分
-  lock/storage/rejected，UI 必须给出简短失败反馈而不是正常说明；它不制造恢复义务、不锁有效
-  清单，且只能通过获取按钮重试，绝不能绑定到 `controller.retry('models')` 的写入重试。
+- **历史 8S 临时只读阶段（现行由 8R-B live owner 目录编辑取代）。**
+  `SettingsRefreshCoordinator.refresh()` 仍返回 `{catalogue:'not-read',selection:'not-applied',failure:'disabled'}`，`recover()` 返回 `undefined`；它不取锁、不读目录、不读写/清理/tombstone marker，`ensureExplicitAllSafe` 保守返回 `false`。旧 lift/restore/cleanup 执行链已从源码与嵌入客户端移除，不要恢复。**当前模型区并非 8S 统一只读**：存在 live owner 目录 Remote 时，获取按钮与模型开关按下面条件可用；没有 live owner Remote（`props.readCatalog` 未注入/liveGate 不存在）时才保持只读 fallback。Profile/CLI 始终按原写入契约。模型展示取持久化 snapshot，不重绘 held/lifted/optimistic 模型。
+- **当前 8R-B live owner 目录契约。** `liveGate = CatalogViewGate(Date.now, ttl)` 的有限写证明与只读展示分开：
+  - 显示可用只要设置快照可读；行/路由运行态取 live view 最近成功结果。TTL 到期（与 `CatalogViewGate` 共用 `DEFAULT_CATALOG_TTL_MS`/`lifetimeMs`）只调用 `expireLiveProof()` 清写证明、保留最近成功只读行并显示中性“证据已过期”提示，不置 failed、不清 `knownIds/liveDisplay`；`expireLiveProof()` 必须用 `liveGate.expireProof()`，只清 proof 不推进 `connectionGen`（不要调 `invalidate()`），这样同上下文在途刷新可跨 TTL 完成、成功替换行并重新核验编辑条件。**写前校验把上下文身份与 proof 新鲜度分开**：`liveContextIdentityMatches` 只查 `liveContextKey/liveToken` 的当前上下文/来源身份，`liveContextMatches` 才叠加 `liveProofExpired !== true`，后者只用于授予写资格。`validateModelsAsync` 以请求 `proofEpoch`、`connectionGen`、捕获的 routes/CLI/token 上下文和 `alive` 判定归属；归属仍有效时 failed DTO 与 throw 统一 `invalidate()+applyLiveView(undefined)` 清 live 行，**跨写证明 TTL 也不例外**；只有成功回包才要求 proof 未过期（过期零写报 `models-context-changed`）。被更新请求 epoch、刷新、连接或来源取代的旧请求 failed/throw 直接丢弃，不得清掉新 d/e 行（catch 路径必须检查 `proofEpoch`，不能只看 `connectionGen`）。撤权、来源切换和当前请求的真实失败仍清行。不要反过来让 TTL 到期继续授权写，也不要让同源真实失败保留 live 行。
+  - 模型开关/获取：`modelsLocked = !(writable && liveTrusted && liveGate && liveUsable)`；`liveTrusted` 要求 gate 当前 view 为 `status:'ready' && complete:true && fresh:true` 且写证明未过期/上下文匹配；`liveUsable` 要求 `usableForConversion` 与公开 chat 路由。**不依赖 Web Locks/localStorage**；它们只服务旧 marker 历史提示/旧 fallback 缓存。写前 `validateModels` + `validateModelsAsync` 绑定当前 `snapshot` 的 routes/CLI/token 上下文，并要求回读 `sameCatalogEvidence` 与同 liveView；上下文不符直接 `models-context-changed` 零写。
+  - B1 pending 幂等：模型写入 `state.pending.models===true` 时开关禁用（`modelSwitchesLocked`），且点击调用 `controller.setModelEnabled(id, !checked)`（目标来自同次渲染的持久化 `checked`，不是 controller optimistic 反转）。`setModelEnabled` 对同一目标重复调用为 no-op，保留 `toggleModel` 兼容；用户看到 OFF 后明确开启最后缺失项仍可生成带 `enable` proof 的 `[]`。不要在 pending 期间恢复 `toggleModel` 或让 UI 在显示 ON 时按 optimistic 求反。
+  - B4 上下文隔离：`syncCatalogContext` 在 `state.refreshing || refreshInFlight || pendingRecovery` early-return 之前检测 routes/CLI/token 变化并调用 `revokeLiveGateForContext() + dropLiveInventory()`：递增 liveReadSeq/liveEvidenceEpoch、清 `liveReadPending`/到期定时器、invalidate gate、清 inventory/proof；更新 key 后为新上下文发起新读（无公开路由则保持 idle 不读）。`refreshLiveCatalog` 单飞按 `{gateGen, contextKey, token}` 合并；任务开始与返回均核对 gate 代次、seq/epoch、alive、当前上下文和捕获 token，旧回包不得 `accept`/`applyLiveView`；`finally` 只清自己的 pending 记录和对应 seq 的 `catalogPending`。`resetSession`/卸载仍完整撤销。
+  - 后台同上下文外部事件/自身成功 ACK（含用户切换 Profile 后的确认事件；用户主动切换 Profile 仍按原契约正常写入且不触发目录读）不得新增后台目录读、失活证据或额外配置写（例外：挂载/每次新连接重建会话各一次初始读；外部 `[]` 缺完整证据或显式选择含未知 id 触发一次静默补读）；用户手动模型开关仍由 `validateModels`/`validateModelsAsync` 在提交前同步+异步 proof 复读并按需写一次；`applyLiveView` 同时填写 `confirmedContextKey/confirmedToken/confirmedSelectionKey`，使同上下文已知选择走 evidenceFresh，不触发 silent reload（未知历史 id 仍按既有规则触发）。`v023-ui-react-check` 固化挂载→重连→无关更新→未知选择 reads 1→2→2→3 且零写。
+- **CLI 恢复继承的 rc.4 值级状态。** `src/settings-controller.ts` 导出 `cliRestoreKind(snapshot)`：`unset` 且 effective===base → `inherited`（真继承，未来随上层变化）；explicit/未知 null 但 effective===base 且 user 值等于 base/null → `base-value`（rc.4 同 namespace 有其他覆盖时 `unset` 被解析为显式 base；写成功但不会随上层变化）；其他 explicit/unknown 不算成功。`targetMatches(...,target=null,writeAttempted=false)` 写前（`flush` 的幂等/baseline 兜底与未发出写的 `acceptExternal`）只在 `inherited` 时跳过；显式同 base 仍会发起 `unset`，`base-value` 只在 `Intent.attempted` 已发写后的 ACK、失败对账/conflict 重试、事件及 retry 判定中接受。重复点击 `base-value` 会重新发 `unset`（仍值级结算），仅已 `inherited` 是零写幂等；不同显式值/写前并发外改仍按 `baseline`/`admit`/`settings/conflict`/`external-edit` 拒绝，不因同 base 误报成功。Host 明确返回 `settings/conflict` 且回读仍为显式 `base-value`（sibling override 保留）时必须报 `conflict`，不得静默结算；真 `inherited` 且无依赖/草稿的普通同值冲突按第六轮展示收敛处理。`settings/document-updated` 是现状证据，不是 `unset` 成功 ACK；事件归属、草稿依赖、确认与授权规则统一以“B5 第六轮确认/依赖/授权不变量”为准，不再按旧 generation/attempted 特例推断。真实 rc.4 探针以订阅后延迟投递真正覆盖首写/重试×事件先到/ACK先到，并断言最终显式 base revision 进入控制器、unset次数/错误/保留 sibling；controller/React 探针覆盖真继承、合法值级恢复、lost/unknown ACK、无关 revision、首写/重试四组 conflict、非空/空草稿与新意图、撤权、连接重建和外部第三值。UI 用 `data-dsh-cx-cli-status` 与 `cliInheritedNote`/`cliBaseValueNote` 分开显示，冲突时显示 conflict 提示且仍标 `base-value`。
+- **B5 第六轮确认/依赖/授权不变量。** 当前实现以 `Intent.status` + `predecessor` 显式记录 CLI 意图依赖：只有 `confirmed` 前驱放行直接后继，A→B→C 不可越级；`settleCliAck` 是首写与重试成功共用的确认入口，旧 ACK 不得覆盖较新显示快照，但以 `cliStateKey(ack)` 与最新可信 `cliStateKey(snapshot)` 精确比较——仅无关字段变化（如 models）允许后继，来源/值/base 变化必须停止并 `external-edit`。明确拒绝或未提交草稿遇到写前 no-op/无写收敛时取消传递依赖并保留可重新确认草稿（含空串）；已排队后继遇到未确认前驱、外部回改等 external-edit 时停止派发并按对应冲突路径清除失效草稿，不笼统承诺全部保留草稿；草稿形成时绑定前驱，只有已提交意图后的新草稿才重绑，持续输入/删除/清空不解除依赖；事件证据绑定到具体 Intent，只有事件属于最新 pending 意图时新草稿才可独立，旧 A 事件不得解除 C 对 B 的依赖；`cliNeedsReconfirm` 使普通 blur（`commitCli(false)`）不写，显式 Enter/重新编辑后才可继续；Host 持久化值与输入框草稿分开。`authEpoch` + `observeSnapshot` 统一事件、describe、对账与 ACK 的授权变化：撤权使旧代次在途意图标 cancelled、旧回读/迟到 ACK 失效，对账观察 readonly 取消旧待派发意图，后续重新授权不继承旧前驱；较新可信 writable 事件可重新授权新工作。`canConvergeByOther` 只对普通 `settings/conflict`、同代次无后继、目标语义完全满足且基线已变的情况做展示收敛：Profile/models 简单同值可无错收敛，CLI 仅真 `inherited` 无草稿可收敛；显式 `base-value` 仍报 conflict，`settings/rejected`/权限/校验拒绝不得静默成功；收敛绝不置 confirmed 或推进后继。真实 rc.4 探针必须验证实际 `acceptExternal` 调用与控制器 snapshot/revision/来源、逐笔 unset 操作和 Host 终值，不能用 Host 回读冒充控制器接纳。
+- **第七轮 B5 草稿基线、失效意图与重试契约。** `cliStateKey` 使用带 `present/value` 的对象编码区分 effective/user/base 缺失与显式 null；`acceptExternal` 的 CLI 变化判断必须比较完整状态键，不能先用 effective 相等跳过同值来源变化。在当前实现覆盖的 pending CLI 写入场景下，草稿形成后若独立未提交草稿遇同字段来源变化，保留文本但置 `cliDraftInvalidated` + `cliNeedsReconfirm` + `external-edit`，普通 blur 与显式 Enter 均不写，只有重新编辑重捕形成时 `cliBase` 后才可提交；无 pending 的普通外部变化仍按既有清草稿/错误路径处理。`invalidateIndependentCliDraft` 覆盖外部事件、丢失 ACK 的首次/重试对账读取以及可写 ACK；旧意图确认仅在草稿确属该意图（`cliDraftIntent===intent` 或 `cliDraftPredecessor===intent`）时推进 `cliBase`，已失效草稿的 external-edit 错误只能由重新编辑清除。已提交的当前意图自身匹配事件不得被误判为失效；事件后新起草与失效后重新编辑都重捕 `cliBase` 并重绑 predecessor，持续输入不放宽既有前驱依赖。外部第三值把 active CLI intent 标为 `cancelled`，`flush` 每次 await 后除 authEpoch 外还要求 CLI intent 仍为 `pending`；旧成功/冲突/未知/重试回执不得改动新 snapshot、错误、草稿或新意图。`failCliIntent` 只处理 predecessor 或 `cliDraftIntent` 落在失效集合的草稿；无关独立 B/C 不因 A 拒绝被取消或设置重新确认。手动重试继续精确重放原始意图与目标：原目标为 `null`（恢复继承）时仅无草稿（`cliDraftValue === undefined`）允许，存在任何草稿（含空串/纯空白）均隐藏并拒绝旧回调；原目标为字符串时按规范化后的字符串匹配，包括显式空字符串目标 `''` 本身。真实 inherit 探针逐笔断言 `expectedRevision` 等于并发写前 Host revision；真实成功 ACK 必须来自实际前序写入，conflict/unknown 为受控注入并分别标注。
+- **第七轮 S2 非模板入口与 ASAR 支持面。** 对非模板 `.js/.mjs/.cjs` 或 Node shebang 无扩展名显式入口，用现有 TypeScript AST 只解析不执行，识别静态 import/export、字符串/无插值模板动态 `import()`、转义与括号包裹；命中已知直接依赖时复用物理 helper/ASAR 受控证明，字面量 `require()`、`module.require()`、`module['require']()` 及 `module[('require')]()`（参数/callee/成员键均递归剥离括号，含可选链）目标以 `unprovable-entry` 拒绝，普通无关 launcher/无关 `module.require('node:fs')` 不强制 Desktop 契约；Desktop 模板仍无条件验证。ASAR 只承诺保守支持子集：exports 根不得混合子路径键与条件键；exact/pattern/condition 映射后目标不得含空段、`.`、`..` 或大小写不敏感完整 `node_modules` 段；尾随空段等保守拒绝不得宣称为 Node 语法非法，物理 Node helper 以精确错误码作对照。
+- **第八轮 B5 草稿清理权限与错误持续性。** 当前实现明确区分：独立未提交草稿的完整 `cliStateKey` 基线归自己，旧意图结算只能推进真正依赖它的草稿基线，清空草稿则需要 `cliDraftIntent === intent`（本次提交的草稿）且目标匹配，不能仅凭 `trim() === target` 清理独立草稿（例如 `" /base "`）。外部事件若有效 CLI 文本相同但完整来源变化（如 explicit base-value→inherited），先判定并保留独立草稿、置 invalidated/reconfirm/external-edit，再取消 active/queue；真正外部第三值仍保持原清草稿策略：一旦已失效独立草稿遇到**真实 effective CLI 变化**（如 `/base`→`/third`，即便 base 同时变化、origin 为 inherited 或 explicit base-value，或对账读取先于同 revision 事件），`acceptExternal` 与 `observeSnapshot` 共用 `clearInvalidatedCliDraftForEffectiveChange(previous, snapshot)`，取消 pending CLI active/queue、清草稿、显示第三 Host 值并保持 external-edit；同 effective 的来源往返/重复事件仍保留失效草稿。`cliDraftInvalidated` 草稿的 external-edit 在错误退休循环、自身匹配事件、optimistic 匹配、stale retry 清理、failCliIntent 及 settle 无写/确认分支中均受保护，来源往返、重复事件、新 revision 同状态、旧成功/丢失/明确冲突回执都不能清除或重写其基线；重新编辑重捕当前可信基线并解除失效限制，提交时清错（`editCli` 本身不直接清错）；重新编辑为 Host 当前显式值后零写提交会清除旧 external-edit，但不改变 inherited 与 explicit 的目标语义。清错/清草稿/撤权/dispose/重建仍优先遵循既有生命周期边界。所有可信快照入口必须共用同一接纳语义：`withExclusive` 的 `io.describe()` 与成功 `io.mutate()` 回执也调用 `observeSnapshot`，不得直接覆盖 `this.snapshot`；否则独占读取/冲突对账先看到真正第三值时会绕过失效草稿清理，后续同 revision 事件无法补救。
+- **第八轮 S2 入口与负控口径。** `NewExpression`（`new require(...)`、嵌套括号、`new module.require(...)`、`new module[('require')](...)`）与 CallExpression 共用 callee/成员键/参数括号归一化与已知目标判定，arguments 可能缺省需防护；无关构造调用保持允许。ASAR pattern 映射除映射结果外，还校验 wildcard 捕获段（拒绝空段、`.`、`..`、大小写不敏感完整 `node_modules`）；物理 Node helper 对捕获 `.` 报 `ERR_INVALID_MODULE_SPECIFIER`。strict 负控断言必须联合验证无启动/信号/超时异常、正常 exit1、A/B 零执行、输出含 `DSH_SOURCE` 与手写准确 reason，并按行前缀排除 `DSH runtime source` 与 `CANDIDATE DSH runtime source` 成功身份输出（不能只排除带冒号的旧前缀）；近邻 strict 预期 reason 使用手写常量，不能从 direct 结果反推。普通模式 host unset/host B/candidate B 三条跨安装负控也复用同一 `rejectionReasonOk`，不得只检查退出码非零。旧式非严格 CJS 八进制等 TypeScript 解析诊断当前仍 fail-closed，作为后续兼容性任务（N3），不要直接放宽全部 parseDiagnostics。
+- **旧 marker 仅是历史提示。** 新旧 marker 只读解码（旧 token 可为小数；忽略 completed tombstone；损坏/冲突/来源不明无动作）。仅当当前 effective `models:[]`、`modelsOrigin==='explicit'` 且历史范围非空时显示提示：当前不限、记录中曾为 `[ids]`；明确说明是历史、不能证明当前不限是误操作。不要自动锁设置、恢复、删除/覆盖 marker 或无 marker 时把 `[]` 当事故。用户点“恢复为 `[ids]`”是唯一模型范围写例外：在 `controller.withExclusive` 内 fresh describe 并重新读 marker，要求 writable、revision===所见、token/连接/会话代次/namespace/目标列表完全一致且当前仍显式空；只写一次 `set models`，不写 token。冲突、未知回执、断线或任何变化取消此次确认并只重读，不自动重试、不迁移到新 revision；成功后也不自动清理 marker（非空范围自然隐藏提示）。
+- **混版风险未关闭。** 旧页面仍能调用通用 mutate/lift；8R-B 的 live owner 目录编辑只代表新版行为，不关闭混版风险。受控换版（停写→排空在途/迟到恢复→清退旧连接/资源→核验范围→开放）与真实旧页/双上下文验收属 8R 和发布门；不要声称仅靠新版 UI 已关闭混版，也不要修改宿主/旧页。
 - 模型错误呈现：`modelsErrorView.kind` 必须区分 recovery/fetch/write；只有可见错误是 write 且 retry
   目标当前可执行时才渲染 inline Retry。新模型写入失败清旧 fetchFailure；旧 CLI/route/token
   上下文的写入错误与 retry 要撤销，但当前写入真正触发的 context conflict 要继续在 assertive
   alert 公告。assertive 摘要合并当前模型错误与其他字段错误并去重；无公开路由时过滤旧模型错误。
   成功公告绑定本次主动获取 full evidence 的固定 count，不从后续 `confirmedIds.length` 重算；
   token/context/selection 变化、过滤/被动读取和失败都要清空。固定说明位只显示优先级最高的一句
-  （恢复 > fetchFailure > catalogFailed > write error > 正常说明）；只读时用非操作型帮助，
-  无 Web Locks/存储不可用显示真实原因，Agent-only/零路由显示路由说明。
+  （恢复 > fetchFailure > catalogFailed > write error > 正常说明）；只读时用非操作型帮助：
+  TTL 证据过期显示中性 `catalogStale`，真实失败/撤权显示 `catalogFailed`，无 live owner
+  Remote 显示 8S fallback 说明，Agent-only/零路由显示路由说明。**不要**再把无 Web Locks/
+  存储不可用当作模型只读原因（见 B7/S7）。
 - Host 目录刷新必须可等待、可判失败：`ModelCatalog.refresh()` 返回 boolean，`invalidate()`
   递增代际并丢弃在途旧结果；`settingsRefresh` 绑定 token 代际（不是固定时间窗），adapter
   `listModels()` 等待 fresh probe，失败后可在共享 6 s 预算内 `ensureServer` 重试，仍失败抛
@@ -149,10 +159,10 @@
   用原生 disabled。常驻 sr-only polite status 只在主动成功获取后播报固定数量；assertive alert
   承载合并错误。长列表 >12 先显示 8 项，展开后切换开关不收起；固定说明位 min-height 不裁切，
   英文/中文状态句切换不得移动模型行（真实坐标由 S5 Chromium 验收）。
-- `scripts/check-locale.mjs` 检查双语键集合、重复键及英文混入中文（当前 zh/en 各 69 键）。
+- `scripts/check-locale.mjs` 检查双语键集合、重复键及英文混入中文（当前 zh/en 各 93 键）。
   `d0-client-render-smoke.mjs` 与 `d0-inject-check.mjs` 是源级/反向注入守卫，**不运行 React**；
   真正挂载生产 slot 的语义与交互由 `v023-ui-react-check.mjs`（真实 ReactDOM + jsdom，假
-  Host/models/storage/Web Locks，当前 480 项）覆盖；真实浏览器与隔离 DSH 的验收脚本属于本地
+  Host/models/storage/Web Locks，当前 274 项）覆盖；真实浏览器与隔离 DSH 的验收脚本属于本地
   开发区证据，不是默认 verify 步骤。模型控件按 `role=switch` + `aria-label`（`启用模型 <id>`、
   `第三方 Profile 提示词注入`）或控件身份定位，不要依赖固定位置或 `checkboxes[0]`；新增文案
   不要硬编码布局顺序；`tests/v023-ui-react-check` 禁止 stderr 噪声。
@@ -183,8 +193,7 @@
 - 代码/包体守卫的坑：
   - `check-lib-current` 在提交前会因未提交的新 `lib/` 失败，这是预期的开发中状态；正式验收
     必须在干净提交上跑，不能宣称未提交状态“完整 verify 通过”。
-  - 完整 `npm run verify -- --quiet`（当前 38 步）包含真实 CLI/模型探针，可能消耗额度；
-    未获用户明确授权时只跑离线子集并如实说明未覆盖项。
+  - `npm run verify -- --offline` 只跑离线层（干净 Git 快照上验证；未提交 worktree 的 `check-lib-current` 预期失败是开发中状态）；`--host` 中 g0 --fake-path 假进程臂可运行，真实 g0 生命周期仍 BLOCKED；`--cli` 的 e0 仍 BLOCKED；`--live/--full` 需 `--authorized-by <id> --budget-turns <N>` 且仍预检 BLOCKED。未获授权不得把它们写成完整 verify 通过。
   - 真实模型 verify 在提交/授权后对干净候选提交跑一次；仅文档 follow-up 不必重复消耗额度。
 - 真实路径核对不可省：v012 的假服务断言要覆盖实际 `thread/start.baseInstructions` 与
   `turn/start.input`；涉及 provider 实际注入时检查 Codex rollout 的 base/messages/token_count。

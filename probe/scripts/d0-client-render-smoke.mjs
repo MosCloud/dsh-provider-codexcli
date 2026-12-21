@@ -68,10 +68,12 @@ const tailPreserved = src.includes('function AgentStepsTail(props)') && src.incl
   && src.includes('remote.$mount') && src.includes('const readActivity =')
 check(tailPreserved, 'AgentStepsTail and dynamic activity remote preserved')
 
-// 11. Exactly one embedded runtime region exposes the four tested modules.
+// 11. Exactly one embedded runtime region exposes the five tested modules.
 const starts = (src.match(/@generated v023-settings-runtime:start/g) ?? []).length
 const ends = (src.match(/@generated v023-settings-runtime:end/g) ?? []).length
-const runtimeShape = /return \{ refresh: load\("\.\/settings-refresh\.js"\), controller: load\("\.\/settings-controller\.js"\), coordinator: load\("\.\/settings-refresh-coordinator\.js"\), bridge: load\("\.\/settings-client-bridge\.js"\) \}/.test(src)
+const generatedStart = src.indexOf('@generated v023-settings-runtime:start'); const generatedEnd = src.indexOf('@generated v023-settings-runtime:end')
+const generatedRegion = generatedStart >= 0 && generatedEnd > generatedStart ? src.slice(generatedStart, generatedEnd) : ''
+const runtimeShape = /return \{ refresh: load\("\.\/settings-refresh\.js"\), controller: load\("\.\/settings-controller\.js"\), coordinator: load\("\.\/settings-refresh-coordinator\.js"\), bridge: load\("\.\/settings-client-bridge\.js"\), catalogClient: load\("\.\/settings-catalog-client\.js"\) \}/.test(generatedRegion)
 check(starts === 1 && ends === 1 && runtimeShape, 'single embedded settings runtime region', { starts, ends })
 
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)

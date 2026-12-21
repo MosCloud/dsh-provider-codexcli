@@ -4,9 +4,12 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parse, stringify } from 'yaml'
+import { requireTool as toolOutput } from './lib/tool-diagnostics.mjs'
+import { resolveDshRuntimeSource } from '../../scripts/lib/dsh-runtime-source.mjs'
+
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const profileDir = join(root, 'probe/scripts')
@@ -18,68 +21,45 @@ const desktopModules = join(desktopInstall, 'node_modules/@deepseek-ai')
 const desktopLauncher = '/usr/local/bin/dsh'
 const requiredHostModules = ['dsh-llm', 'dsh-agent-preset', 'dsh-base', 'dsh-headless', 'dsh-sdk-protocol']
 
-function isModulesRoot(dir) {
-  return requiredHostModules.every(name => existsSync(join(dir, name, 'package.json')))
-}
-
-function findModulesRoot(seed) {
-  let candidate = resolve(seed)
-  for (let depth = 0; depth < 8; depth += 1) {
-    if (isModulesRoot(candidate)) return candidate
-    const nested = join(candidate, 'node_modules/@deepseek-ai')
-    if (isModulesRoot(nested)) return nested
-    const parent = dirname(candidate)
-    if (parent === candidate) break
-    candidate = parent
+const cliArgs = process.argv.slice(2)
+let candidateHost = false; let candidateExpected; let candidateInstall
+for (let i = 0; i < cliArgs.length; i += 1) {
+  const arg = cliArgs[i]
+  if (arg === '--candidate-host') { if (candidateHost) { console.error('duplicate --candidate-host'); process.exit(2) } candidateHost = true; continue }
+  if (arg === '--expected-version' || arg === '--install-dir') {
+    const value = cliArgs[i + 1]
+    if (typeof value !== 'string' || value.length === 0 || value.startsWith('--')) { console.error(`${arg} requires a value`); process.exit(2) }
+    if (arg === '--expected-version') { if (candidateExpected !== undefined) { console.error('duplicate --expected-version'); process.exit(2) } candidateExpected = value } else { if (candidateInstall !== undefined) { console.error('duplicate --install-dir'); process.exit(2) } candidateInstall = value }
+    i += 1; continue
   }
-  throw new Error(`cannot locate DSH host modules from ${seed}`)
+  console.error(`unknown argument: ${arg}`); process.exit(2)
 }
-
-function whichDshReal() {
-  return realpathSync(execFileSync('which', ['dsh'], { encoding: 'utf8' }).trim())
+if ((candidateExpected !== undefined || candidateInstall !== undefined) && !candidateHost) { console.error('--expected-version/--install-dir require --candidate-host'); process.exit(2) }
+if (candidateHost) {
+  if (candidateExpected === undefined || candidateInstall === undefined) { console.error('--candidate-host requires exact --expected-version and absolute --install-dir'); process.exit(2) }
+  if (!/^\d+\.\d+\.\d+(?:-rc\.\d+)?$/.test(candidateExpected)) { console.error('--expected-version must be exact X.Y.Z or X.Y.Z-rc.N'); process.exit(2) }
+  if (!candidateInstall.startsWith('/')) { console.error('--install-dir must be absolute'); process.exit(2) }
+  if (typeof process.env.DSH_BIN !== 'string' || process.env.DSH_BIN.trim().length === 0) { console.error('candidate mode requires explicit DSH_BIN launcher'); process.exit(2) }
+  if (typeof process.env.DSH_INSTALL_DIR === 'string' && process.env.DSH_INSTALL_DIR.length > 0 && process.env.DSH_INSTALL_DIR !== candidateInstall) { console.error('conflicting DSH_INSTALL_DIR and --install-dir'); process.exit(2) }
 }
-
-function modulesFromCliPath(bin) {
-  try {
-    return findModulesRoot(dirname(realpathSync(bin)))
-  } catch {
-    return undefined
-  }
-}
-
-function resolveDshRuntime() {
-  const explicitInstall = process.env.DSH_INSTALL_DIR?.trim()
-  const explicitBin = process.env.DSH_BIN?.trim()
-  let modulesRoot
-  if (explicitInstall !== undefined && explicitInstall.length > 0) {
-    modulesRoot = findModulesRoot(explicitInstall)
-  } else if (explicitBin !== undefined && explicitBin.length > 0) {
-    modulesRoot = modulesFromCliPath(explicitBin)
-      ?? (isModulesRoot(desktopModules) ? desktopModules : undefined)
-      ?? findModulesRoot(dirname(whichDshReal()))
-  } else if (isModulesRoot(desktopModules)) {
-    modulesRoot = desktopModules
-  } else {
-    modulesRoot = findModulesRoot(dirname(whichDshReal()))
-  }
-  const bin = explicitBin !== undefined && explicitBin.length > 0
-    ? explicitBin
-    : modulesRoot === desktopModules && existsSync(desktopLauncher)
-      ? desktopLauncher
-      : whichDshReal()
-  return { bin, modulesRoot }
-}
-
-const { bin: dshBin, modulesRoot: installedDshModules } = resolveDshRuntime()
 const baselineDshVersion = JSON.parse(readFileSync(join(root, 'verified-compat.json'), 'utf8')).installedDshVersion
-const modulesDshVersion = JSON.parse(readFileSync(join(installedDshModules, 'dsh-llm/package.json'), 'utf8')).version
-const cliVersionResult = spawnSync(dshBin, ['--version'], { encoding: 'utf8', timeout: 15_000 })
-const cliDshVersion = cliVersionResult.status === 0 ? cliVersionResult.stdout.trim() : undefined
-if (cliDshVersion !== modulesDshVersion || modulesDshVersion !== baselineDshVersion) {
-  console.error(`FAIL  DSH runtime mismatch: cli=${JSON.stringify(cliDshVersion)} modules=${modulesDshVersion} baseline=${JSON.stringify(baselineDshVersion)} (bin=${dshBin}, modules=${installedDshModules})`)
+const runtimeSource = resolveDshRuntimeSource({
+  bin: process.env.DSH_BIN,
+  installDir: candidateHost ? candidateInstall : process.env.DSH_INSTALL_DIR,
+  expectedVersion: candidateHost ? candidateExpected : baselineDshVersion,
+})
+const dshBin = runtimeSource.binRealpath
+const installedDshModules = runtimeSource.modulesRoot
+console.log(`${candidateHost ? 'CANDIDATE DSH runtime source (evaluation only; not formal compatibility approval)' : 'DSH runtime source'}: layout=${runtimeSource.layout} root=${runtimeSource.installRoot} bin=${dshBin} entry=${runtimeSource.entryRealpath} modules=${installedDshModules} version=${runtimeSource.version} reason=${runtimeSource.selectionReason}`)
+const modulesDshVersion = runtimeSource.pairingEvidence.modulesVersion
+const cliDshVersion = runtimeSource.version
+const hostDshVersion = runtimeSource.pairingEvidence.dshHostVersion
+if (cliDshVersion !== modulesDshVersion || cliDshVersion !== hostDshVersion || (!candidateHost && modulesDshVersion !== baselineDshVersion) || (candidateHost && cliDshVersion !== candidateExpected)) {
+  console.error(`FAIL  DSH runtime mismatch: cli=${JSON.stringify(cliDshVersion)} dsh=${JSON.stringify(hostDshVersion)} modules=${modulesDshVersion} baseline=${JSON.stringify(baselineDshVersion)} (bin=${dshBin}, entry=${runtimeSource.entryRealpath}, modules=${installedDshModules})`)
   process.exit(1)
 }
-console.log(`DSH runtime: ${baselineDshVersion} (bin=${dshBin}, modules=${installedDshModules})`)
+console.log(`${candidateHost ? `CANDIDATE DSH runtime: ${runtimeSource.version} (source=${process.env.DSH_UPGRADE_FIXTURE === '1' ? 'fixture' : 'unknown'}; not baseline approval)` : `DSH runtime: ${baselineDshVersion}`} (bin=${dshBin}, modules=${installedDshModules})`)
+if (candidateHost) console.log(`CANDIDATE EVIDENCE ${JSON.stringify({ source: process.env.DSH_UPGRADE_FIXTURE === '1' ? 'fixture' : 'unknown', expectedVersion: candidateExpected, actualVersion: runtimeSource.version, root: runtimeSource.installRoot, differences: runtimeSource.version === baselineDshVersion ? [] : [`host ${runtimeSource.version} differs from formal baseline ${baselineDshVersion}`], formalCompatibility: false, adoptionEligible: false })}`)
 const repoPatchDoc = parse(readFileSync(repoPatch, 'utf8'))
 const repoRows = Array.isArray(repoPatchDoc) ? repoPatchDoc.flatMap(entry => Array.isArray(entry?.insert) ? entry.insert : []) : []
 const bundleRow = id => repoRows.find(row => row?.id === id)
@@ -124,7 +104,14 @@ function enablePluginBundle(profile) {
   }, null, 2))
 }
 
-function runHeadless({ parentTrace, codexTrace, overlay, task, extraEnv = {}, includeRepoPatch = true }) {
+function runHeadless({ parentTrace, codexTrace, overlay, task, extraEnv = {}, includeRepoPatch = true, inlineOverlay = false }) {
+  if (inlineOverlay) {
+    const profileFile = join(overlay.profile, 'cordis.patch.yml')
+    const existing = existsSync(profileFile) ? parse(readFileSync(profileFile, 'utf8')) : []
+    const rows = Array.isArray(existing) ? existing : []
+    const merged = rows.some(row => row?.id === 'agent-default-model' || row?.insert?.some?.(entry => entry?.id === 'v020-fake-parent-llm'))
+    if (!merged) writeFileSync(profileFile, stringify([...parse(readFileSync(overlay.file, 'utf8')), ...rows]))
+  }
   const env = {
     ...process.env,
     DSH_HOME: overlay.home,
@@ -138,7 +125,7 @@ function runHeadless({ parentTrace, codexTrace, overlay, task, extraEnv = {}, in
   return spawnSync(dshBin, [
     '--profile', 'headless',
     ...includeRepoPatch ? ['--patch', repoPatch] : [],
-    '--patch', overlay.file, '--json', task,
+    ...inlineOverlay ? [] : ['--patch', overlay.file], '--json', task,
   ], {
     cwd: overlay.work, env, encoding: 'utf8', timeout: 30_000,
   })
@@ -155,8 +142,8 @@ function sessionSummaries(home) {
   const files = readdirSync(sessionsRoot, { recursive: true }).filter(name => name.endsWith('session.v4.jsonl.zstd'))
   return files.map(relative => {
     const file = join(sessionsRoot, relative)
-    const sessionId = relative.split('/').at(-2)
-    const decoded = execFileSync('zstd', ['-dc', file], { encoding: 'utf8' })
+    const sessionId = basename(dirname(relative))
+    const decoded = toolOutput('zstd', ['-dc', file], { encoding: 'utf8' })
     const events = decoded.trim().split('\n').filter(Boolean).map(line => { try { return JSON.parse(line) } catch { return undefined } }).filter(Boolean)
     const preset = events.find(event => event.type === 'agent-preset/selected')?.data?.agentPreset
     const turns = events.filter(event => event.type === 'turn/start').map(event => event.data.turn)
@@ -230,6 +217,7 @@ function sessionSummaries(home) {
   const noticeText = entry => entry.content.map(block => block.text).join('\n')
   check(parentSession !== undefined && child !== undefined
     && noticeText(parentSession.settled[0]).includes('CHILD_OK') && noticeText(parentSession.settled[1]).includes('CHILD_FOLLOWUP_OK')
+    && parentSession.settled.every(entry => !noticeText(entry).includes('PROGRESS_SENTINEL_DO_NOT_LEAK'))
     && parentSession.settled.every(entry => entry.source.senderSessionId === child.id),
     'parent received both settlement notices from the same child session', JSON.stringify(parentSession?.settled?.map(entry => entry.source)))
   const activityFile = join(home.home, 'storages/codex_cli_agent_activity.json')
@@ -282,7 +270,7 @@ function sessionSummaries(home) {
   }]))
   const result = runHeadless({
     parentTrace, codexTrace, task: 'v020 legacy profile migration task',
-    overlay: { ...home, file: overlayFile }, includeRepoPatch: false,
+    overlay: { ...home, file: overlayFile }, includeRepoPatch: false, inlineOverlay: true,
   })
   if (result.status !== 0) console.log('legacy migration stderr:', result.stderr.slice(-2500))
   const out = result.stdout.trim().split('\n').filter(Boolean).map(line => { try { return JSON.parse(line) } catch { return undefined } }).filter(Boolean)
@@ -302,7 +290,7 @@ function sessionSummaries(home) {
   'real settings migration renames legacy Chat to Work, adds Agent and marker 3 while preserving customization', JSON.stringify({ routes: config?.routes, version: config?.routeDefaultsVersion }))
   const second = runHeadless({
     parentTrace, codexTrace, task: 'v020 already migrated profile task',
-    overlay: { ...home, file: overlayFile }, includeRepoPatch: false,
+    overlay: { ...home, file: overlayFile }, includeRepoPatch: false, inlineOverlay: true,
   })
   const secondPersisted = existsSync(legacyFile) ? parse(readFileSync(legacyFile, 'utf8')) : undefined
   const secondRow = Array.isArray(secondPersisted) ? secondPersisted.find(entry => entry?.id === 'llm-codex-cli') : undefined
@@ -348,7 +336,7 @@ function sessionSummaries(home) {
   }]))
   const result = runHeadless({
     parentTrace, codexTrace, task: 'v020 explicit v2 profile migration task',
-    overlay: { ...home, file: overlayFile }, includeRepoPatch: false,
+    overlay: { ...home, file: overlayFile }, includeRepoPatch: false, inlineOverlay: true,
   })
   const out = result.stdout.trim().split('\n').filter(Boolean).map(line => { try { return JSON.parse(line) } catch { return undefined } }).filter(Boolean)
   const final = out.findLast(event => event.type === 'final')
@@ -387,7 +375,7 @@ function sessionSummaries(home) {
   }]))
   const result = runHeadless({
     parentTrace, codexTrace, task: 'v020 omitted routes profile task',
-    overlay: { ...home, file: overlayFile }, includeRepoPatch: false,
+    overlay: { ...home, file: overlayFile }, includeRepoPatch: false, inlineOverlay: true,
   })
   const out = result.stdout.trim().split('\n').filter(Boolean).map(line => { try { return JSON.parse(line) } catch { return undefined } }).filter(Boolean)
   const final = out.findLast(event => event.type === 'final')
@@ -425,7 +413,7 @@ function sessionSummaries(home) {
   }]))
   const result = runHeadless({
     parentTrace, codexTrace, task: 'v020 omitted routes chat-only opt-out task',
-    overlay: { ...home, file: overlayFile }, includeRepoPatch: false,
+    overlay: { ...home, file: overlayFile }, includeRepoPatch: false, inlineOverlay: true,
   })
   const out = result.stdout.trim().split('\n').filter(Boolean).map(line => { try { return JSON.parse(line) } catch { return undefined } }).filter(Boolean)
   const final = out.findLast(event => event.type === 'final')
@@ -473,6 +461,25 @@ function sessionSummaries(home) {
   'missing agent model is rejected before thread/start or turn/start', JSON.stringify({ status: result.status, error: toolError?.error, codex }))
   check(!sessions.some(entry => entry.preset === 'codex-agent'),
     'missing agent model creates no child session', JSON.stringify(sessions))
+  rmSync(home.home, { recursive: true, force: true })
+}
+
+// 2b. Zero-route profile keeps fixed subagent tool visible; real call yields NO_ADAPTER and no turn/start.
+{
+  const home = setupHome(); const parentTrace = join(home.home, 'parent.jsonl'); const codexTrace = join(home.home, 'codex.jsonl'); const overlayFile = join(home.home, 'overlay.yml')
+  const zeroConfig = { ...routeConfig(fakeCodexBin), routes: {}, routeDefaultsVersion: 3, disabledDefaultRoutes: ['codex-cli-work', 'codex-cli-agent'] }
+  writeFileSync(overlayFile, stringify([
+    { id: 'llm-codex-cli', config: zeroConfig },
+    { id: 'agent-default-model', config: { provider: 'v020fake', model: 'parent' } },
+    { insert: [{ id: 'v020-fake-parent-llm', name: parentPlugin }] },
+  ]))
+  const result = runHeadless({ parentTrace, codexTrace, task: 'v020 zero-route tool task', overlay: { ...home, home: home.home, codexHome: home.codexHome, work: home.work, file: overlayFile } })
+  const out = result.stdout.trim().split('\n').filter(Boolean).map(line => { try { return JSON.parse(line) } catch { return undefined } }).filter(Boolean)
+  const call = out.find(event => event.type === 'tool_call' && event.tool === 'subagent_codex_local')
+  const toolError = out.find(event => event.type === 'tool_result' && event.status === 'error')
+  const codex = lines(codexTrace).filter(entry => entry.kind === 'thread-start' || entry.kind === 'turn-start')
+  check(result.status === 0 && call !== undefined && toolError?.error?.code === 'NO_ADAPTER' && codex.length === 0,
+    'zero-route fixed tool stays visible; call returns NO_ADAPTER with zero ordinary turn/start', JSON.stringify({ status: result.status, called: call !== undefined, error: toolError?.error, codexTurns: codex }))
   rmSync(home.home, { recursive: true, force: true })
 }
 
@@ -585,5 +592,33 @@ function sessionSummaries(home) {
   rmSync(home.home, { recursive: true, force: true })
 }
 
+// 7. Real launcher overlay negative: runtime routes still work, but A1 refuses
+// persistence because overlayPaths is non-empty; profile bytes and marker stay intact.
+{
+  const home = setupHome(); enablePluginBundle(home.profile)
+  const parentTrace = join(home.home, 'parent.jsonl'); const codexTrace = join(home.home, 'codex.jsonl')
+  const overlayFile = join(home.home, 'overlay.yml')
+  writeFileSync(overlayFile, stringify([
+    { id: 'agent-default-model', config: { provider: 'v020fake', model: 'parent' } },
+    { insert: [{ id: 'v020-fake-parent-llm', name: parentPlugin }] },
+  ]))
+  const profileFile = join(home.profile, 'cordis.patch.yml')
+  writeFileSync(profileFile, stringify([{ id: 'llm-codex-cli', config: {
+    routes: { 'codex-cli-chat': { displayName: 'Overlay Shield Chat', tools: false, serviceTier: 'default' } },
+    codexBin: fakeCodexBin, cwd: null, modelCacheTtlMinutes: 60, idleRecycleMinutes: 60, maxThreads: 32, threadSection: '',
+  } }]))
+  const before = readFileSync(profileFile)
+  const result = runHeadless({ parentTrace, codexTrace, task: 'overlay negative task', overlay: { ...home, file: overlayFile }, includeRepoPatch: false })
+  const out = result.stdout.trim().split('\n').filter(Boolean).map(line => { try { return JSON.parse(line) } catch { return undefined } }).filter(Boolean)
+  const final = out.findLast(event => event.type === 'final'); const calls = out.filter(event => event.type === 'tool_call').map(event => event.tool)
+  const after = readFileSync(profileFile); const row = parse(after.toString()).find(entry => entry?.id === 'llm-codex-cli')
+  check(result.status === 0 && calls.includes('subagent_codex_local') && final?.text === 'PARENT_DONE',
+    'overlay negative: runtime routes and fake CLI delegation still succeed', JSON.stringify({ status: result.status, calls, final: final?.text }))
+  check(Buffer.compare(before, after) === 0 && Object.hasOwn(row?.config?.routes ?? {}, 'codex-cli-chat') && row?.config?.routeDefaultsVersion === undefined,
+    'overlay negative: non-empty overlayPaths keeps profile bytes and marker unchanged', JSON.stringify({ same: Buffer.compare(before, after) === 0, routes: Object.keys(row?.config?.routes ?? {}), marker: row?.config?.routeDefaultsVersion }))
+  rmSync(home.home, { recursive: true, force: true })
+}
+
+if (candidateHost) console.log(`CANDIDATE FINAL ${JSON.stringify({ source: process.env.DSH_UPGRADE_FIXTURE === '1' ? 'fixture' : 'unknown', stage: 'integration', status: failed === 0 ? 'PASS_WITH_REVIEW' : 'FAIL', expectedVersion: candidateExpected, actualVersion: runtimeSource.version, failures: failed, formalCompatibility: false, adoptionEligible: false })}`)
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)
 process.exitCode = failed === 0 ? 0 : 1

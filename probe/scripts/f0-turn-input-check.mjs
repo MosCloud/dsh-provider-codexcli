@@ -316,12 +316,14 @@ await turn(adapter, [system('be brief'), user('hello'), assistant(), user('a'), 
 check(last()?.text === ENV('a\n\nb') && last()?.threadId === 'thread-4',
   'every fresh message is sent', `-> ${JSON.stringify(last())}`)
 
-// 7. A turn the child accepted and then failed. The retry must not append a second
-//    copy of the same question — automatic retries (SERVER/TIMEOUT/TRANSPORT) take
-//    this path without any reader intent behind them.
+// 7. A turn the child accepted and then failed. A later explicit user retry must not
+//    append a second copy of the same question. (Provider automatic retries are zero
+//    on every route; the adapter still guards any explicit resubmission.)
 server.failTurns = 1
 const failedMessages = [system('be brief'), user('hello'), assistant(), user('a'), user('b'), assistant(), user('c')]
-const failedKind = await turn(adapter, failedMessages, S)
+let failedKind
+// Signed 17B: buffered partial text is not delivered on a failed Work turn; the adapter throws SERVER.
+try { failedKind = await turn(adapter, failedMessages, S) } catch (error) { failedKind = error?.failure?.code === 'SERVER' ? 'error' : error?.code }
 check(failedKind === 'error', 'a failed turn reports an error finish', `-> ${failedKind}`)
 await turn(adapter, failedMessages, S)
 check(last()?.threadId === 'thread-5'
@@ -684,8 +686,11 @@ check(server.threadStarts.length > 0 && server.threadStarts.every(model => model
   server.interrupts.length = 0
   server.silentTurns = 1
   const generator = abandoned.stream({ model: 'gpt-6.3-astra', messages: [user('one')], sessionId: 'session-abandon' })
-  await generator.next()
+  // Signed 17B: no early Work block is emitted; abandon after the turn has been dispatched.
+  const pendingFirst = generator.next()
+  await new Promise(resolve => { setTimeout(resolve, 30) })
   await generator.return(undefined)
+  await pendingFirst.catch(() => {})
   await new Promise(resolve => { setTimeout(resolve, 50) })
   check(server.interrupts.length === 1 && typeof server.interrupts[0]?.turnId === 'string',
     'an abandoned turn is interrupted once', `-> ${JSON.stringify(server.interrupts)}`)
@@ -707,14 +712,13 @@ check(server.threadStarts.length > 0 && server.threadStarts.every(model => model
     sessionId: 'session-abort',
     signal: controller.signal,
   })
-  const reading = aborted.next()
-  // Let the first chunk arrive so the turn is really open, then abort and keep reading:
-  // an abort only reaches the cleanup through the stream's own loop.
-  await reading
+  // Signed 17B: Work publishes no early text, so trigger abort after the turn is dispatched.
+  const draining = (async () => {
+    try { for await (const _ of aborted) { /* drain whatever is left */ } } catch { /* aborting is the point */ }
+  })()
+  await new Promise(resolve => { setTimeout(resolve, 30) })
   controller.abort()
-  try {
-    for await (const _ of aborted) { /* drain whatever is left */ }
-  } catch { /* aborting is the point */ }
+  await draining
   await new Promise(resolve => { setTimeout(resolve, 50) })
   check(server.interrupts.length === 1, 'an abort interrupts exactly once', `-> ${server.interrupts.length}`)
 }
@@ -730,9 +734,11 @@ check(server.threadStarts.length > 0 && server.threadStarts.every(model => model
     messages: [user('one')],
     sessionId: 'session-uncommitted',
   })
-  await first.next()
+  const pendingFirst = first.next()
+  await new Promise(resolve => { setTimeout(resolve, 30) })
   const firstThread = server.turns.at(-1)?.threadId
   await first.return(undefined)
+  await pendingFirst.catch(() => {})
   await turn(interrupted, [user('one'), user('two')], 'session-uncommitted')
   check(last()?.threadId !== firstThread && last()?.text === ENV('User: one\n\nUser: two'),
     'a turn left before finish rebuilds instead of appending',
@@ -758,18 +764,21 @@ check(server.threadStarts.length > 0 && server.threadStarts.every(model => model
     sessionId: 'session-cancel-complete',
     signal: controller.signal,
   })
-  const first = await iterator.next()
+  // Signed 17B: Work has no early block to wait for; abort after the turn is dispatched.
+  const pendingFirst = iterator.next()
+  await new Promise(resolve => { setTimeout(resolve, 30) })
   controller.abort()
   let abortError
   try {
+    await pendingFirst
     while (!(await iterator.next()).done) { /* drain until the abort settles */ }
   } catch (error) {
     abortError = error
   }
   server.completeOnInterrupt = false
-  check(first.value?.type === 'block-start' && abortError?.code === 'ABORTED',
+  check(abortError?.code === 'ABORTED',
     'a cancel followed by a completed frame still ends as aborted',
-    `-> ${first.value?.type ?? 'no chunk'}, ${abortError?.code ?? 'no error'}`)
+    `-> ${abortError?.code ?? 'no error'}`)
   const state = cancelling.threads.get('session-cancel-complete')
   check(commits === commitsAfterFirst && !server.deleted.includes(oldThread),
     'an aborted replacement does not commit or delete the old thread',
@@ -903,7 +912,8 @@ check(server.threadStarts.length > 0 && server.threadStarts.every(model => model
   const aThread = last()?.threadId
   const persistedAfterFirst = persisted
   server.failTurns = 1
-  const failedKind = await turn(isolated, [user('a1')], 'session-export-a')
+  let failedKind
+  try { failedKind = await turn(isolated, [user('a1')], 'session-export-a') } catch (error) { failedKind = error?.failure?.code === 'SERVER' ? 'error' : error?.code }
   check(failedKind === 'error' && !server.deleted.includes(aThread) && persisted === persistedAfterFirst,
     'a failed replacement keeps the committed old thread',
     `-> ${failedKind}, deleted ${JSON.stringify(server.deleted)}, notifications ${persisted}`)
@@ -917,12 +927,12 @@ check(server.threadStarts.length > 0 && server.threadStarts.every(model => model
     'another session saving does not export the dirty candidate',
     `-> ${JSON.stringify(exported['session-export-a'])}`)
   server.failTurns = 1
-  await turn(isolated, [user('c1')], 'session-export-c')
+  try { await turn(isolated, [user('c1')], 'session-export-c') } catch (error) { if (error?.failure?.code !== 'SERVER') throw error }
   check(isolated.exportBindings()['session-export-c'] === undefined && persisted === persistedAfterFirst + 1,
     'a session that never committed is omitted from unload export',
     `-> ${JSON.stringify(isolated.exportBindings()['session-export-c'])}, notifications ${persisted}`)
   server.failTurns = 1
-  await turn(isolated, [user('c1')], 'session-export-c')
+  try { await turn(isolated, [user('c1')], 'session-export-c') } catch (error) { if (error?.failure?.code !== 'SERVER') throw error }
   check(isolated.exportBindings()['session-export-c'] === undefined && persisted === persistedAfterFirst + 1,
     'consecutive failures never promote a candidate to committed',
     `-> ${JSON.stringify(isolated.exportBindings()['session-export-c'])}, notifications ${persisted}`)

@@ -129,8 +129,10 @@ async function drain(a, extra) {
 }
 
 const defaultAdapter = adapter(undefined)
+const chatAdapter = adapter('chat')
 const agentAdapter = adapter('agent')
-check(defaultAdapter.providerRetryPolicy().maxRetries === 2, 'omitted mode keeps chat retry policy', `-> ${defaultAdapter.providerRetryPolicy().maxRetries}`)
+check(defaultAdapter.providerRetryPolicy().maxRetries === 0, 'omitted mode disables automatic provider retry', `-> ${defaultAdapter.providerRetryPolicy().maxRetries}`)
+check(chatAdapter.providerRetryPolicy().maxRetries === 0, 'explicit chat mode disables automatic provider retry', `-> ${chatAdapter.providerRetryPolicy().maxRetries}`)
 check(agentAdapter.providerRetryPolicy().maxRetries === 0, 'agent mode disables automatic retry', `-> ${agentAdapter.providerRetryPolicy().maxRetries}`)
 {
   const model = { provider: 'codex-cli-agent', id: 'gpt-6.3-astra', name: 'GPT-6.3-Astra' }
@@ -647,7 +649,7 @@ rmSync(bindDir, { recursive: true, force: true })
   const emptyDir = mkdtempSync(join(tmpdir(), 'v020-empty-routes-'))
   process.env.DSH_CODEXCLI_BINDINGS = join(emptyDir, 'bindings.json')
   const getters = {
-    codexBin: { get: () => 'codex' },
+    codexBin: { get: () => join(root, 'probe/scripts/v020-fake-codex.mjs') },
     cwd: { get: () => undefined },
     modelCacheTtlMinutes: { get: () => 60 },
     idleRecycleMinutes: { get: () => 10 },
@@ -698,15 +700,16 @@ rmSync(bindDir, { recursive: true, force: true })
 }
 
 // The reserved Agent id carries Agent semantics even when the profile omits
-// `mode` (schema materializes chat); an explicit non-agent mode is refused.
+// `mode` (the schema keeps an omitted mode undefined); an explicit non-agent
+// mode is refused.
 {
   const { apply, Config } = await import('../../lib/index.js')
   // Exercise the real route schema projection through an in-memory object.
   const projected = Config.dict.routes.inner({ displayName: 'My custom agent' })
-  check(projected.mode === 'chat' && projected.tools === false && projected.serviceTier === 'default',
-  'the route schema alone would materialize an omitted custom Agent mode as chat')
+  check(projected.mode === undefined && projected.tools === false && projected.serviceTier === 'default',
+  'the route schema preserves an omitted custom Agent mode without materializing chat')
 
-  const runCase = async (rawRoutes, resolvedMode = 'chat') => {
+  const runCase = async (rawRoutes, resolvedMode) => {
     const registered = []
     const logs = []
     const disposers = []
@@ -725,7 +728,12 @@ rmSync(bindDir, { recursive: true, force: true })
       injectThirdPartyProfile: { get: () => false },
       refreshToken: { get: () => 0 },
       routes: { get: () => ({
-        'codex-cli-agent': { displayName: rawRoutes['codex-cli-agent'].displayName, mode: resolvedMode, tools: false, serviceTier: 'default' },
+        'codex-cli-agent': {
+          displayName: rawRoutes['codex-cli-agent'].displayName,
+          ...(resolvedMode === undefined ? {} : { mode: resolvedMode }),
+          tools: false,
+          serviceTier: 'default',
+        },
       }) },
       routeDefaultsVersion: { get: () => 3 },
       disabledDefaultRoutes: { get: () => [] },
@@ -774,7 +782,7 @@ rmSync(bindDir, { recursive: true, force: true })
     && implicit.activityInjected,
   'customized reserved Agent without mode still registers as Agent-only and stays out of the catalog',
   JSON.stringify({ error: implicit.error?.message, providers: implicit.registered.map(entry => entry.providers), logs: implicit.logs }))
-  const explicit = await runCase({ 'codex-cli-agent': { displayName: 'Bad explicit chat', mode: 'chat' } })
+  const explicit = await runCase({ 'codex-cli-agent': { displayName: 'Bad explicit chat', mode: 'chat' } }, 'chat')
   check(explicit.error === undefined && explicit.registered.length === 0
     && !explicit.activityInjected
     && explicit.logs.some(line => line.includes('explicit non-agent mode')),

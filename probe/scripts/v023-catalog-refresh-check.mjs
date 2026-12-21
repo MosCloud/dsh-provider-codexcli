@@ -199,5 +199,46 @@ const rejectsServer = async run => { try { await run(); return false } catch (er
   check(Array.isArray(models) && models.length === 0 && ensureCalls === 0, 'Agent listModels returns [] without ensureServer or a catalogue wait', { ensureCalls })
 }
 
+
+// 8S fixed [a]: Work only exposes a and rejects a turn for b before any child
+// request; Agent strictly rejects b and keeps its public catalogue empty.
+{
+  const server = new FakeServer(['a', 'b'])
+  const catalog = new ModelCatalog(() => server, () => 60_000)
+  await catalog.refresh()
+  let ensureCalls = 0
+  const work = makeAdapter(catalog, () => server, { enabledModels: () => ['a'], ensureServer: async () => { ensureCalls += 1; return server } })
+  const listed = await work.listModels('codex-cli-chat')
+  check(listed.map(m => m.id).join() === 'a', 'fixed [a] Work public catalogue exposes only a', listed.map(m => m.id))
+  const beforeCalls = server.calls
+  let workError
+  try {
+    for await (const _chunk of work.stream({
+      provider: 'codex-cli-chat', model: 'b',
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'must not dispatch' }] }],
+    })) { /* refuse */ }
+  } catch (error) { workError = error }
+  check(workError?.code === 'MODEL_UNSUPPORTED' && ensureCalls === 0 && server.calls === beforeCalls,
+    'fixed [a] Work b turn is rejected with zero child requests/turn dispatch', { code: workError?.code, ensureCalls, calls: server.calls - beforeCalls })
+  let agentEnsureCalls = 0
+  let agentTurnStarts = 0
+  const agentServer = {
+    calls: 0,
+    async request(method) {
+      if (method === 'turn/start') agentTurnStarts += 1
+      throw new Error('no child request expected for Agent b')
+    },
+  }
+  const agent = makeAdapter(catalog, () => agentServer, {
+    enabledModels: () => ['a'], ensureServer: async () => { agentEnsureCalls += 1; return agentServer },
+  }, 'agent')
+  let agentError
+  try { await agent.resolveModel('codex-cli-chat', 'b') } catch (error) { agentError = error }
+  check(agentError?.code === 'MODEL_UNSUPPORTED' && agentEnsureCalls === 0 && agentTurnStarts === 0,
+    'fixed [a] Agent b strict resolution rejects with zero child/turn starts', { code: agentError?.code, agentEnsureCalls, agentTurnStarts })
+  check((await agent.listModels('codex-cli-chat')).length === 0 && agentEnsureCalls === 0,
+    'fixed [a] Agent public catalogue stays empty without starting a child')
+}
+
 console.log(failed ? `\n${failed} FAILED` : '\nALL PASS')
 process.exitCode = failed ? 1 : 0

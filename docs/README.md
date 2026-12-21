@@ -8,6 +8,7 @@
 |---|---|---|
 | [`../README.md`](../README.md) / [`../README.en.md`](../README.en.md) | 安装、使用、限制、开发入口 | 面向用户/贡献者，随发布维护 |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | 当前真实代码架构、模块职责、请求/线程/权限边界 | **当前架构的入口** |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) | 新人贡献入口：依赖矩阵、无账号离线复现、构建/检查/交付 | 当前流程页面 |
 | [`MAINTAINER-GUIDE.md`](MAINTAINER-GUIDE.md) | 工程经验、维护原则与常见反模式 | 当前维护实践，供后续开发参考 |
 | [`DETAIL.md`](DETAIL.md) | DSH 插件详情页展示的内容、已知限制与配置 | 随安装包发布 |
 | [`ROADMAP.md`](ROADMAP.md) | 公开的高层计划 | 只放高层目标；不写详细设计或内部状态 |
@@ -41,3 +42,6 @@
    `scripts/verify.mjs` 的 docs 扫描与包形态检查。
 4. 详细版本设计、内部状态与待办清单保存在仓库外的本地开发区，不提交到公开仓库；
    `ROADMAP.md` 只保留高层公开计划。不要新增顶层 `STATUS.md`。
+
+
+- `DETAIL.md` → “Runtime registration metadata (Step 13 / 05d)”：catalog Remote 可选 routeState、运行态/待重载/不可核验展示与帮助规则。

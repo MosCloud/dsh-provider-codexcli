@@ -1,0 +1,245 @@
+{
+  "source": "CodexAppServer + reverse-request-fake-cli actual JSON-RPC frames",
+  "requests": [
+    {
+      "id": 100,
+      "method": "item/commandExecution/requestApproval",
+      "params": {
+        "threadId": "offline",
+        "turnId": "turn",
+        "itemId": "i",
+        "startedAtMs": 12345
+      }
+    },
+    {
+      "id": 101,
+      "method": "item/fileChange/requestApproval",
+      "params": {
+        "threadId": "offline",
+        "turnId": "turn",
+        "itemId": "i",
+        "startedAtMs": 12345
+      }
+    },
+    {
+      "id": 102,
+      "method": "mcpServer/elicitation/request",
+      "params": {
+        "threadId": "offline",
+        "turnId": "turn",
+        "serverName": "TOKEN_SENTINEL",
+        "mode": "openai/form",
+        "message": "synthetic",
+        "requestedSchema": {}
+      }
+    },
+    {
+      "id": 103,
+      "method": "item/tool/call",
+      "params": {
+        "threadId": "offline",
+        "turnId": "turn",
+        "callId": "call",
+        "tool": "TOKEN_SENTINEL",
+        "arguments": {}
+      }
+    },
+    {
+      "id": 104,
+      "method": "applyPatchApproval",
+      "params": {
+        "callId": "call",
+        "conversationId": "TOKEN_SENTINEL",
+        "fileChanges": {}
+      }
+    },
+    {
+      "id": 105,
+      "method": "execCommandApproval",
+      "params": {
+        "callId": "call",
+        "conversationId": "TOKEN_SENTINEL",
+        "command": [
+          "offline"
+        ],
+        "cwd": "/tmp",
+        "parsedCmd": []
+      }
+    },
+    {
+      "id": 106,
+      "method": "item/tool/requestUserInput",
+      "params": {
+        "threadId": "offline",
+        "turnId": "turn",
+        "itemId": "i",
+        "isBlocking": true,
+        "questions": [
+          {
+            "id": "one",
+            "question": "Test?",
+            "header": "Test",
+            "isOther": false,
+            "isSecret": false,
+            "options": null
+          }
+        ]
+      }
+    },
+    {
+      "id": 107,
+      "method": "item/permissions/requestApproval",
+      "params": {
+        "threadId": "offline",
+        "turnId": "turn",
+        "itemId": "i",
+        "startedAtMs": 12345,
+        "cwd": "/tmp",
+        "permissions": {}
+      }
+    },
+    {
+      "id": 108,
+      "method": "account/chatgptAuthTokens/refresh",
+      "params": {
+        "reason": "unauthorized",
+        "previousAccountId": "ACCOUNT_SENTINEL"
+      }
+    },
+    {
+      "id": 109,
+      "method": "attestation/generate",
+      "params": {}
+    },
+    {
+      "id": 110,
+      "method": "unknown/method/extension",
+      "params": {
+        "token": "TOKEN_SENTINEL"
+      }
+    },
+    {
+      "id": 111,
+      "method": "constructor",
+      "params": {
+        "token": "TOKEN_SENTINEL"
+      }
+    },
+    {
+      "id": 112,
+      "method": "__proto__",
+      "params": {
+        "token": "TOKEN_SENTINEL"
+      }
+    }
+  ],
+  "responses": [
+    {
+      "jsonrpc": "2.0",
+      "id": 100,
+      "result": {
+        "decision": "decline"
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "id": 101,
+      "result": {
+        "decision": "decline"
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "id": 102,
+      "result": {
+        "action": "decline"
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "id": 103,
+      "result": {
+        "success": false,
+        "errorMessage": "dynamic tool calls are unsupported by dsh-provider-codexcli"
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "id": 104,
+      "result": {
+        "decision": {
+          "denied": {
+            "rejection": "unsupported"
+          }
+        }
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "id": 105,
+      "result": {
+        "decision": {
+          "denied": {
+            "rejection": "unsupported"
+          }
+        }
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "id": 106,
+      "error": {
+        "code": -32603,
+        "message": "unsupported by dsh-provider-codexcli: item/tool/requestUserInput"
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "id": 107,
+      "error": {
+        "code": -32603,
+        "message": "unsupported by dsh-provider-codexcli: item/permissions/requestApproval"
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "id": 108,
+      "error": {
+        "code": -32603,
+        "message": "unsupported by dsh-provider-codexcli: account/chatgptAuthTokens/refresh"
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "id": 109,
+      "error": {
+        "code": -32603,
+        "message": "unsupported by dsh-provider-codexcli: attestation/generate"
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "id": 110,
+      "error": {
+        "code": -32603,
+        "message": "unsupported reverse request method"
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "id": 111,
+      "error": {
+        "code": -32603,
+        "message": "unsupported reverse request method"
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "id": 112,
+      "error": {
+        "code": -32603,
+        "message": "unsupported reverse request method"
+      }
+    }
+  ]
+}
