@@ -295,8 +295,19 @@ route:
 
 The v0.2.3 settings page is a single-column **Flat Ledger**. There is no Save, Revert or
 form-wide draft state: Profile and model switches commit on click through the Host settings
-service; the CLI text is a local draft that commits on Enter or blur, and a typing pause
-alone writes nothing. Profile shows its own pending state and each field keeps localized
+service; the CLI text is a local draft that normally commits on Enter or blur, and a typing
+pause alone writes nothing. After an explicit conflict/dependent rejection the draft is kept
+with its own input (including an empty string) and an error while the Host keeps its value;
+ordinary blur no longer writes that unconfirmed draft, and an explicit Enter or a new edit
+is required before it can be submitted again. A queued CLI successor waits for its direct
+predecessor's confirmed write; explicit rejection or an external same-field reversion cancels
+dependents instead of silently overwriting. Old success ACKs may confirm a predecessor without
+replacing a newer visible snapshot, but only when the confirmed CLI state still matches the
+latest trusted state (unrelated field changes are allowed). Revocation invalidates older
+describes/retries/ACKs; a later trusted writable snapshot may authorize new work without
+reviving old intents. A plain same-value version conflict may display convergence without a
+write error only for Profile/models or genuine CLI inheritance with no dependent; explicit
+`base-value`, rejected/forbidden and validation failures still show their error. Profile shows its own pending state and each field keeps localized
 errors/retries separate; model switches paint the persisted snapshot (never held/lifted or
 optimistic state), serialize intents through the controller, disable while a model write is
 pending, and use a desired-state idempotent activation derived from the painted switch. A

@@ -346,6 +346,8 @@ interface Intent {
   baseline: unknown
   readonly proof?: ModelToggleProof
   attempted?: boolean
+  status: 'pending' | 'confirmed' | 'rejected' | 'cancelled' | 'converged'
+  readonly predecessor?: Intent
 }
 interface RetryRecord { readonly target: unknown; readonly baseline: unknown; readonly proof?: ModelToggleProof }
 
@@ -444,6 +446,11 @@ export class SettingsController {
   private disposed = false
   private cliDraftValue: string | undefined
   private cliBase: string | null | undefined
+  private cliDraftPredecessor: Intent | null | undefined
+  private cliEventSinceEnqueue = false
+  private cliNeedsReconfirm = false
+  private cliDraftCommitted = false
+  private authEpoch = 0
   private readonly now: () => number
 
   constructor(private readonly host: SettingsHost, private readonly options: ControllerOptions) {
@@ -486,7 +493,10 @@ export class SettingsController {
   acceptExternal(snapshot: SettingsSnapshot): void {
     if (this.disposed || this.snapshot === undefined || !this.admit(snapshot, true)) return
     const old = this.snapshot
+    if (old.writable !== snapshot.writable) this.authEpoch += 1
     this.snapshot = snapshot
+    const cliChanged = !same('cli', cliStateKey(old), cliStateKey(snapshot))
+    if (this.pending.cli === true && cliChanged) this.cliEventSinceEnqueue = true
     const preserveCliRestore = this.pendingCliRestoreEvidence(snapshot)
     this.invalidateStaleRetries(snapshot)
     if (!snapshot.writable) {
@@ -509,14 +519,13 @@ export class SettingsController {
         // document-updated is current-state evidence, not an unset success ACK.
         // Keep this same restore intent pending/generation; the ACK, retry or
         // final readback decides whether it settles, conflicts or cancels.
-        // A draft typed while the restore is in flight belongs to this newer state.
-        if (this.cliDraftValue !== undefined) this.cliBase = cliStateKey(snapshot)
+        // Never advance a formed draft's baseline or its predecessor dependency
+        // from an unconfirmed event.
       } else if (field === 'cli' && active !== undefined
         && targetMatches(snapshot, 'cli', active.target, active.attempted === true)) {
         // Event for our own in-flight write may precede its ACK even when a newer
         // CLI intent is already queued (generation has advanced). Keep the newer
-        // final optimistic intent/pending, and move a visible draft to this baseline.
-        if (this.cliDraftValue !== undefined) this.cliBase = cliStateKey(snapshot)
+        // final optimistic intent/pending and the draft's original dependency.
         this.clearError(field)
       } else if (field !== 'cli' && active !== undefined && same(field, active.target, remote)) {
         // Event for our own in-flight non-CLI write may precede its ACK.
@@ -525,11 +534,16 @@ export class SettingsController {
         active !== undefined && active.generation === this.generation[field] && same(field, active.target, target) && active.attempted === true)) {
         this.cancelDependents(field); this.clearError(field)
       } else {
+        if (field === 'cli') {
+          for (const queued of this.queue) if (queued.field === 'cli') queued.status = 'cancelled'
+          for (let i = this.queue.length - 1; i >= 0; i -= 1) if (this.queue[i]!.field === 'cli') this.queue.splice(i, 1)
+          this.clearCliDraft()
+        }
         this.cancelDependents(field); this.setError(field, 'external-edit')
       }
     }
-    if (this.cliDraftValue !== undefined && !this.pending.cli && !same('cli', cliStateKey(old), cliStateKey(snapshot))) {
-      this.cliDraftValue = undefined; this.cliBase = undefined
+    if (this.cliDraftValue !== undefined && !this.pending.cli && cliChanged) {
+      this.clearCliDraft()
       this.setError('cli', 'external-edit')
     }
     this.notify()
@@ -566,9 +580,19 @@ export class SettingsController {
     }
   }
   private cancelForReadonly(): void {
+    for (const intent of this.queue) if (intent.status === 'pending') intent.status = 'cancelled'
     this.queue.length = 0
+    if (this.activeIntent?.status === 'pending') this.activeIntent.status = 'cancelled'
     for (const field of Object.keys(this.optimistic) as EditableField[]) this.cancelDependents(field)
-    this.cliDraftValue = undefined; this.cliBase = undefined
+    this.clearCliDraft()
+    this.cliEventSinceEnqueue = false
+  }
+  /** Internal trusted readback: apply the same authorization transition as an event. */
+  private observeSnapshot(snapshot: SettingsSnapshot): boolean {
+    if (this.snapshot !== undefined && this.snapshot.writable !== snapshot.writable) this.authEpoch += 1
+    this.snapshot = snapshot
+    if (!snapshot.writable) { this.cancelForReadonly(); return false }
+    return true
   }
 
   // --- UI-facing intents -------------------------------------------------
@@ -686,23 +710,39 @@ export class SettingsController {
   }
   editCli(text: string): void {
     if (this.disposed || this.status !== 'ready' || !this.snapshot?.writable) return
-    if (this.cliDraftValue === undefined) this.cliBase = this.snapshot === undefined ? undefined : cliStateKey(this.snapshot)
+    if (this.cliDraftValue === undefined) {
+      this.cliBase = this.snapshot === undefined ? undefined : cliStateKey(this.snapshot)
+      if (this.pending.cli === true) this.cliDraftPredecessor = this.cliEventSinceEnqueue ? null : this.latestPendingCliIntent()
+      else this.cliDraftPredecessor = undefined
+      this.cliDraftCommitted = false
+      this.cliNeedsReconfirm = false
+    } else if (this.cliDraftValue !== text && this.cliDraftCommitted) {
+      // A new draft after the previous text was already committed is a fresh
+      // intent; continuing to edit the same uncommitted draft keeps its origin.
+      if (this.pending.cli === true) this.cliDraftPredecessor = this.cliEventSinceEnqueue ? null : this.latestPendingCliIntent()
+      else this.cliDraftPredecessor = undefined
+      this.cliDraftCommitted = false
+      this.cliNeedsReconfirm = false
+    } else if (this.cliDraftValue !== text && this.cliNeedsReconfirm) {
+      this.cliNeedsReconfirm = false
+    }
     this.cliDraftValue = text; this.notify()
   }
-  commitCli(): void {
+  commitCli(explicit = true): void {
     if (this.cliDraftValue === undefined || this.snapshot === undefined) return
+    if (this.cliNeedsReconfirm && !explicit) return
     const target = this.cliDraftValue.trim()
-    if (this.cliBase !== undefined && !same('cli', cliStateKey(this.snapshot), this.cliBase)
+    if (this.pending.cli !== true && this.cliBase !== undefined && !same('cli', cliStateKey(this.snapshot), this.cliBase)
       && !targetMatches(this.snapshot, 'cli', target)) {
-      this.cliDraftValue = undefined; this.cliBase = undefined; this.setError('cli', 'external-edit'); this.notify(); return
+      this.clearCliDraft(); this.setError('cli', 'external-edit'); this.notify(); return
     }
-    if (targetMatches(this.snapshot, 'cli', target) && !this.pending.cli) { this.cliDraftValue = undefined; this.cliBase = undefined; this.notify(); return }
+    if (targetMatches(this.snapshot, 'cli', target) && !this.pending.cli) { this.clearCliDraft(); this.notify(); return }
     this.enqueue('cli', target)
   }
   /** Restore inheritance explicitly via unset, distinct from an empty string override. */
   restoreCliInherited(): void {
     if (this.disposed || this.status !== 'ready' || !this.snapshot?.writable) return
-    this.cliDraftValue = undefined; this.cliBase = undefined
+    this.clearCliDraft()
     this.enqueue('cli', null)
   }
   retry(field: EditableField): void {
@@ -846,9 +886,17 @@ export class SettingsController {
       if (!target.some(id => catalog.includes(id))) { this.setError('models', 'no-confirmed-model'); this.notify(); return }
     }
     if (this.pending[field] && same(field, target, this.optimistic[field])) return
-    if (field === 'cli' && this.cliBase !== undefined && !same('cli', cliStateKey(this.snapshot), this.cliBase)
+    if (field === 'cli' && this.pending.cli !== true && this.cliBase !== undefined && !same('cli', cliStateKey(this.snapshot), this.cliBase)
       && !targetMatches(this.snapshot, 'cli', target)) {
-      this.cliDraftValue = undefined; this.cliBase = undefined; this.setError('cli', 'external-edit'); this.notify(); return
+      this.clearCliDraft(); this.setError('cli', 'external-edit'); this.notify(); return
+    }
+    let predecessor: Intent | undefined
+    if (field === 'cli') {
+      if (this.cliDraftValue !== undefined && this.cliDraftPredecessor !== undefined) {
+        predecessor = this.cliDraftPredecessor === null ? undefined : this.cliDraftPredecessor
+      } else {
+        predecessor = this.latestPendingCliIntent()
+      }
     }
     const baseGeneration = this.generation[field] ?? 0
     const baseline = baselineOverride === undefined ? (field === 'cli' ? cliStateKey(this.snapshot!) : this.effective(field)) : clone(baselineOverride)
@@ -856,7 +904,9 @@ export class SettingsController {
     const generation = this.generation[field]!
     this.optimistic[field] = clone(target); this.pending[field] = true; this.clearError(field)
     const savedProof = proof === undefined ? undefined : clone(proof)
-    this.queue.push({ field, sequence: ++this.nextSequence, generation, baseGeneration, target: clone(target), baseline: clone(baseline), ...(savedProof === undefined ? {} : { proof: savedProof }) })
+    if (field === 'cli') this.cliEventSinceEnqueue = false
+    if (field === 'cli' && this.cliDraftValue !== undefined) this.cliDraftCommitted = true
+    this.queue.push({ field, sequence: ++this.nextSequence, generation, baseGeneration, target: clone(target), baseline: clone(baseline), status: 'pending', ...(predecessor === undefined ? {} : { predecessor }), ...(savedProof === undefined ? {} : { proof: savedProof }) })
     this.kick(); this.notify()
   }
   private kick(): void {
@@ -885,21 +935,23 @@ export class SettingsController {
   }
   private eligible(intent: Intent): boolean {
     if (this.deferred.has(intent.field)) return false
+    if (intent.field === 'cli' && intent.predecessor !== undefined && intent.predecessor.status !== 'confirmed') return false
     return this.pendingExclusives === 0 || this.exclusiveBarrier === undefined || intent.sequence <= this.exclusiveBarrier
   }
   private async flush(intent: Intent): Promise<void> {
     const { field, generation, target } = intent
     const epoch = this.epochValue
+    const authEpoch = this.authEpoch
     this.activeIntent = intent
     try {
-    if (this.failedUpTo[field] !== undefined && intent.baseGeneration <= this.failedUpTo[field]!) return
+    if (field !== 'cli' && this.failedUpTo[field] !== undefined && intent.baseGeneration <= this.failedUpTo[field]!) return
     let reply: DescribeResult
     try { reply = await this.host.describe() } catch { reply = { ok: false } }
-    if (this.disposed || this.epochValue !== epoch) return
+    if (this.disposed || this.epochValue !== epoch || authEpoch !== this.authEpoch) return
     if (!reply.ok || !this.admit(reply.value)) { this.reject(field, intent, 'describe-failed'); return }
-    this.snapshot = reply.value
     this.invalidateStaleRetries(reply.value)
-    if (!reply.value.writable) { this.reject(field, intent, 'readonly'); return }
+    if (!this.observeSnapshot(reply.value)) { this.reject(field, intent, 'readonly'); return }
+    if (authEpoch !== this.authEpoch) return
     if (targetMatches(reply.value, field, target)) { this.settle(field, intent); return }
     if (field === 'models') {
       const internal = validateCatalogToggleProof(this.catalogInfo(), reply.value, Array.isArray(target) ? target as string[] : [], intent.baseline, intent.proof)
@@ -912,7 +964,7 @@ export class SettingsController {
         let live: boolean | string
         try { live = await this.options.validateModelsAsync(reply.value, Array.isArray(target) ? target as string[] : [], intent.baseline, intent.proof) }
         catch { live = 'models-context-changed' }
-        if (this.disposed || this.epochValue !== epoch) return
+        if (this.disposed || this.epochValue !== epoch || authEpoch !== this.authEpoch) return
         if (live !== true) { this.reject(field, intent, typeof live === 'string' ? live : 'models-context-changed'); return }
       }
     }
@@ -938,15 +990,21 @@ export class SettingsController {
     let result: MutateResult
     try { result = await this.host.mutate(this.options.ns, opsOf(field, target), reply.value.revision) }
     catch { result = { ok: false, error: { code: 'transport/unknown' } } }
-    if (this.disposed || this.epochValue !== epoch) return
+    if (this.disposed || this.epochValue !== epoch || authEpoch !== this.authEpoch) return
     if (result.ok) {
+      const ackMatches = targetMatches(result.value, field, target, true)
+      if (field === 'cli') {
+        if (!ackMatches) { this.reject(field, intent, 'unexpected-response'); return }
+        this.settleCliAck(intent, result.value)
+        return
+      }
       if (!this.admit(result.value)) {
         if (this.generation[field] === generation) this.reject(field, intent, 'stale-response')
         return
       }
       this.snapshot = result.value
       this.invalidateStaleRetries(result.value)
-      if (!targetMatches(result.value, field, target, true)) {
+      if (!ackMatches) {
         this.reject(field, intent, 'unexpected-response'); return
       }
       this.settle(field, intent, true)
@@ -956,24 +1014,29 @@ export class SettingsController {
     if (code === 'settings/rejected') {
       this.reject(field, intent, 'settings/rejected', result.error?.message); return
     }
-    // Only settings/rejected proves the Host did not apply the write. Carrier
-    // failures (gateway/internal), thrown transports, malformed success-shaped
-    // ACKs and conflicts must all be reconciled against a fresh describe first.
+    // Explicit rejection codes (rejected/missing-namespace/invalid-revision/
+    // forbidden, and conflict after its readback) never confirm a write. Carrier
+    // failures (gateway/internal), thrown transports and malformed success-shaped
+    // ACKs are reconciled against a fresh describe first.
     const definiteReject = code === 'settings/missing-namespace' || code === 'settings/invalid-revision' || code === 'settings/forbidden'
     if (definiteReject) { this.reject(field, intent, code as string); return }
     {
       let check: DescribeResult
       try { check = await this.host.describe() } catch { check = { ok: false } }
-      if (this.disposed || this.epochValue !== epoch) return
+      if (this.disposed || this.epochValue !== epoch || authEpoch !== this.authEpoch) return
       if (!check.ok || !this.admit(check.value)) { this.reject(field, intent, 'uncertain'); return }
-      this.snapshot = check.value
       this.invalidateStaleRetries(check.value)
+      if (!this.observeSnapshot(check.value)) { this.reject(field, intent, 'readonly'); return }
+      if (authEpoch !== this.authEpoch) return
       if (targetMatches(check.value, field, target, true)) {
         // An explicit conflict never proves this write succeeded, even if a fresh
         // readback (possibly written by another client) now equals our target.
         // Only unknown/lost ACKs or non-conflict carrier failures may reconcile
-        // a sufficiently changed field as our applied write.
+        // a sufficiently changed field as our applied write. A single plain
+        // same-value conflict may still settle visually through canConvergeByOther
+        // without confirming or authorizing any successor.
         if (!explicitWriteReject(code) && writeChangedState(check.value)) { this.settle(field, intent, true); return }
+        if (this.canConvergeByOther(field, intent, code, check.value)) { this.settleConverged(field, intent); return }
         this.reject(field, intent, code === 'settings/conflict' ? 'conflict' : 'uncertain'); return
       }
       if (code !== 'settings/conflict' || this.generation[field] !== generation
@@ -993,30 +1056,41 @@ export class SettingsController {
           let live: boolean | string
           try { live = await this.options.validateModelsAsync(check.value, Array.isArray(target) ? target as string[] : [], intent.baseline, intent.proof) }
           catch { live = 'models-context-changed' }
-          if (this.disposed || this.epochValue !== epoch) return
+          if (this.disposed || this.epochValue !== epoch || authEpoch !== this.authEpoch) return
           if (live !== true) { this.reject(field, intent, typeof live === 'string' ? live : 'models-context-changed'); return }
         }
       }
       let retried: MutateResult
       try { retried = await this.host.mutate(this.options.ns, opsOf(field, target), check.value.revision) }
       catch { retried = { ok: false, error: { code: 'transport/unknown' } } }
-      if (this.disposed || this.epochValue !== epoch) return
-      if (retried.ok && this.admit(retried.value) && targetMatches(retried.value, field, target, true)) {
-        this.snapshot = retried.value; this.invalidateStaleRetries(retried.value)
-        this.settle(field, intent, true)
-        return
+      if (this.disposed || this.epochValue !== epoch || authEpoch !== this.authEpoch) return
+      if (retried.ok) {
+        const ackMatches = targetMatches(retried.value, field, target, true)
+        if (field === 'cli') {
+          if (ackMatches) {
+            this.settleCliAck(intent, retried.value)
+            return
+          }
+        } else if (this.admit(retried.value) && ackMatches) {
+          this.snapshot = retried.value; this.invalidateStaleRetries(retried.value)
+          this.settle(field, intent, true)
+          return
+        }
       }
       // Every retry attempt shares the same unknown-outcome reconciliation path.
       let finalCheck: DescribeResult
       try { finalCheck = await this.host.describe() } catch { finalCheck = { ok: false } }
-      if (this.disposed || this.epochValue !== epoch) return
+      if (this.disposed || this.epochValue !== epoch || authEpoch !== this.authEpoch) return
       const retryCode = retried.ok ? 'uncertain' : ((retried as { readonly error?: { readonly code?: string } }).error?.code ?? 'uncertain')
       if (finalCheck.ok && this.admit(finalCheck.value)) {
-        this.snapshot = finalCheck.value; this.invalidateStaleRetries(finalCheck.value)
+        this.invalidateStaleRetries(finalCheck.value)
+        if (!this.observeSnapshot(finalCheck.value)) { this.reject(field, intent, 'readonly'); return }
+        if (authEpoch !== this.authEpoch) return
         if (!explicitWriteReject(retryCode) && targetMatches(finalCheck.value, field, target, true) && writeChangedState(finalCheck.value)) {
           this.settle(field, intent, true)
           return
         }
+        if (this.canConvergeByOther(field, intent, retryCode, finalCheck.value)) { this.settleConverged(field, intent); return }
       }
       this.reject(field, intent, retryCode === 'settings/conflict' ? 'conflict'
         : retryCode === 'settings/rejected' || retryCode === 'settings/forbidden' || retryCode === 'settings/missing-namespace' || retryCode === 'settings/invalid-revision' ? retryCode : 'uncertain'); return
@@ -1027,41 +1101,140 @@ export class SettingsController {
       if (this.activeIntent === intent) this.activeIntent = undefined
     }
   }
-  private advanceQueuedCliBaseline(snapshot: SettingsSnapshot): void {
-    const key = cliStateKey(snapshot)
-    for (const queued of this.queue) {
-      if (queued.field === 'cli') queued.baseline = key
+  private clearCliDraft(): void {
+    this.cliDraftValue = undefined
+    this.cliBase = undefined
+    this.cliDraftPredecessor = undefined
+    this.cliNeedsReconfirm = false
+    this.cliDraftCommitted = false
+  }
+  private latestPendingCliIntent(): Intent | undefined {
+    const candidates: Intent[] = []
+    if (this.activeIntent?.field === 'cli' && this.activeIntent.status === 'pending') candidates.push(this.activeIntent)
+    for (const queued of this.queue) if (queued.field === 'cli' && queued.status === 'pending') candidates.push(queued)
+    return candidates.sort((left, right) => right.sequence - left.sequence)[0]
+  }
+  private collectCliDependents(root: Intent): Intent[] {
+    const result: Intent[] = []
+    const stack: Intent[] = [root]
+    while (stack.length > 0) {
+      const current = stack.pop()!
+      for (const queued of this.queue) {
+        if (queued.field === 'cli' && queued.predecessor === current && !result.includes(queued)) { result.push(queued); stack.push(queued) }
+      }
     }
-    for (const field of Object.keys(this.retryTargets) as EditableField[]) {
-      if (field !== 'cli') continue
-      const retry = this.retryTargets[field]
-      if (retry !== undefined) this.retryTargets[field] = { ...retry, baseline: key }
+    return result
+  }
+  /** A rejected/unconfirmed CLI intent cancels only its transitive dependents. */
+  private failCliIntent(intent: Intent, code: string): void {
+    const explicit = code === 'conflict' || code === 'settings/conflict' || code === 'settings/rejected'
+      || code === 'settings/forbidden' || code === 'settings/missing-namespace' || code === 'settings/invalid-revision'
+    const previousError = this.errors.cli?.code
+    intent.status = 'rejected'
+    const dependents = this.collectCliDependents(intent)
+    const dependentOnStaleBaseline = dependents.some(dependent => dependent.field === 'cli'
+      && this.snapshot !== undefined && !same('cli', dependent.baseline, cliStateKey(this.snapshot)))
+    for (const dependent of dependents) {
+      dependent.status = 'cancelled'
+      const index = this.queue.indexOf(dependent)
+      if (index >= 0) this.queue.splice(index, 1)
     }
+    // Independent intents that do not descend from this one keep their pending
+    // state and generation; only the last pending CLI intent owns those fields.
+    const surviving = this.queue.some(queued => queued.field === 'cli' && queued.status === 'pending')
+    if (!surviving) {
+      this.failedUpTo.cli = Math.max(this.failedUpTo.cli ?? 0, this.generation.cli ?? 0)
+      delete this.optimistic.cli; delete this.pending.cli
+      this.generation.cli = (this.generation.cli ?? 0) + 1
+    }
+    this.setError('cli', explicit && (previousError === 'external-edit' || (code === 'conflict' && dependentOnStaleBaseline)) ? 'external-edit' : code)
+    if (explicit) {
+      this.cliDraftPredecessor = undefined
+      this.cliDraftCommitted = false
+      this.cliNeedsReconfirm = this.cliDraftValue !== undefined
+      this.cliBase = this.snapshot === undefined ? undefined : cliStateKey(this.snapshot)
+    } else this.clearCliDraft()
+  }
+  private settleConverged(field: EditableField, intent: Intent): void {
+    if (this.generation[field] !== intent.generation) return
+    intent.status = 'converged'
+    delete this.optimistic[field]; delete this.pending[field]; this.clearError(field)
+    if (field === 'cli') this.cliBase = this.snapshot === undefined ? undefined : cliStateKey(this.snapshot)
+  }
+  /** First write and conflict retry share the exact same CLI confirmation rule. */
+  private settleCliAck(intent: Intent, ack: SettingsSnapshot): void {
+    if (!targetMatches(ack, 'cli', intent.target, true)) { this.reject('cli', intent, 'unexpected-response'); return }
+    if (!ack.writable) { this.observeSnapshot(ack); this.reject('cli', intent, 'readonly'); return }
+    if (this.admit(ack)) { this.snapshot = ack; this.invalidateStaleRetries(ack) }
+    if (this.snapshot === undefined || cliStateKey(this.snapshot) !== cliStateKey(ack)) { this.failCliIntent(intent, 'external-edit'); return }
+    this.settle('cli', intent, true)
+  }
+  /**
+   * A plain version conflict may display the already-reached target as settled
+   * for a single intent with no dependent. This is NOT write confirmation and
+   * never advances a queue baseline.
+   */
+  private canConvergeByOther(field: EditableField, intent: Intent, code: string | undefined, snapshot: SettingsSnapshot): boolean {
+    if (code !== 'settings/conflict') return false
+    if (this.generation[field] !== intent.generation) return false
+    if (this.queue.some(queued => queued.field === field)) return false
+    if (!targetMatches(snapshot, field, intent.target, true)) return false
+    const baseline = field === 'cli' ? cliStateKey(snapshot) : valueOf(snapshot, field)
+    if (same(field, intent.baseline, baseline)) return false
+    if (field === 'cli') {
+      if (intent.target !== null || this.cliDraftValue !== undefined) return false
+      return cliRestoreKind(snapshot) === 'inherited'
+    }
+    return true
   }
   private settle(field: EditableField, intent: Intent, confirmedWrite = false): void {
-    if (this.generation[field] !== intent.generation) {
-      // An older CLI write can be confirmed after a newer CLI intent was queued.
-      // Only an actually dispatched write with ACK/field-change confirmation may
-      // advance the queue baseline; a pre-write no-op (for example an external
-      // writer already reached the active target) must not authorize queued work.
-      // Never clear the newer intent's optimistic/pending/error state here.
-      if (field === 'cli' && confirmedWrite && intent.attempted === true && this.snapshot !== undefined) {
-        this.cliBase = cliStateKey(this.snapshot)
-        this.advanceQueuedCliBaseline(this.snapshot)
+    if (field === 'cli') {
+      if (!confirmedWrite) {
+        if (this.generation.cli !== intent.generation) { this.failCliIntent(intent, 'external-edit'); return }
+        if (intent.status === 'pending') intent.status = 'converged'
+        delete this.optimistic.cli; delete this.pending.cli; this.clearError('cli')
+        this.cliBase = this.snapshot === undefined ? undefined : cliStateKey(this.snapshot)
+        if (this.cliDraftValue !== undefined && intent.target !== null && this.cliDraftValue.trim() === String(intent.target)) this.clearCliDraft()
+        // A draft that was never committed but was bound to this unconfirmed
+        // predecessor must not keep a dead dependency. Keep it visible, require
+        // an explicit reconfirmation, and allow that action to dispatch later.
+        else if (this.cliDraftValue !== undefined && this.cliDraftPredecessor === intent) {
+          this.cliDraftPredecessor = undefined
+          this.cliDraftCommitted = false
+          this.cliNeedsReconfirm = true
+          this.setError('cli', 'external-edit')
+        }
+        return
       }
+      if (this.snapshot === undefined) return
+      const latest = this.snapshot
+      if (!targetMatches(latest, 'cli', intent.target, true)) { this.failCliIntent(intent, 'external-edit'); return }
+      intent.status = 'confirmed'
+      const key = cliStateKey(latest)
+      this.cliBase = key
+      // Only direct dependents of this confirmed intent advance. A->B->C must
+      // wait for B's own confirmation before C becomes eligible.
+      for (const queued of this.queue) if (queued.field === 'cli' && queued.predecessor === intent) queued.baseline = key
+      if (this.generation.cli !== intent.generation) return
+      delete this.optimistic.cli; delete this.pending.cli; this.clearError('cli')
+      if (this.cliDraftValue !== undefined && intent.target !== null && this.cliDraftValue.trim() === String(intent.target)) this.clearCliDraft()
+      else if (this.cliDraftValue !== undefined) this.cliBase = key
       return
     }
-    if (field === 'cli') {
-      if (this.snapshot !== undefined) this.advanceQueuedCliBaseline(this.snapshot)
-      this.cliBase = this.snapshot === undefined ? undefined : cliStateKey(this.snapshot)
-    }
+    if (this.generation[field] !== intent.generation) return
+    if (intent.status === 'pending') intent.status = 'confirmed'
     delete this.optimistic[field]; delete this.pending[field]; this.clearError(field)
-    if (field === 'cli') {
-      if (this.cliDraftValue !== undefined && intent.target !== null && this.cliDraftValue.trim() === String(intent.target)) { this.cliDraftValue = undefined; this.cliBase = undefined }
-      else this.cliBase = this.snapshot === undefined ? undefined : cliStateKey(this.snapshot)
-    }
   }
   private reject(field: EditableField, intent: Intent, code: string, detail?: string): void {
+    if (field === 'cli') {
+      const mapped = code === 'settings/conflict' ? 'conflict' : code
+      const retryable = mapped === 'settings/rejected' && this.snapshot !== undefined
+        && same('cli', intent.baseline, cliStateKey(this.snapshot)) && !targetMatches(this.snapshot, 'cli', intent.target, true)
+      this.failCliIntent(intent, mapped)
+      if (retryable) this.retryTargets.cli = { target: clone(intent.target), baseline: clone(intent.baseline) }
+      this.notify()
+      return
+    }
     if (this.generation[field] !== intent.generation) {
       if (field === 'models') { this.cancelDependents(field); this.setError(field, 'dependent-cancelled', code); this.notify() }
       return
@@ -1069,11 +1242,10 @@ export class SettingsController {
     this.cancelDependents(field)
     this.setError(field, code, detail)
     if (code === 'settings/rejected' && this.snapshot !== undefined
-      && (field === 'cli' ? same('cli', intent.baseline, cliStateKey(this.snapshot)) : same(field, intent.baseline, valueOf(this.snapshot, field)))
+      && same(field, intent.baseline, valueOf(this.snapshot, field))
       && !targetMatches(this.snapshot, field, intent.target, true)) {
       this.retryTargets[field] = { target: clone(intent.target), baseline: clone(intent.baseline), ...(intent.proof === undefined ? {} : { proof: clone(intent.proof) }) }
     }
-    if (field === 'cli' && this.cliDraftValue !== undefined && intent.target !== null && this.cliDraftValue.trim() === String(intent.target)) { this.cliDraftValue = undefined; this.cliBase = undefined }
     this.notify()
   }
 }

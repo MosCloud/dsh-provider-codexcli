@@ -18,28 +18,37 @@ const PREAMBLE = 16
 /** The header object of an archive, or `undefined` when the file is not one. */
 function headerOf(archive) {
   const bytes = readFileSync(archive)
-  if (bytes.length < PREAMBLE + 4) return undefined
-  const start = PREAMBLE
-  const pickleSize = bytes.readUInt32LE(4)
+  if (bytes.length < PREAMBLE) return undefined
+  const sizePickle = bytes.readUInt32LE(0)
+  const headerPickleSize = bytes.readUInt32LE(4)
+  const innerPayloadSize = bytes.readUInt32LE(8)
   const declaredStringLength = bytes.readUInt32LE(12)
   let base
-  if (pickleSize === 0) {
-    // Legacy simplified fixtures wrote only the JSON length at offset 12.
-    base = start + declaredStringLength
+  if (sizePickle === 0 && headerPickleSize === 0 && innerPayloadSize === 0) {
+    // Legacy simplified fixtures wrote only the JSON length at offset 12 and
+    // left the first three uint32 fields zero. All structural fields must be
+    // zero; a damaged standard header must not silently downgrade to this path.
+    base = PREAMBLE + declaredStringLength
+    if (base > bytes.length) return undefined
   } else {
-    // Chromium Pickle: offset 4 is the complete header-pickle size starting at
-    // offset 8 (including alignment padding after the JSON string).
-    if (pickleSize < 8) return undefined
-    base = 8 + pickleSize
+    // Standard Chromium Pickle ASAR layout:
+    //   offset 0: payload size of the outer size pickle (4)
+    //   offset 4: complete header pickle size H starting at offset 8
+    //   offset 8: inner payload size P
+    //   offset 12: unpadded JSON byte length L
+    // H = 8 + align4(L), P = H - 4 = 4 + align4(L), dataStart = 8 + H.
+    if (sizePickle !== 4) return undefined
+    const aligned = Math.ceil(declaredStringLength / 4) * 4
+    if (!Number.isSafeInteger(aligned)) return undefined
+    if (headerPickleSize !== 8 + aligned || innerPayloadSize !== 4 + aligned) return undefined
+    base = 8 + headerPickleSize
+    if (base !== PREAMBLE + aligned || base > bytes.length) return undefined
   }
-  if (base < start || base > bytes.length || declaredStringLength > base - start) return undefined
-  let textEnd = base
-  while (textEnd > start && bytes[textEnd - 1] <= 0x20) textEnd -= 1
-  try {
-    return { tree: JSON.parse(bytes.subarray(start, textEnd).toString('utf8')), base, bytes }
-  } catch {
-    return undefined
-  }
+  const textEnd = PREAMBLE + declaredStringLength
+  if (textEnd > base || textEnd > bytes.length) return undefined
+  let tree
+  try { tree = JSON.parse(bytes.subarray(PREAMBLE, textEnd).toString('utf8')) } catch { return undefined }
+  return { tree, base, bytes }
 }
 
 /** Walk the header tree to the node for `path` (relative, `/`-separated). */

@@ -138,12 +138,16 @@ try {
       let conflictMutates = 0
       const codes = []
       const events = []
+      const mutations = []
+      const externalDeliveries = []
+      let acceptExternalCalls = 0
       let conflictCtl, conflictHost, off, releaseEvents
       const eventGate = delivery === 'ACK-before-event' ? new Promise(resolve => { releaseEvents = resolve }) : Promise.resolve()
       const conflictFace = {
         async describe() { const d = await reader.describe(); const view = Array.isArray(d) ? { writable: true, namespaces: d } : (d?.namespaces ? d : { writable: true, namespaces: d?.value?.namespaces ?? [] }); return { ok: true, value: view } },
         async mutate(ns, ops, rev) {
           conflictMutates += 1
+          mutations.push({ ns, opsLength: ops.length, op: ops[0]?.op, path: Array.isArray(ops[0]?.path) ? [...ops[0].path] : [], expectedRevision: rev })
           const current = await row()
           const concurrent = retry && conflictMutates === 1
             ? [{ op: 'set', path: ['models'], value: ['b'] }]
@@ -162,40 +166,70 @@ try {
       conflictHost = createSettingsHost(conflictFace, id)
       conflictCtl = new SettingsController(conflictHost, { ns: id })
       await conflictCtl.start()
+      const realAcceptExternal = conflictCtl.acceptExternal.bind(conflictCtl)
+      conflictCtl.acceptExternal = snapshot => {
+        acceptExternalCalls += 1
+        const before = conflictCtl.getState()
+        realAcceptExternal(snapshot)
+        const after = conflictCtl.getState()
+        externalDeliveries.push({
+          deliveredRevision: snapshot.revision,
+          beforeRevision: before.snapshot?.revision,
+          afterRevision: after.snapshot?.revision,
+          afterKind: after.snapshot === undefined ? undefined : cliRestoreKind(after.snapshot),
+          afterOrigin: after.snapshot?.cliOrigin,
+          afterWritable: after.snapshot?.writable,
+          afterValue: after.snapshot?.value?.codexBin,
+          pendingAfter: after.pending.cli === true,
+          errorAfter: after.errors.cli?.code,
+        })
+      }
       if (delivery !== 'no-event') off = ctx.on('settings/document-updated', async (ns, rev) => {
         if (ns !== id) return
         events.push(['event', rev])
         await eventGate
         const pulled = await conflictHost.describe()
         if (pulled.ok) {
+          events.push(['pulled', pulled.value.revision])
           conflictCtl.acceptExternal(pulled.value)
-          events.push(['admitted', pulled.value.revision, conflictCtl.getState().pending.cli === true, cliRestoreKind(pulled.value)])
         }
       })
       conflictCtl.restoreCliInherited(); await conflictCtl.whenIdle()
       if (delivery === 'ACK-before-event') {
         const captured = await waitUntil(() => events.some(item => item[0] === 'event'))
-        releaseEvents(); await waitUntil(() => events.filter(item => item[0] === 'admitted').length >= events.filter(item => item[0] === 'event').length)
-        check(captured, `B5 real retry=${retry} ACK-before-event captured host update for deferred delivery`, JSON.stringify({ events }))
+        releaseEvents()
+        const delivered = await waitUntil(() => externalDeliveries.length >= (retry ? 2 : 1))
+        check(captured && delivered, `B5 real retry=${retry} ACK-before-event captured host update and actually delivered it`, JSON.stringify({ events, acceptExternalCalls, externalDeliveries }))
       }
       await waitTick(45)
       const conflictState = conflictCtl.getState(); const afterConflict = await row()
       const expectedSibling = retry ? 'b' : 'a'
-      const admissions = events.filter(item => Array.isArray(item) && item[0] === 'admitted')
       const finalRev = afterConflict.revision
-      const finalAdmission = admissions.find(item => item[1] === finalRev)
-      const eventOrderOk = delivery === 'no-event'
-        ? events.length === 0
-        : delivery === 'event-before-ACK'
-          ? finalAdmission !== undefined && finalAdmission[2] === true && finalAdmission[3] === 'base-value'
-          : finalAdmission !== undefined && finalAdmission[2] === false && finalAdmission[3] === 'base-value' && conflictState.errors.cli?.code === 'conflict'
+      const deliveryState = externalDeliveries.at(-1)
+      const expectedDeliveries = delivery === 'no-event' ? 0 : (retry ? 2 : 1)
+      const deliveryOk = delivery === 'no-event'
+        ? acceptExternalCalls === 0 && externalDeliveries.length === 0 && events.length === 0
+        : acceptExternalCalls === expectedDeliveries && externalDeliveries.length === expectedDeliveries
+          && deliveryState.deliveredRevision === finalRev && deliveryState.afterRevision === finalRev
+          && deliveryState.afterKind === 'base-value' && deliveryState.afterOrigin === 'explicit'
+          && deliveryState.afterWritable === true && deliveryState.afterValue === bin
+          && deliveryState.pendingAfter === (delivery === 'event-before-ACK')
+      const mutationOpsOk = mutations.length === conflictMutates && mutations.every(item => item.ns === id
+        && item.opsLength === 1 && item.op === 'unset' && JSON.stringify(item.path) === JSON.stringify(['codexBin'])
+        && Number.isInteger(item.expectedRevision) && item.expectedRevision > 0)
+      const codesOk = codes.length === conflictMutates && codes.every(code => code === 'settings/conflict')
+      const finalControllerOk = conflictState.snapshot?.revision === finalRev
+        && conflictState.snapshot?.writable === true
+        && conflictState.snapshot?.value?.codexBin === bin
+        && conflictState.snapshot?.cliOrigin === 'explicit'
+        && cliRestoreKind(conflictState.snapshot) === 'base-value'
       check(conflictMutates === (retry ? 2 : 1) && conflictState.errors.cli?.code === 'conflict'
         && conflictState.snapshot?.value?.codexBin === bin && cliRestoreKind(conflictState.snapshot) === 'base-value'
         && conflictState.pending.cli !== true && conflictState.optimistic.cli === undefined
         && afterConflict.value?.codexBin === bin && afterConflict.user?.codexBin === bin && afterConflict.user?.models?.[0] === expectedSibling
-        && eventOrderOk,
-        `B5 ${retry ? 'retry' : 'first'} ${delivery} explicit conflict reports conflict with expected unset count, final revision admission and explicit base-value`,
-        JSON.stringify({ mutates: conflictMutates, codes, err: conflictState.errors, pending: conflictState.pending, origin: conflictState.snapshot?.cliOrigin, value: afterConflict.value?.codexBin, userBin: afterConflict.user?.codexBin, models: afterConflict.user?.models, finalRev, events }))
+        && deliveryOk && mutationOpsOk && codesOk && finalControllerOk,
+        `B5 ${retry ? 'retry' : 'first'} ${delivery} explicit conflict: real unset ops, actual delivery, controller final revision/source and Host state`,
+        JSON.stringify({ mutates: conflictMutates, codes, codesOk, err: conflictState.errors, pending: conflictState.pending, origin: conflictState.snapshot?.cliOrigin, value: afterConflict.value?.codexBin, userBin: afterConflict.user?.codexBin, models: afterConflict.user?.models, finalRev, controllerRev: conflictState.snapshot?.revision, deliveryOk, mutationOpsOk, finalControllerOk, events, acceptExternalCalls, externalDeliveries, mutations }))
       if (off) off()
       conflictCtl.dispose()
     }
