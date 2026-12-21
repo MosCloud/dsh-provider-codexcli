@@ -85,7 +85,16 @@ export function assessCutoverEvidence(ev) {
     || (typeof t.status === 'number' && !is2xx(t.status) && (t.status === 408 || t.status === 429 || t.status >= 500))
     || (t.status !== undefined && !Number.isFinite(t.status))
     || (typeof t.error === 'string' && /temporar(?:y|ily)?|unavailable|timed? ?out|timeout|overload|try again|retry(?:\s+later)?|rate.?limit|too many requests|busy|econnreset|econnrefused|econnaborted|etimedout|socket hang up|network (?:error|failure)|\b(?:408|429|500|502|503|504)\b/i.test(t.error))
-  const clearPolicyRejection = t => t.outcome === 'rejected' && t.configChanged === false && t.responseReceived === true && !writeFieldInvalid(t) && !transientWrite(t) && t.ok !== true && (t.status === undefined || is2xx(t.status) || (t.status >= 400 && t.status < 500))
+  // A rejected response only proves policy retirement when it carries explicit
+  // policy evidence (403 / policyRejected:true) or the legacy rejection record has
+  // no failure/error metadata that could indicate a conflict, validation failure or
+  // temporary fault. Other 4xx statuses and any 2xx+error record are not proof.
+  const clearPolicyRejection = t => {
+    if (!(t.outcome === 'rejected' && t.configChanged === false && t.responseReceived === true && !writeFieldInvalid(t) && !transientWrite(t) && t.ok !== true)) return false
+    if (t.policyRejected === true || t.status === 403) return true
+    if (t.status === undefined && t.error === undefined && t.failed === undefined) return true
+    return is2xx(t.status) && t.error === undefined && t.failed !== true && t.ok === false
+  }
   for (const t of timeline) {
     if (lifecycleKinds.includes(t?.kind)) {
       const kind = t.kind
