@@ -524,6 +524,203 @@ const proofValidator = (snapshot, target, baseline, proof, state) => {
       { calls: host.calls.length, err: ctl.getState().errors, snap: ctl.getState().snapshot })
     ctl.dispose()
   }
+  const cliEvidenceHost = initialState => {
+    let rev = 1
+    let state = structuredClone({ writable: true, ...initialState })
+    const host = {
+      ns: 'llm-codex-cli', calls: [], pending: [],
+      snapshot() { return { ns: host.ns, revision: rev, ...structuredClone(state), value: structuredClone(state.value) } },
+      async describe() { return { ok: true, value: host.snapshot() } },
+      mutate(ns, ops, expected) {
+        host.calls.push({ ns, ops: structuredClone(ops), expected })
+        return new Promise(resolve => host.pending.push({ ops: structuredClone(ops), expected, resolve }))
+      },
+      external(patch) { state = structuredClone({ writable: true, ...patch }); rev += 1 },
+      bump() { rev += 1 },
+    }
+    return host
+  }
+  const baseValueState = { ...baseState('/base', '/base', '/base', 'explicit'), writable: true }
+  for (const retry of [false, true]) for (const eventFirst of [false, true]) {
+    // First write and conflict retry, both event-before-ACK and ACK-before-event.
+    const host = cliEvidenceHost(baseState('/other', '/other', '/base', 'explicit'))
+    const ctl = new SettingsController(host, { ns: host.ns, getCatalog: () => ['a'] })
+    await ctl.start(); ctl.restoreCliInherited()
+    await waitFor(() => host.pending.length === 1)
+    if (retry) {
+      host.bump()
+      ctl.acceptExternal(host.snapshot())
+      check(ctl.getState().pending.cli === true && ctl.getState().errors.cli === undefined,
+        `B5 unrelated revision event keeps ${eventFirst ? 'event' : 'ack'}-first retry restore pending`,
+        { err: ctl.getState().errors, pending: ctl.getState().pending })
+      host.pending[0].resolve({ ok: false, error: { code: 'settings/conflict' } })
+      await waitFor(() => host.pending.length === 2)
+    }
+    host.external(baseValueState)
+    if (eventFirst) {
+      ctl.acceptExternal(host.snapshot()); const mid = ctl.getState()
+      check(mid.pending.cli === true && mid.errors.cli === undefined && mid.optimistic.cli === null
+        && cliRestoreKind(mid.snapshot) === 'base-value',
+        `B5 document-updated base-value before ${retry ? 'retry ' : ''}ACK only updates view and keeps pending`,
+        { err: mid.errors, pending: mid.pending, optimistic: mid.optimistic, snap: mid.snapshot })
+    }
+    host.pending.at(-1).resolve({ ok: false, error: { code: 'settings/conflict' } })
+    if (!eventFirst) {
+      await waitFor(() => !ctl.getState().busy)
+      ctl.acceptExternal(host.snapshot())
+    }
+    await waitFor(() => !ctl.getState().busy)
+    const out = ctl.getState()
+    check(out.errors.cli?.code === 'conflict' && cliRestoreKind(out.snapshot) === 'base-value'
+      && out.pending.cli !== true && out.optimistic.cli === undefined && host.calls.length === (retry ? 2 : 1)
+      && host.calls.every(call => call.ops.length === 1 && call.ops[0].op === 'unset'),
+      `B5 ${retry ? 'retry ' : 'first '}${eventFirst ? 'event-before-ACK' : 'ACK-before-event'} explicit conflict reports conflict with one unset per attempt`,
+      { calls: host.calls.length, err: out.errors, pending: out.pending, snap: out.snapshot })
+    ctl.dispose()
+  }
+  {
+    // Event-first explicit base-value success settles as value-level restoration, no extra write.
+    const host = cliEvidenceHost(baseState('/other', '/other', '/base', 'explicit'))
+    const ctl = new SettingsController(host, { ns: host.ns, getCatalog: () => ['a'] })
+    await ctl.start(); ctl.restoreCliInherited(); await waitFor(() => host.pending.length === 1)
+    host.external(baseValueState); ctl.acceptExternal(host.snapshot())
+    host.pending[0].resolve({ ok: true, value: host.snapshot() })
+    await waitFor(() => !ctl.getState().busy)
+    const out = ctl.getState()
+    check(out.errors.cli === undefined && cliRestoreKind(out.snapshot) === 'base-value' && out.pending.cli !== true
+      && out.optimistic.cli === undefined && host.calls.length === 1,
+      'B5 event-before-ACK base-value success settles value-level once', { err: out.errors, calls: host.calls.length, snap: out.snapshot })
+    ctl.dispose()
+  }
+  {
+    // Event-first genuine inheritance still settles inherited without an extra write.
+    const host = cliEvidenceHost(baseState('/other', '/other', '/base', 'explicit'))
+    const ctl = new SettingsController(host, { ns: host.ns, getCatalog: () => ['a'] })
+    await ctl.start(); ctl.restoreCliInherited(); await waitFor(() => host.pending.length === 1)
+    host.external(baseState('/base', undefined, '/base', 'unset'))
+    ctl.acceptExternal(host.snapshot())
+    host.pending[0].resolve({ ok: true, value: host.snapshot() })
+    await waitFor(() => !ctl.getState().busy)
+    const out = ctl.getState()
+    check(out.errors.cli === undefined && cliRestoreKind(out.snapshot) === 'inherited' && out.pending.cli !== true
+      && out.optimistic.cli === undefined && host.calls.length === 1,
+      'B5 event-before-ACK genuine inheritance settles inherited once', { err: out.errors, calls: host.calls.length, snap: out.snapshot })
+    ctl.dispose()
+  }
+  for (const failure of ['transport/unknown', 'throw']) {
+    // Event-first lost/unknown ACK still reconciles explicit base-value without duplicate write.
+    const host = cliEvidenceHost(baseState('/other', '/other', '/base', 'explicit'))
+    const ctl = new SettingsController(host, { ns: host.ns, getCatalog: () => ['a'] })
+    await ctl.start(); ctl.restoreCliInherited(); await waitFor(() => host.pending.length === 1)
+    host.external(baseValueState); ctl.acceptExternal(host.snapshot())
+    if (failure === 'throw') host.pending[0].resolve(Promise.reject(Object.assign(new Error('lost ack'), { code: 'transport/unknown' })))
+    else host.pending[0].resolve({ ok: false, error: { code: failure } })
+    await waitFor(() => !ctl.getState().busy)
+    const out = ctl.getState()
+    check(out.errors.cli === undefined && cliRestoreKind(out.snapshot) === 'base-value' && out.pending.cli !== true
+      && host.calls.length === 1,
+      `B5 event-before-ACK unknown result (${failure}) reconciles base-value once`, { err: out.errors, calls: host.calls.length, snap: out.snapshot })
+    ctl.dispose()
+  }
+  {
+    // A draft typed while restore is pending survives its event/conflict and an empty draft is not cleared by settle.
+    const host = cliEvidenceHost(baseState('/other', '/other', '/base', 'explicit'))
+    const ctl = new SettingsController(host, { ns: host.ns, getCatalog: () => ['a'] })
+    await ctl.start(); ctl.restoreCliInherited(); await waitFor(() => host.pending.length === 1)
+    ctl.editCli('/draft')
+    host.external(baseValueState); ctl.acceptExternal(host.snapshot())
+    check(ctl.getState().cliDraft === '/draft' && ctl.getState().pending.cli === true,
+      'B5 event-before-ACK base-value keeps newer CLI draft and pending restore')
+    host.pending[0].resolve({ ok: false, error: { code: 'settings/conflict' } })
+    await waitFor(() => !ctl.getState().busy)
+    check(ctl.getState().errors.cli?.code === 'conflict' && ctl.getState().cliDraft === '/draft'
+      && ctl.getState().pending.cli !== true,
+      'B5 restore conflict does not clear newer CLI draft', { err: ctl.getState().errors, draft: ctl.getState().cliDraft })
+    ctl.dispose()
+  }
+  {
+    const host = cliEvidenceHost(baseState('/other', '/other', '/base', 'explicit'))
+    const ctl = new SettingsController(host, { ns: host.ns, getCatalog: () => ['a'] })
+    await ctl.start(); ctl.restoreCliInherited(); await waitFor(() => host.pending.length === 1)
+    ctl.editCli('')
+    host.external(baseValueState); ctl.acceptExternal(host.snapshot())
+    host.pending[0].resolve({ ok: true, value: host.snapshot() })
+    await waitFor(() => !ctl.getState().busy)
+    check(ctl.getState().errors.cli === undefined && ctl.getState().cliDraft === '' && ctl.getState().pending.cli !== true
+      && cliRestoreKind(ctl.getState().snapshot) === 'base-value',
+      'B5 restore settle keeps newer empty CLI draft', { draft: ctl.getState().cliDraft, err: ctl.getState().errors })
+    ctl.dispose()
+  }
+  {
+    // A newer committed CLI intent is not overwritten by the old restore's late receipt.
+    const host = cliEvidenceHost(baseState('/other', '/other', '/base', 'explicit'))
+    const ctl = new SettingsController(host, { ns: host.ns, getCatalog: () => ['a'] })
+    await ctl.start(); ctl.restoreCliInherited(); await waitFor(() => host.pending.length === 1)
+    ctl.editCli('/next'); ctl.commitCli()
+    host.external(baseValueState); ctl.acceptExternal(host.snapshot())
+    host.pending[0].resolve({ ok: false, error: { code: 'settings/conflict' } })
+    await waitFor(() => !ctl.getState().busy)
+    const out = ctl.getState()
+    check(out.errors.cli?.code === 'external-edit' && out.snapshot?.value?.codexBin === '/base'
+      && out.pending.cli !== true && out.optimistic.cli === undefined && host.calls.length === 1,
+      'B5 old restore receipt does not overwrite newer CLI intent external-edit or issue duplicate write',
+      { err: out.errors, calls: host.calls.length, snap: out.snapshot })
+    ctl.dispose()
+  }
+  {
+    // Connection rebuild: a new controller is not touched by the old connection's event or receipt.
+    const host = cliEvidenceHost(baseState('/other', '/other', '/base', 'explicit'))
+    const old = new SettingsController(host, { ns: host.ns, getCatalog: () => ['a'] })
+    await old.start(); old.restoreCliInherited(); await waitFor(() => host.pending.length === 1)
+    old.dispose()
+    host.external(baseValueState)
+    old.acceptExternal(host.snapshot())
+    host.pending[0].resolve({ ok: false, error: { code: 'settings/conflict' } })
+    await new Promise(resolve => setTimeout(resolve, 10))
+    const rebuilt = new SettingsController(host, { ns: host.ns, getCatalog: () => ['a'] })
+    await rebuilt.start()
+    const before = rebuilt.getState()
+    old.acceptExternal(host.snapshot())
+    const after = rebuilt.getState()
+    check(before.snapshot?.revision === after.snapshot?.revision && before.snapshot?.value?.codexBin === '/base'
+      && after.errors.cli === undefined && after.pending.cli !== true && host.calls.length === 1,
+      'B5 connection rebuild isolates new controller from old connection event and receipt',
+      { rev: after.snapshot?.revision, err: after.errors, calls: host.calls.length })
+    rebuilt.dispose(); old.dispose()
+  }
+  {
+    // Revoked write permission before ACK clears pending and the late conflict cannot restore state or duplicate writes.
+    const host = cliEvidenceHost(baseState('/other', '/other', '/base', 'explicit'))
+    const ctl = new SettingsController(host, { ns: host.ns, getCatalog: () => ['a'] })
+    await ctl.start(); ctl.restoreCliInherited(); await waitFor(() => host.pending.length === 1)
+    host.external({ ...baseValueState, writable: false }); ctl.acceptExternal(host.snapshot())
+    host.pending[0].resolve({ ok: false, error: { code: 'settings/conflict' } })
+    await new Promise(resolve => setTimeout(resolve, 15))
+    const out = ctl.getState()
+    check(out.snapshot?.writable === false && out.snapshot?.value?.codexBin === '/base' && out.pending.cli !== true
+      && out.optimistic.cli === undefined && host.calls.length === 1,
+      'B5 revoked snapshot plus late conflict never restores pending state or repeats unset',
+      { writable: out.snapshot?.writable, err: out.errors, pending: out.pending, calls: host.calls.length })
+    ctl.dispose()
+  }
+  for (const eventFirst of [false, true]) {
+    // External third CLI value: the old restore conflict must not overwrite the third value.
+    const host = cliEvidenceHost(baseState('/other', '/other', '/base', 'explicit'))
+    const ctl = new SettingsController(host, { ns: host.ns, getCatalog: () => ['a'] })
+    await ctl.start(); ctl.restoreCliInherited(); await waitFor(() => host.pending.length === 1)
+    host.external({ ...baseState('/third', '/third', '/base', 'explicit'), writable: true })
+    if (eventFirst) ctl.acceptExternal(host.snapshot())
+    host.pending[0].resolve({ ok: false, error: { code: 'settings/conflict' } })
+    await waitFor(() => !ctl.getState().busy)
+    if (!eventFirst) ctl.acceptExternal(host.snapshot())
+    const out = ctl.getState()
+    check(out.snapshot?.value?.codexBin === '/third' && out.errors.cli !== undefined && out.pending.cli !== true
+      && out.optimistic.cli === undefined && host.calls.length === 1
+      && (eventFirst ? out.errors.cli.code === 'external-edit' : true),
+      `B5 external third CLI value survives old restore receipt (${eventFirst ? 'event-before-ACK' : 'ACK-before-event'})`,
+      { err: out.errors, snap: out.snapshot, calls: host.calls.length })
+    ctl.dispose()
+  }
   {
     const changedBase = { ns: 'llm-codex-cli', revision: 2, writable: true, ...baseState('/base', '/base', '/new-base', 'explicit') }
     const explicitOther = { ns: 'llm-codex-cli', revision: 2, writable: true, ...baseState('/base', '/other', '/base', 'explicit') }

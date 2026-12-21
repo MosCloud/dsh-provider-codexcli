@@ -462,6 +462,7 @@ class SettingsController {
             return;
         const old = this.snapshot;
         this.snapshot = snapshot;
+        const preserveCliRestore = this.pendingCliRestoreEvidence(snapshot);
         this.invalidateStaleRetries(snapshot);
         if (!snapshot.writable) {
             this.cancelForReadonly();
@@ -469,6 +470,8 @@ class SettingsController {
             return;
         }
         for (const field of Object.keys(this.errors)) {
+            if (field === 'cli' && preserveCliRestore)
+                continue;
             if (!same(field, valueOf(old, field), valueOf(snapshot, field)))
                 this.clearError(field);
         }
@@ -479,7 +482,10 @@ class SettingsController {
             const target = this.optimistic[field];
             if (same(field, oldValue, remote)) {
             }
-            else if (active !== undefined && same(field, active.target, remote)) {
+            else if (field === 'cli' && preserveCliRestore) {
+            }
+            else if (active !== undefined && same(field, active.target, remote)
+                && !(field === 'cli' && this.generation.cli !== active.generation)) {
                 if (field === 'cli' && this.cliDraftValue !== undefined)
                     this.cliBase = cliStateKey(snapshot);
                 this.clearError(field);
@@ -499,6 +505,14 @@ class SettingsController {
             this.setError('cli', 'external-edit');
         }
         this.notify();
+    }
+    pendingCliRestoreEvidence(snapshot) {
+        const active = this.activeIntent;
+        if (active === undefined || active.field !== 'cli' || active.target !== null || active.attempted !== true)
+            return false;
+        if (this.generation.cli !== active.generation || this.pending.cli !== true || this.optimistic.cli !== null)
+            return false;
+        return cliRestoreKind(snapshot) === 'base-value';
     }
     setWritableSnapshot(snapshot) { this.acceptExternal(snapshot); }
     whenIdle() {
@@ -1101,7 +1115,12 @@ class SettingsController {
                 if (retried.ok && this.admit(retried.value) && targetMatches(retried.value, field, target, true)) {
                     this.snapshot = retried.value;
                     this.invalidateStaleRetries(retried.value);
-                    this.settle(field, intent);
+                    if (this.generation[field] === generation)
+                        this.settle(field, intent);
+                    else if (field === 'cli') {
+                        this.cliBase = cliStateKey(retried.value);
+                        this.advanceQueuedCliBaseline(retried.value);
+                    }
                     return;
                 }
                 let finalCheck;
@@ -1119,7 +1138,8 @@ class SettingsController {
                     this.invalidateStaleRetries(finalCheck.value);
                     if (targetMatches(finalCheck.value, field, target, true) && writeChangedState(finalCheck.value)
                         && !explicitCliConflict(retryCode, finalCheck.value)) {
-                        this.settle(field, intent);
+                        if (this.generation[field] === generation)
+                            this.settle(field, intent);
                         return;
                     }
                 }
@@ -1149,18 +1169,18 @@ class SettingsController {
         }
     }
     settle(field, intent) {
+        if (this.generation[field] !== intent.generation)
+            return;
         if (field === 'cli') {
             if (this.snapshot !== undefined)
                 this.advanceQueuedCliBaseline(this.snapshot);
             this.cliBase = this.snapshot === undefined ? undefined : cliStateKey(this.snapshot);
         }
-        if (this.generation[field] === intent.generation) {
-            delete this.optimistic[field];
-            delete this.pending[field];
-            this.clearError(field);
-        }
+        delete this.optimistic[field];
+        delete this.pending[field];
+        this.clearError(field);
         if (field === 'cli') {
-            if (this.cliDraftValue !== undefined && this.cliDraftValue.trim() === (intent.target ?? '')) {
+            if (this.cliDraftValue !== undefined && intent.target !== null && this.cliDraftValue.trim() === String(intent.target)) {
                 this.cliDraftValue = undefined;
                 this.cliBase = undefined;
             }

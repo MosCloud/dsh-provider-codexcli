@@ -1819,6 +1819,135 @@ await test('B5 CLI restore separates inherited vs base-value and never reports a
     } finally { await m.cleanup() }
   }
 })
+await test('B5 document-updated is state evidence, not unset ACK: event/ACK ordering, retry, lost ACK and drafts', async () => {
+  const mk = () => ({ protocolVersion: 1, snapshot: { instanceId: 'i-b5-event', sourceEpoch: 1, snapshotGeneration: 1, routes: [{ provider: 'codex-cli-work', mode: 'chat' }], status: 'ready', complete: true, fresh: true, visibleRows: [{ id: 'a', name: 'a', efforts: ['low'], defaultEffort: 'low' }, { id: 'b', name: 'b', efforts: ['low'], defaultEffort: 'low' }] } })
+  const routes = { 'codex-cli-work': { displayName: 'Work', mode: 'chat' } }
+  const makeSettings = () => new FakeSettings({ routes, models: ['a'], cli: '/other', base: { codexBin: '/base' }, user: { models: ['a'], codexBin: '/other' } })
+  for (const retry of [false, true]) for (const eventFirst of [false, true]) {
+    let releaseAck
+    const heldAck = new Promise(resolve => { releaseAck = resolve })
+    let call = 0
+    const settings = makeSettings()
+    let m
+    settings.hook = { mutate: async (self, ns, ops, expected) => {
+      call += 1
+      if (retry && call === 1) { self.revision += 1; return { ok: false, error: { code: 'settings/conflict' } } }
+      self.value.codexBin = '/base'; self.user = { ...self.user, codexBin: '/base' }; self.revision += 1
+      if (eventFirst) { m.emit('settings/document-updated', NS, self.revision); await heldAck }
+      return { ok: false, error: { code: 'settings/conflict' } }
+    } }
+    m = await mount({ settings, readCatalog: async () => mk(), settle: 50 })
+    try {
+      await m.click(m.query('[data-dsh-cx-cli-restore]'))
+      await m.tick(80)
+      if (eventFirst) {
+        check(settings.ops.length === (retry ? 2 : 1) && m.text().includes('写入中…')
+          && m.query('[data-dsh-cx-cli-status]')?.getAttribute('data-dsh-cx-cli-status') === 'base-value'
+          && (m.query('[data-dsh-cx-alert]')?.textContent ?? '') === '',
+          `B5 ${retry ? 'retry' : 'first'} event-before-ACK keeps pending base-value view without premature error`,
+          { ops: settings.ops.length, pending: m.text().includes('写入中…'), alert: m.query('[data-dsh-cx-alert]')?.textContent })
+        releaseAck(); await m.tick(100)
+      } else {
+        m.emit('settings/document-updated', NS, settings.revision)
+        await m.tick(80)
+      }
+      const alert = m.query('[data-dsh-cx-alert]')?.textContent ?? ''
+      check(settings.ops.length === (retry ? 2 : 1) && alert.includes('设置版本冲突') && !alert.includes('写入结果与预期不符')
+        && m.query('[data-dsh-cx-cli-status]')?.getAttribute('data-dsh-cx-cli-status') === 'base-value'
+        && !m.text().includes('写入中…') && settings.value.codexBin === '/base' && settings.user.codexBin === '/base',
+        `B5 ${retry ? 'retry' : 'first'} ${eventFirst ? 'event-before-ACK' : 'ACK-before-event'} explicit conflict reports conflict and clears pending`,
+        { ops: settings.ops.length, alert, status: m.query('[data-dsh-cx-cli-status]')?.getAttribute('data-dsh-cx-cli-status'), pending: m.text().includes('写入中…') })
+      await m.tick(60)
+      check(settings.ops.length === (retry ? 2 : 1) && !m.text().includes('写入中…'),
+        `B5 ${retry ? 'retry' : 'first'} ${eventFirst ? 'event-before-ACK' : 'ACK-before-event'} conflict performs no duplicate unset`,
+        { ops: settings.ops.length, calls: call })
+    } finally { releaseAck?.(); await m.cleanup() }
+  }
+  {
+    let releaseAck
+    const heldAck = new Promise(resolve => { releaseAck = resolve })
+    const settings = makeSettings()
+    let m
+    settings.hook = { mutate: async (self) => {
+      self.value.codexBin = '/base'; self.user = { ...self.user, codexBin: '/base' }; self.revision += 1
+      m.emit('settings/document-updated', NS, self.revision); await heldAck
+      return { ok: true, value: self.entry() }
+    } }
+    m = await mount({ settings, readCatalog: async () => mk(), settle: 50 })
+    try {
+      await m.click(m.query('[data-dsh-cx-cli-restore]')); await m.tick(80)
+      check(settings.ops.length === 1 && m.text().includes('写入中…') && (m.query('[data-dsh-cx-alert]')?.textContent ?? '') === '',
+        'B5 event-before-ACK legal base-value success remains pending until ACK', { ops: settings.ops.length })
+      releaseAck(); await m.tick(100)
+      check(settings.ops.length === 1 && (m.query('[data-dsh-cx-alert]')?.textContent ?? '') === ''
+        && m.query('[data-dsh-cx-cli-status]')?.getAttribute('data-dsh-cx-cli-status') === 'base-value'
+        && !m.text().includes('写入中…') && settings.value.codexBin === '/base' && settings.user.codexBin === '/base',
+        'B5 event-before-ACK legal value-level restore settles once as base-value',
+        { ops: settings.ops.length, alert: m.query('[data-dsh-cx-alert]')?.textContent, status: m.query('[data-dsh-cx-cli-status]')?.getAttribute('data-dsh-cx-cli-status') })
+    } finally { releaseAck?.(); await m.cleanup() }
+  }
+  {
+    let releaseAck
+    const heldAck = new Promise(resolve => { releaseAck = resolve })
+    const settings = makeSettings()
+    let m
+    settings.hook = { mutate: async (self) => {
+      self.value.codexBin = '/base'; delete self.user.codexBin; self.revision += 1
+      m.emit('settings/document-updated', NS, self.revision); await heldAck
+      return { ok: true, value: self.entry() }
+    } }
+    m = await mount({ settings, readCatalog: async () => mk(), settle: 50 })
+    try {
+      await m.click(m.query('[data-dsh-cx-cli-restore]')); await m.tick(80)
+      releaseAck(); await m.tick(100)
+      check(settings.ops.length === 1 && (m.query('[data-dsh-cx-alert]')?.textContent ?? '') === ''
+        && m.query('[data-dsh-cx-cli-status]')?.getAttribute('data-dsh-cx-cli-status') === 'inherited'
+        && !m.text().includes('写入中…') && settings.value.codexBin === '/base' && !Object.hasOwn(settings.user, 'codexBin'),
+        'B5 event-before-ACK genuine inheritance settles once as inherited',
+        { ops: settings.ops.length, alert: m.query('[data-dsh-cx-alert]')?.textContent, status: m.query('[data-dsh-cx-cli-status]')?.getAttribute('data-dsh-cx-cli-status') })
+    } finally { releaseAck?.(); await m.cleanup() }
+  }
+  {
+    const settings = makeSettings()
+    let m
+    settings.hook = { mutate: async (self) => {
+      self.value.codexBin = '/base'; self.user = { ...self.user, codexBin: '/base' }; self.revision += 1
+      m.emit('settings/document-updated', NS, self.revision)
+      await new Promise(resolve => setTimeout(resolve, 35))
+      return { ok: false, error: { code: 'transport/unknown' } }
+    } }
+    m = await mount({ settings, readCatalog: async () => mk(), settle: 50 })
+    try {
+      await m.click(m.query('[data-dsh-cx-cli-restore]')); await m.tick(120)
+      check(settings.ops.length === 1 && (m.query('[data-dsh-cx-alert]')?.textContent ?? '') === ''
+        && m.query('[data-dsh-cx-cli-status]')?.getAttribute('data-dsh-cx-cli-status') === 'base-value'
+        && !m.text().includes('写入中…') && settings.value.codexBin === '/base',
+        'B5 event-before-ACK lost/unknown ACK reconciles base-value without duplicate write',
+        { ops: settings.ops.length, alert: m.query('[data-dsh-cx-alert]')?.textContent, pending: m.text().includes('写入中…') })
+    } finally { await m.cleanup() }
+  }
+  {
+    let releaseAck
+    const heldAck = new Promise(resolve => { releaseAck = resolve })
+    const settings = makeSettings()
+    let m
+    settings.hook = { mutate: async (self) => {
+      self.value.codexBin = '/base'; self.user = { ...self.user, codexBin: '/base' }; self.revision += 1
+      m.emit('settings/document-updated', NS, self.revision); await heldAck
+      return { ok: false, error: { code: 'settings/conflict' } }
+    } }
+    m = await mount({ settings, readCatalog: async () => mk(), settle: 50 })
+    try {
+      await m.click(m.query('[data-dsh-cx-cli-restore]')); await m.tick(80)
+      await m.type(m.query('input'), '/draft')
+      releaseAck(); await m.tick(100)
+      check(settings.ops.length === 1 && settings.value.codexBin === '/base' && (m.query('input')?.value === '/draft')
+        && (m.query('[data-dsh-cx-alert]')?.textContent ?? '').includes('设置版本冲突') && !m.text().includes('写入中…'),
+        'B5 restore conflict after event-first keeps newer CLI draft and clears pending',
+        { ops: settings.ops.length, draft: m.query('input')?.value, alert: m.query('[data-dsh-cx-alert]')?.textContent })
+    } finally { releaseAck?.(); await m.cleanup() }
+  }
+})
 await test('B7 TTL expiry keeps read-only display and neutral note while real failure clears it', async () => {
   const mk = (ids = ['a', 'b'], gen = 1) => ({ protocolVersion: 1, snapshot: { instanceId: 'i-b7', sourceEpoch: 1, snapshotGeneration: gen, routes: [{ provider: 'codex-cli-work', mode: 'chat' }], status: 'ready', complete: true, fresh: true, visibleRows: ids.map(id => ({ id, name: id.toUpperCase(), efforts: ['low'], defaultEffort: 'low' })) } })
   let reads = 0, revoked = false

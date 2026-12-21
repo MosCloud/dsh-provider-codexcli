@@ -17,6 +17,13 @@
   - 原 `v024-runtime-guard-check.mjs` 合成 host 中 `dsh`/`dsh-agent-preset`/`dsh-base`/`dsh-headless` 仅写 `package.json`；现补齐假 `dsh/lib/bin.js` 与三包 `lib/index.js`，原探针 **30 PASS / 0 FAIL**。
   - `runtimeDeclarationTargets(name, manifest)` 仅定向补充：`dsh` 显式声明 `exports["./lib/bin.js"]` 时收集并验证该已知直接导入的实际映射目标（字符串/条件对象/数组；跳过 `types`/`typings`）；`exports` 根支持字符串、条件对象或运行时数组候选（数组逐项验证，空数组/非字符串非对象叶子/标量根等不可证明形状以 `unprovable-entry` 拒绝）。不新增通用 subpath exports 解析或传递依赖扫描。
   - `v024-dsh-source-check.mjs` 103→**109 PASS / 0 FAIL**：新增 `dsh exports["./lib/bin.js"]` 同包映射正控、映射目标 B 链接负控、`exports` 根数组含条件对象候选正控、数组候选 B 链接负控、数组不可证明候选（`{default:42}`）与标量 `exports:42` 负控；`repro/check.py s2` 仍 PASS/Failed groups []；真实 rc.4 `--host`/`--candidate-host`/默认发现 exit 0；`npm run verify -- --offline` **OFFLINE PASS**（34 项，7 项 NOT_RUN）；`git diff --check` 通过。
+### PR #23 R4-3 B5：document-updated 先于 ACK 的恢复意图归属
+
+- **根因**：`settings/document-updated` 事件经 `client.js` pull/describe 进入 `acceptExternal`；显式 `base-value` 快照命中 `targetMatches(..., writeAttempted=true)` 后提前 `cancelDependents()` 增代次/清 pending/optimistic，随后真实 `settings/conflict` 回执被 `reject` 的 generation 检查当过期丢弃。首写与 conflict 重试均受影响。
+- **修复**：`src/settings-controller.ts` 新增 `pendingCliRestoreEvidence`：仅当同一活控制器/连接代次（旧连接 dispose 后拒绝）、`activeIntent` 是该 CLI 恢复意图（`field==='cli'`、target null、`attempted===true`、`generation.cli===active.generation`、`pending.cli`、`optimistic.cli===null`）且回读 `cliRestoreKind(snapshot)==='base-value'` 时，`acceptExternal` 只更新可见 snapshot，跳过该字段的旧错误清理/意图取消，保留 pending/generation/optimistic 与草稿，由 ACK/conflict 重试/最终 describe 回读结算。真继承仍走原收敛路径；撤权/readonly 提前 `cancelForReadonly`；外部第三值/新 CLI 意图/连接重建不被吞掉。
+- **防止旧意图清新意图错误/草稿**：`acceptExternal` 的 active-target-match 分支只在 CLI 代次仍匹配时清错/改草稿基线；`settle` 先校验 generation 再清 error/optimistic/pending/draft，且 restore target null 不再清空新草稿；conflict 重试成功/最终回读仅在 generation 匹配时 settle。`validateModelsAsync` B7 行为不变。
+- **红/绿**：按交接包在 f1f9563 先记录红：`repro b5` event=true 的 conflict 两种 retry 均缺提示，`repro b5-real` observeUpdates=true 两例 `errors:{}`，`check.py b5 b5-real` exit 1。修复构建后同命令 exit 0，event=true 首写/重试均 `errors.cli.code='conflict'`、显式 base-value、unset 次数 1/2、无重复写；lost/unknown 仍值级结算、真继承仍 inherited。controller 探针扩至 **76 PASS / 0 FAIL**（新增首写/重试×事件/ACK 顺序、合法值级成功、真继承、lost/unknown、草稿保留、新意图、连接重建、撤权、第三值）；React 探针 **310 PASS / 0 FAIL**（事件先后四组 conflict、pending 期间 base-value 展示、合法值级/真继承/lost 成功、新草稿保留、unset 次数/错误/pending 清理/无重复写）；真实 rc.4 inherit 探针 **15 PASS / 0 FAIL**（临时 profile，observeUpdates×retry 四组，核对 unset 次数、最终显式 base-value、错误、pending 清理与事件 admitted pending=true）。
+- 文档同步 DETAIL/MAINTAINER-GUIDE/CHANGELOG；`npm run typecheck`、`npm run build` 通过；提交后复跑 `npm run verify -- --offline` 为 **OFFLINE PASS**（0 FAIL，7 项 host/cli/live 层 NOT_RUN）。
 
 ### PR #23 第三轮复核修复（S3 写入证据一致性）
 

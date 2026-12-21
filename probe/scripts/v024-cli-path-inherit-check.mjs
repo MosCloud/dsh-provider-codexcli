@@ -122,40 +122,66 @@ try {
     'restore clicked again while explicit base-value re-sends unset and still settles as base-value', JSON.stringify({ err: again.errors, mutates: [callsBeforeAgain, faceMutates] }))
   ctl.dispose()
   // B5 concurrent-base with a sibling override: Host explicitly rejects the unset
-  // with settings/conflict and readback keeps explicit base-value. The controller
-  // must report conflict instead of silently settling.
+  // with settings/conflict and readback keeps explicit base-value. First write and
+  // retry, with and without document-updated before the ACK, must report conflict.
   {
     const other = join(T, 'fake-other.mjs')
     writeFileSync(other, readFileSync(bin)); chmodSync(other, 0o755)
-    r = await row()
-    await reader.mutate(id, [{ op: 'set', path: ['codexBin'], value: other }], r.revision)
-    let conflictMutates = 0
-    const conflictFace = {
-      async describe() { const d = await reader.describe(); const view = Array.isArray(d) ? { writable: true, namespaces: d } : (d?.namespaces ? d : { writable: true, namespaces: d?.value?.namespaces ?? [] }); return { ok: true, value: view } },
-      async mutate(ns, ops, rev) {
-        conflictMutates += 1
-        const current = await row()
-        await reader.mutate(ns, [{ op: 'set', path: ['codexBin'], value: bin }], current.revision)
-        try {
-          const entry = await reader.mutate(ns, ops, rev)
-          return { ok: true, value: entry }
-        } catch (error) {
-          return { ok: false, error: { code: error.code, message: error.message } }
+    for (const observeUpdates of [false, true]) for (const retry of [false, true]) {
+      r = await row()
+      await reader.mutate(id, [
+        { op: 'set', path: ['models'], value: ['a'] },
+        { op: 'set', path: ['codexBin'], value: other },
+      ], r.revision)
+      let conflictMutates = 0
+      const codes = []
+      const events = []
+      let conflictCtl, conflictHost, off
+      const conflictFace = {
+        async describe() { const d = await reader.describe(); const view = Array.isArray(d) ? { writable: true, namespaces: d } : (d?.namespaces ? d : { writable: true, namespaces: d?.value?.namespaces ?? [] }); return { ok: true, value: view } },
+        async mutate(ns, ops, rev) {
+          conflictMutates += 1
+          const current = await row()
+          const concurrent = retry && conflictMutates === 1
+            ? [{ op: 'set', path: ['models'], value: ['b'] }]
+            : [{ op: 'set', path: ['codexBin'], value: bin }]
+          await reader.mutate(id, concurrent, current.revision)
+          try {
+            const entry = await reader.mutate(ns, ops, rev)
+            codes.push('applied')
+            return { ok: true, value: entry }
+          } catch (error) {
+            codes.push(error.code)
+            return { ok: false, error: { code: error.code, message: error.message } }
+          }
+        },
+      }
+      conflictHost = createSettingsHost(conflictFace, id)
+      conflictCtl = new SettingsController(conflictHost, { ns: id })
+      await conflictCtl.start()
+      if (observeUpdates) off = ctx.on('settings/document-updated', async (ns, rev) => {
+        if (ns !== id) return
+        events.push(['event', rev])
+        const pulled = await conflictHost.describe()
+        if (pulled.ok) {
+          conflictCtl.acceptExternal(pulled.value)
+          events.push(['admitted', pulled.value.revision, conflictCtl.getState().pending.cli === true])
         }
-      },
+      })
+      conflictCtl.restoreCliInherited(); await conflictCtl.whenIdle(); await new Promise(resolve => setTimeout(resolve, 45))
+      const conflictState = conflictCtl.getState(); const afterConflict = await row()
+      const expectedSibling = retry ? 'b' : 'a'
+      const admissions = events.filter(item => Array.isArray(item) && item[0] === 'admitted')
+      check(conflictMutates === (retry ? 2 : 1) && conflictState.errors.cli?.code === 'conflict'
+        && conflictState.snapshot?.value?.codexBin === bin && cliRestoreKind(conflictState.snapshot) === 'base-value'
+        && conflictState.pending.cli !== true && conflictState.optimistic.cli === undefined
+        && afterConflict.value?.codexBin === bin && afterConflict.user?.codexBin === bin && afterConflict.user?.models?.[0] === expectedSibling
+        && (!observeUpdates || (admissions.length > 0 && admissions.every(item => item[2] === true))),
+        `B5 ${retry ? 'retry' : 'first'} ${observeUpdates ? 'event-before-ACK' : 'ACK-before-event'} explicit conflict reports conflict with expected unset count and explicit base-value`,
+        JSON.stringify({ mutates: conflictMutates, codes, err: conflictState.errors, pending: conflictState.pending, origin: conflictState.snapshot?.cliOrigin, value: afterConflict.value?.codexBin, userBin: afterConflict.user?.codexBin, models: afterConflict.user?.models, events }))
+      if (off) off()
+      conflictCtl.dispose()
     }
-    const conflictHost = createSettingsHost(conflictFace, id)
-    const conflictCtl = new SettingsController(conflictHost, { ns: id })
-    await conflictCtl.start()
-    conflictCtl.restoreCliInherited(); await conflictCtl.whenIdle(); await new Promise(resolve => setTimeout(resolve, 30))
-    const conflictState = conflictCtl.getState(); const afterConflict = await row()
-    check(conflictMutates === 1 && conflictState.errors.cli?.code === 'conflict'
-      && conflictState.snapshot?.value?.codexBin === bin && cliRestoreKind(conflictState.snapshot) === 'base-value'
-      && conflictState.pending.cli !== true && conflictState.optimistic.cli === undefined
-      && afterConflict.value?.codexBin === bin && afterConflict.user?.codexBin === bin && afterConflict.user?.models?.[0] === 'a',
-      'concurrent external base write with sibling override returns settings/conflict and reports conflict while keeping explicit base-value',
-      JSON.stringify({ mutates: conflictMutates, err: conflictState.errors, origin: conflictState.snapshot?.cliOrigin, value: afterConflict.value?.codexBin, userBin: afterConflict.user?.codexBin, models: afterConflict.user?.models }))
-    conflictCtl.dispose()
   }
 } finally { try { await ctx.fiber.dispose() } catch {} ; rmSync(T, { recursive: true, force: true }) }
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)

@@ -487,6 +487,7 @@ export class SettingsController {
     if (this.disposed || this.snapshot === undefined || !this.admit(snapshot, true)) return
     const old = this.snapshot
     this.snapshot = snapshot
+    const preserveCliRestore = this.pendingCliRestoreEvidence(snapshot)
     this.invalidateStaleRetries(snapshot)
     if (!snapshot.writable) {
       this.cancelForReadonly()
@@ -494,6 +495,7 @@ export class SettingsController {
     }
     // Retire old errors first; a newly detected conflict below must survive.
     for (const field of Object.keys(this.errors) as EditableField[]) {
+      if (field === 'cli' && preserveCliRestore) continue
       if (!same(field, valueOf(old, field), valueOf(snapshot, field))) this.clearError(field)
     }
     for (const field of Object.keys(this.optimistic) as EditableField[]) {
@@ -503,7 +505,12 @@ export class SettingsController {
       const target = this.optimistic[field]
       if (same(field, oldValue, remote)) {
         // No new value evidence: same-revision or unrelated snapshots cannot cancel intent.
-      } else if (active !== undefined && same(field, active.target, remote)) {
+      } else if (field === 'cli' && preserveCliRestore) {
+        // document-updated is current-state evidence, not an unset success ACK.
+        // Keep this same restore intent pending/generation; the ACK, retry or
+        // final readback decides whether it settles, conflicts or cancels.
+      } else if (active !== undefined && same(field, active.target, remote)
+        && !(field === 'cli' && this.generation.cli !== active.generation)) {
         // Event for our own in-flight write may precede its ACK. Keep newer final intent.
         if (field === 'cli' && this.cliDraftValue !== undefined) this.cliBase = cliStateKey(snapshot)
         this.clearError(field)
@@ -518,6 +525,14 @@ export class SettingsController {
       this.setError('cli', 'external-edit')
     }
     this.notify()
+  }
+
+  /** Only the current in-flight CLI restore may treat an explicit base-value event as in-progress evidence. */
+  private pendingCliRestoreEvidence(snapshot: SettingsSnapshot): boolean {
+    const active = this.activeIntent
+    if (active === undefined || active.field !== 'cli' || active.target !== null || active.attempted !== true) return false
+    if (this.generation.cli !== active.generation || this.pending.cli !== true || this.optimistic.cli !== null) return false
+    return cliRestoreKind(snapshot) === 'base-value'
   }
 
   setWritableSnapshot(snapshot: SettingsSnapshot): void { this.acceptExternal(snapshot) }
@@ -976,7 +991,10 @@ export class SettingsController {
       catch { retried = { ok: false, error: { code: 'transport/unknown' } } }
       if (this.disposed || this.epochValue !== epoch) return
       if (retried.ok && this.admit(retried.value) && targetMatches(retried.value, field, target, true)) {
-        this.snapshot = retried.value; this.invalidateStaleRetries(retried.value); this.settle(field, intent); return
+        this.snapshot = retried.value; this.invalidateStaleRetries(retried.value)
+        if (this.generation[field] === generation) this.settle(field, intent)
+        else if (field === 'cli') { this.cliBase = cliStateKey(retried.value); this.advanceQueuedCliBaseline(retried.value) }
+        return
       }
       // Every retry attempt shares the same unknown-outcome reconciliation path.
       let finalCheck: DescribeResult
@@ -986,7 +1004,10 @@ export class SettingsController {
       if (finalCheck.ok && this.admit(finalCheck.value)) {
         this.snapshot = finalCheck.value; this.invalidateStaleRetries(finalCheck.value)
         if (targetMatches(finalCheck.value, field, target, true) && writeChangedState(finalCheck.value)
-          && !explicitCliConflict(retryCode, finalCheck.value)) { this.settle(field, intent); return }
+          && !explicitCliConflict(retryCode, finalCheck.value)) {
+          if (this.generation[field] === generation) this.settle(field, intent)
+          return
+        }
       }
       this.reject(field, intent, retryCode === 'settings/rejected' ? 'settings/rejected' : retryCode === 'settings/conflict' ? 'conflict' : 'uncertain'); return
     }
@@ -1008,13 +1029,14 @@ export class SettingsController {
     }
   }
   private settle(field: EditableField, intent: Intent): void {
+    if (this.generation[field] !== intent.generation) return
     if (field === 'cli') {
       if (this.snapshot !== undefined) this.advanceQueuedCliBaseline(this.snapshot)
       this.cliBase = this.snapshot === undefined ? undefined : cliStateKey(this.snapshot)
     }
-    if (this.generation[field] === intent.generation) { delete this.optimistic[field]; delete this.pending[field]; this.clearError(field) }
+    delete this.optimistic[field]; delete this.pending[field]; this.clearError(field)
     if (field === 'cli') {
-      if (this.cliDraftValue !== undefined && this.cliDraftValue.trim() === (intent.target ?? '')) { this.cliDraftValue = undefined; this.cliBase = undefined }
+      if (this.cliDraftValue !== undefined && intent.target !== null && this.cliDraftValue.trim() === String(intent.target)) { this.cliDraftValue = undefined; this.cliBase = undefined }
       else this.cliBase = this.snapshot === undefined ? undefined : cliStateKey(this.snapshot)
     }
   }
