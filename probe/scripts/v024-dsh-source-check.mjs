@@ -331,6 +331,36 @@ ELECTRON_RUN_AS_NODE=1 exec "$executable" --expose-internals "$entry" "$@"
         rmSync(alt)
       }
       {
+        const mapped = join(r4PkgDir(r4a, 'dsh'), 'lib/mapped-bin.js'); writeFileSync(mapped, 'export {}\n')
+        r4WithManifest('dsh', { bin: { dsh: 'lib/bin.js' }, exports: { './lib/bin.js': { types: './lib/types/bin.d.ts', default: './lib/mapped-bin.js' } } }, () => {
+          clearOf(r4a, r4b)
+          const same = r4Status()
+          check(same.status === 'accepted' && JSON.stringify(ranOf(r4a, r4b)) === '["exe S2-R4-A","cli S2-R4-A"]', 'R4 dsh exports ./lib/bin.js same-package mapped target accepted', JSON.stringify({ status: same.status, ran: ranOf(r4a, r4b) }))
+        })
+        rmSync(mapped)
+      }
+      {
+        const mapped = join(r4PkgDir(r4a, 'dsh'), 'lib/mapped-b.js'); symlinkSync(join(r4PkgDir(r4b, 'dsh'), 'lib/bin.js'), mapped)
+        r4WithManifest('dsh', { bin: { dsh: 'lib/bin.js' }, exports: { './lib/bin.js': './lib/mapped-b.js' } }, () => r4CheckReject('R4 dsh exports ./lib/bin.js mapping target symlinked to B rejected mixed-source', 'mixed-source'))
+        rmSync(mapped)
+      }
+      {
+        const alt = join(r4PkgDir(r4a, 'dsh-base'), 'lib/array-alt.js'); writeFileSync(alt, 'export {}\n')
+        r4WithManifest('dsh-base', { exports: ['./lib/index.js', { types: './lib/types/index.d.ts', default: './lib/array-alt.js' }] }, () => {
+          clearOf(r4a, r4b)
+          const same = r4Status()
+          check(same.status === 'accepted' && JSON.stringify(ranOf(r4a, r4b)) === '["exe S2-R4-A","cli S2-R4-A"]', 'R4 exports root array runtime candidates owned by A accepted', JSON.stringify({ status: same.status, ran: ranOf(r4a, r4b) }))
+        })
+        rmSync(alt)
+      }
+      {
+        const alt = join(r4PkgDir(r4a, 'dsh-base'), 'lib/array-b.js'); symlinkSync(join(r4PkgDir(r4b, 'dsh-base'), 'lib/index.js'), alt)
+        r4WithManifest('dsh-base', { exports: ['./lib/index.js', './lib/array-b.js'] }, () => r4CheckReject('R4 exports root array candidate symlinked to B rejected mixed-source', 'mixed-source'))
+        rmSync(alt)
+      }
+      r4WithManifest('dsh-base', { exports: [{ default: 42 }] }, () => r4CheckReject('R4 exports root array with unprovable candidate shape rejected before execution', 'unprovable-entry'))
+      r4WithManifest('dsh-base', { exports: 42 }, () => r4CheckReject('R4 exports root scalar unprovable shape rejected before execution', 'unprovable-entry'))
+      {
         const baseEnv = { ...process.env, DSH_BIN: r4a.bin }; delete baseEnv.DSH_INSTALL_DIR
         const runStrict = (args, env) => spawnSync(process.execPath, [join(process.cwd(), 'scripts/check-versions.mjs'), ...args], { cwd: process.cwd(), encoding: 'utf8', env, timeout: 20_000 })
         for (const pkg of ['dsh', 'dsh-llm']) {

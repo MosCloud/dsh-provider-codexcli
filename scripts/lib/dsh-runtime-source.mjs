@@ -61,30 +61,38 @@ function expandProvableEntry(raw, resources, realBin) {
   return candidate
 }
 function withinPath(root, path) { return path === root || path.startsWith(`${root.replace(/\/+$/, '')}/`) }
-function runtimeDeclarationTargets(manifest) {
+function runtimeDeclarationTargets(name, manifest) {
   const targets = []
-  const add = value => { if (typeof value === 'string' && !value.includes('*')) targets.push(value) }
-  if (typeof manifest.bin === 'string') add(manifest.bin)
+  const addString = value => { if (typeof value === 'string' && !value.includes('*')) targets.push(value) }
+  const unprovable = what => { throw new DshSourceError(`host package ${name} manifest declares an unprovable ${what} runtime shape`, 'unprovable-entry') }
+  if (typeof manifest.bin === 'string') addString(manifest.bin)
   else if (manifest.bin !== null && typeof manifest.bin === 'object' && !Array.isArray(manifest.bin)) {
-    for (const value of Object.values(manifest.bin)) add(value)
+    for (const value of Object.values(manifest.bin)) addString(value)
   }
-  if (typeof manifest.main === 'string') add(manifest.main)
-  const collect = value => {
-    if (typeof value === 'string') { add(value); return }
-    if (Array.isArray(value)) { for (const item of value) collect(item); return }
-    if (value === null || typeof value !== 'object') return
+  if (typeof manifest.main === 'string') addString(manifest.main)
+  const collect = (value, kind) => {
+    if (typeof value === 'string') { addString(value); return }
+    if (Array.isArray(value)) {
+      if (value.length === 0) unprovable(`${kind} array`);
+      for (const item of value) collect(item, kind)
+      return
+    }
+    if (value === null) return
+    if (typeof value !== 'object') unprovable(`${kind} target`)
     for (const [condition, subpath] of Object.entries(value)) {
       if (condition === 'types' || condition === 'typings') continue
-      collect(subpath)
+      collect(subpath, kind)
     }
   }
   const exp = manifest.exports
-  if (typeof exp === 'string') collect(exp)
-  else if (exp !== null && typeof exp === 'object' && !Array.isArray(exp)) {
+  if (typeof exp === 'string') collect(exp, 'exports root')
+  else if (Array.isArray(exp)) collect(exp, 'exports root')
+  else if (exp !== null && typeof exp === 'object') {
     const keys = Object.keys(exp)
-    if (Object.hasOwn(exp, '.')) collect(exp['.'])
-    else if (!keys.some(key => key.startsWith('.'))) collect(exp)
-  }
+    if (Object.hasOwn(exp, '.')) collect(exp['.'], 'exports root')
+    else if (!keys.some(key => key.startsWith('.'))) collect(exp, 'exports root')
+    if (name === 'dsh' && Object.hasOwn(exp, './lib/bin.js')) collect(exp['./lib/bin.js'], 'exports ./lib/bin.js mapping')
+  } else if (exp !== undefined) unprovable('exports root')
   return [...new Set(targets)]
 }
 function proveRuntimeEntry(name, packageRoot, target) {
@@ -120,7 +128,7 @@ function proveRuntimeEntry(name, packageRoot, target) {
 }
 function proveHostRuntimeEntries(name, manifest, modulesRoot) {
   const packageRoot = join(modulesRoot, name)
-  const targets = [...new Set([...(HOST_RUNTIME_ENTRIES[name] ?? []), ...runtimeDeclarationTargets(manifest)])]
+  const targets = [...new Set([...(HOST_RUNTIME_ENTRIES[name] ?? []), ...runtimeDeclarationTargets(name, manifest)])]
   for (const target of targets) proveRuntimeEntry(name, packageRoot, target)
 }
 function ownedTemplateEntry(candidate, resources) {
