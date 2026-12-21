@@ -564,8 +564,10 @@ export class SettingsController {
         this.cancelDependents(field); this.setError(field, 'external-edit')
       }
     }
+    this.clearInvalidatedCliDraftForEffectiveChange(old, snapshot)
     this.invalidateIndependentCliDraft(snapshot)
-    if (this.cliDraftValue !== undefined && !this.pending.cli && cliChanged && !this.cliDraftInvalidated) {
+    const cliEffectiveChanged = !same('cli', valueOf(old, 'cli'), valueOf(snapshot, 'cli'))
+    if (this.cliDraftValue !== undefined && !this.pending.cli && cliChanged && (!this.cliDraftInvalidated || cliEffectiveChanged)) {
       this.clearCliDraft()
       this.setError('cli', 'external-edit')
     }
@@ -614,6 +616,22 @@ export class SettingsController {
     this.setError('cli', 'external-edit')
     return true
   }
+  /** A genuine effective CLI change clears a previously invalidated independent
+   * draft even when the snapshot arrives through internal reconciliation instead
+   * of an external event; same-effective source changes keep it invalidated. */
+  private clearInvalidatedCliDraftForEffectiveChange(previous: SettingsSnapshot | undefined, snapshot: SettingsSnapshot): boolean {
+    if (this.cliDraftValue === undefined || !this.cliDraftInvalidated) return false
+    if (previous !== undefined && same('cli', valueOf(previous, 'cli'), valueOf(snapshot, 'cli'))) return false
+    if (this.pending.cli === true) {
+      if (this.activeIntent?.field === 'cli' && this.activeIntent.status === 'pending') this.activeIntent.status = 'cancelled'
+      for (const queued of this.queue) if (queued.field === 'cli') queued.status = 'cancelled'
+      for (let i = this.queue.length - 1; i >= 0; i -= 1) if (this.queue[i]!.field === 'cli') this.queue.splice(i, 1)
+      this.cancelDependents('cli')
+    }
+    this.clearCliDraft()
+    this.setError('cli', 'external-edit')
+    return true
+  }
   private cancelForReadonly(): void {
     for (const intent of this.queue) if (intent.status === 'pending') intent.status = 'cancelled'
     this.queue.length = 0
@@ -623,9 +641,11 @@ export class SettingsController {
   }
   /** Internal trusted readback: apply the same authorization transition as an event. */
   private observeSnapshot(snapshot: SettingsSnapshot): boolean {
+    const previous = this.snapshot
     if (this.snapshot !== undefined && this.snapshot.writable !== snapshot.writable) this.authEpoch += 1
     this.snapshot = snapshot
     if (!snapshot.writable) { this.cancelForReadonly(); return false }
+    this.clearInvalidatedCliDraftForEffectiveChange(previous, snapshot)
     this.invalidateIndependentCliDraft(snapshot)
     return true
   }
@@ -1001,7 +1021,7 @@ export class SettingsController {
     if (!reply.ok || !this.admit(reply.value)) { this.reject(field, intent, 'describe-failed'); return }
     this.invalidateStaleRetries(reply.value)
     if (!this.observeSnapshot(reply.value)) { this.reject(field, intent, 'readonly'); return }
-    if (authEpoch !== this.authEpoch) return
+    if (authEpoch !== this.authEpoch || (intent.field === 'cli' && intent.status !== 'pending')) return
     if (targetMatches(reply.value, field, target)) { this.settle(field, intent); return }
     if (field === 'models') {
       const internal = validateCatalogToggleProof(this.catalogInfo(), reply.value, Array.isArray(target) ? target as string[] : [], intent.baseline, intent.proof)
@@ -1075,7 +1095,7 @@ export class SettingsController {
       if (!check.ok || !this.admit(check.value)) { this.reject(field, intent, 'uncertain'); return }
       this.invalidateStaleRetries(check.value)
       if (!this.observeSnapshot(check.value)) { this.reject(field, intent, 'readonly'); return }
-      if (authEpoch !== this.authEpoch) return
+      if (authEpoch !== this.authEpoch || (intent.field === 'cli' && intent.status !== 'pending')) return
       if (targetMatches(check.value, field, target, true)) {
         // An explicit conflict never proves this write succeeded, even if a fresh
         // readback (possibly written by another client) now equals our target.
@@ -1133,7 +1153,7 @@ export class SettingsController {
       if (finalCheck.ok && this.admit(finalCheck.value)) {
         this.invalidateStaleRetries(finalCheck.value)
         if (!this.observeSnapshot(finalCheck.value)) { this.reject(field, intent, 'readonly'); return }
-        if (authEpoch !== this.authEpoch) return
+        if (authEpoch !== this.authEpoch || (intent.field === 'cli' && intent.status !== 'pending')) return
         if (!explicitWriteReject(retryCode) && targetMatches(finalCheck.value, field, target, true) && writeChangedState(finalCheck.value)) {
           this.settle(field, intent, true)
           return

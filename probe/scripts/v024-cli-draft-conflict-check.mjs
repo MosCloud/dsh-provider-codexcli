@@ -760,6 +760,60 @@ async function runR8ReactRoundTripHostValue() {
  } finally { gateA.resolve({ ok: false }); await ui.cleanup() }
 }
 await runR8ReactRoundTripHostValue()
+// Ninth-review B5-3c pre-fix matrix in the embedded React client.
+async function runR9ReactThirdValue({ kind, mode }) {
+ const s = new FakeSettings({ routes, models: ['a'], cli: '/old', base: { codexBin: '/base' }, user: { models: ['a'], codexBin: '/old' } })
+ const gateA = Promise.withResolvers(), entered = Promise.withResolvers()
+ s.hook = { mutate(self, ns, ops, rev) {
+  if (kind === 'set' ? ops[0]?.value === '/base' : ops[0]?.op === 'unset') { entered.resolve(); return gateA.promise }
+  return self.doMutate(ns, ops, rev)
+ } }
+ const ui = await mount({ settings: s, readCatalog: async () => view, settle: 30 })
+ const input = () => ui.query('input')
+ const ops = () => s.ops.map(row => row.ops[0].op === 'unset' ? 'unset' : row.ops[0].value)
+ const alert = () => ui.query('[data-dsh-cx-alert]')?.textContent ?? ''
+ const pull = async () => { const before = s.describes; await act(async () => { ui.emit('settings/document-updated', NS, s.revision); await new Promise(resolve => setTimeout(resolve, 20)) }); if (s.describes <= before) throw Error('no pull') }
+ try {
+  if (kind === 'set') { await ui.type(input(), '/base'); await ui.key(input(), 'Enter') }
+  else await ui.click(ui.query('[data-dsh-cx-cli-restore]'))
+  await entered.promise
+  let ack
+  if (kind === 'set') {
+   s.value.codexBin = '/base'; s.user.codexBin = '/base'; s.revision = 2; ack = s.entry(); await pull()
+  } else {
+   delete s.user.codexBin; delete s.user.models; s.value.codexBin = '/base'; s.revision = 2; ack = s.entry(); await pull()
+  }
+  await ui.type(input(), '/B')
+  if (kind === 'set') {
+   delete s.user.codexBin; delete s.user.models; s.value.codexBin = '/base'; s.value.models = []; s.revision = 3; await pull()
+   s.user.codexBin = '/third'; s.value.codexBin = '/third'; s.revision = 4; await pull()
+   gateA.resolve({ ok: true, value: ack }); await ui.tick(100)
+  } else {
+   s.user.codexBin = '/base'; s.value.codexBin = '/base'; s.user.models = ['a']; s.value.models = ['a']; s.revision = 3; await pull()
+   if (mode === 'ack-before-third') {
+    gateA.resolve({ ok: true, value: ack }); await ui.tick(100)
+    s.user.codexBin = '/third'; s.value.codexBin = '/third'; s.revision = 4; await pull()
+   } else {
+    s.user.codexBin = '/third'; s.value.codexBin = '/third'; s.revision = 4
+    gateA.resolve({ ok: false, error: { code: 'gateway/internal' } }); await ui.tick(120)
+    await pull()
+   }
+  }
+  const held = { input: input().value, alert: alert(), pending: ui.text().includes('写入中…') }
+  await ui.blur(input()); await ui.key(input(), 'Enter'); await ui.tick(80)
+  const final = { input: input().value, alert: alert(), pending: ui.text().includes('写入中…') }
+  const ok = held.input === '/third' && held.alert.includes('外部修改') && !held.pending
+   && final.input === '/third' && final.alert.includes('外部修改') && !final.pending
+   && JSON.stringify(ops()) === JSON.stringify([kind === 'set' ? '/base' : 'unset']) && s.value.codexBin === '/third' && s.user.codexBin === '/third'
+  if (ok) passed += 1; else failed += 1
+  console.log(`${ok ? 'PASS' : 'FAIL'}  R9 React third value ${kind} ${mode}  ${JSON.stringify({ ops: ops(), held, final, actual: s.value.codexBin, userBin: s.user.codexBin })}`)
+ } finally { gateA.resolve({ ok: false }); await ui.cleanup() }
+}
+for (const spec of [
+ { kind: 'set', mode: 'event-before-ack' },
+ { kind: 'restore', mode: 'ack-before-third' },
+ { kind: 'restore', mode: 'lost-read-first' },
+]) await runR9ReactThirdValue(spec)
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)
 console.log(`TOTAL ${passed + failed} PASSED ${passed} FAILED ${failed}`)
 process.exitCode = failed ? 1 : 0

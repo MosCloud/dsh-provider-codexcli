@@ -546,8 +546,10 @@ class SettingsController {
                 this.setError(field, 'external-edit');
             }
         }
+        this.clearInvalidatedCliDraftForEffectiveChange(old, snapshot);
         this.invalidateIndependentCliDraft(snapshot);
-        if (this.cliDraftValue !== undefined && !this.pending.cli && cliChanged && !this.cliDraftInvalidated) {
+        const cliEffectiveChanged = !same('cli', valueOf(old, 'cli'), valueOf(snapshot, 'cli'));
+        if (this.cliDraftValue !== undefined && !this.pending.cli && cliChanged && (!this.cliDraftInvalidated || cliEffectiveChanged)) {
             this.clearCliDraft();
             this.setError('cli', 'external-edit');
         }
@@ -598,6 +600,26 @@ class SettingsController {
         this.setError('cli', 'external-edit');
         return true;
     }
+    clearInvalidatedCliDraftForEffectiveChange(previous, snapshot) {
+        if (this.cliDraftValue === undefined || !this.cliDraftInvalidated)
+            return false;
+        if (previous !== undefined && same('cli', valueOf(previous, 'cli'), valueOf(snapshot, 'cli')))
+            return false;
+        if (this.pending.cli === true) {
+            if (this.activeIntent?.field === 'cli' && this.activeIntent.status === 'pending')
+                this.activeIntent.status = 'cancelled';
+            for (const queued of this.queue)
+                if (queued.field === 'cli')
+                    queued.status = 'cancelled';
+            for (let i = this.queue.length - 1; i >= 0; i -= 1)
+                if (this.queue[i].field === 'cli')
+                    this.queue.splice(i, 1);
+            this.cancelDependents('cli');
+        }
+        this.clearCliDraft();
+        this.setError('cli', 'external-edit');
+        return true;
+    }
     cancelForReadonly() {
         for (const intent of this.queue)
             if (intent.status === 'pending')
@@ -610,6 +632,7 @@ class SettingsController {
         this.clearCliDraft();
     }
     observeSnapshot(snapshot) {
+        const previous = this.snapshot;
         if (this.snapshot !== undefined && this.snapshot.writable !== snapshot.writable)
             this.authEpoch += 1;
         this.snapshot = snapshot;
@@ -617,6 +640,7 @@ class SettingsController {
             this.cancelForReadonly();
             return false;
         }
+        this.clearInvalidatedCliDraftForEffectiveChange(previous, snapshot);
         this.invalidateIndependentCliDraft(snapshot);
         return true;
     }
@@ -1086,7 +1110,7 @@ class SettingsController {
                 this.reject(field, intent, 'readonly');
                 return;
             }
-            if (authEpoch !== this.authEpoch)
+            if (authEpoch !== this.authEpoch || (intent.field === 'cli' && intent.status !== 'pending'))
                 return;
             if (targetMatches(reply.value, field, target)) {
                 this.settle(field, intent);
@@ -1192,7 +1216,7 @@ class SettingsController {
                     this.reject(field, intent, 'readonly');
                     return;
                 }
-                if (authEpoch !== this.authEpoch)
+                if (authEpoch !== this.authEpoch || (intent.field === 'cli' && intent.status !== 'pending'))
                     return;
                 if (targetMatches(check.value, field, target, true)) {
                     if (!explicitWriteReject(code) && writeChangedState(check.value)) {
@@ -1280,7 +1304,7 @@ class SettingsController {
                         this.reject(field, intent, 'readonly');
                         return;
                     }
-                    if (authEpoch !== this.authEpoch)
+                    if (authEpoch !== this.authEpoch || (intent.field === 'cli' && intent.status !== 'pending'))
                         return;
                     if (!explicitWriteReject(retryCode) && targetMatches(finalCheck.value, field, target, true) && writeChangedState(finalCheck.value)) {
                         this.settle(field, intent, true);

@@ -12,7 +12,7 @@ const HOST_ENTRY = { dsh: 'lib/bin.js', 'dsh-llm': 'lib/index.js', 'dsh-agent-pr
 const seedEntries = (aiDir, content) => { for (const [pkg, rel] of Object.entries(HOST_ENTRY)) { const file = join(aiDir, pkg, rel); mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, content ?? `// runtime ${pkg}\n`) } }
 function fixture(name, version = ver) { const root = join(T, name); mkdirSync(join(root, 'bin'), { recursive: true }); const bin = join(root, 'bin/dsh'); writeFileSync(bin, `#!/usr/bin/env node\nif (process.argv.includes('--version')) console.log('${version}')\n`); chmodSync(bin, 0o755); for (const pkg of ['dsh', 'dsh-llm', 'dsh-agent-preset', 'dsh-base', 'dsh-headless', 'dsh-sdk-protocol']) { const dir = join(root, 'node_modules/@deepseek-ai', pkg); mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: `@deepseek-ai/${pkg}`, version: pkg === 'dsh-llm' || pkg === 'dsh' ? version : '1.0.0' })) } seedEntries(join(root, 'node_modules/@deepseek-ai')); return { root, bin } }
 const errReason = fn => { try { fn(); return 'PASS' } catch (e) { return e instanceof DshSourceError ? e.reason : 'other' } }
-const strictRejectionOk = (child, expectedReason, ran) => {
+const rejectionReasonOk = (child, expectedReason, ran) => {
   const output = `${child.stdout ?? ''}\n${child.stderr ?? ''}`
   const escaped = expectedReason.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   return child.error === undefined && child.signal === null && child.status === 1 && ran.length === 0
@@ -24,10 +24,10 @@ const strictRejectionOk = (child, expectedReason, ran) => {
 try {
   const syntheticStrict = (stdout, stderr, status = 1) => ({ status, signal: null, error: undefined, stdout, stderr })
   const validStrictFailure = "DshSourceError: known direct import failed\n{\n  code: 'DSH_SOURCE',\n  reason: 'mixed-source'\n}\n"
-  check(strictRejectionOk(syntheticStrict('', validStrictFailure), 'mixed-source', []) === true, 'R8 strict assertion accepts genuine DSH_SOURCE exact reason exit1 with zero execution')
-  check(strictRejectionOk(syntheticStrict('DSH runtime source: layout=installation root=/A\n', validStrictFailure), 'mixed-source', []) === false, 'R8 strict assertion rejects success identity output DSH runtime source')
-  check(strictRejectionOk(syntheticStrict('CANDIDATE DSH runtime source (evaluation only; not formal compatibility approval): layout=installation root=/A\n', validStrictFailure), 'mixed-source', []) === false, 'R8 strict assertion rejects candidate success identity output regardless of suffix')
-  check(strictRejectionOk(syntheticStrict('', validStrictFailure.replace('mixed-source', 'mixed-version')), 'mixed-source', []) === false, 'R8 strict assertion rejects wrong reason even with DSH_SOURCE exit1')
+  check(rejectionReasonOk(syntheticStrict('', validStrictFailure), 'mixed-source', []) === true, 'R8 strict assertion accepts genuine DSH_SOURCE exact reason exit1 with zero execution')
+  check(rejectionReasonOk(syntheticStrict('DSH runtime source: layout=installation root=/A\n', validStrictFailure), 'mixed-source', []) === false, 'R8 strict assertion rejects success identity output DSH runtime source')
+  check(rejectionReasonOk(syntheticStrict('CANDIDATE DSH runtime source (evaluation only; not formal compatibility approval): layout=installation root=/A\n', validStrictFailure), 'mixed-source', []) === false, 'R8 strict assertion rejects candidate success identity output regardless of suffix')
+  check(rejectionReasonOk(syntheticStrict('', validStrictFailure.replace('mixed-source', 'mixed-version')), 'mixed-source', []) === false, 'R8 strict assertion rejects wrong reason even with DSH_SOURCE exit1')
   const A = fixture('A'); const B = fixture('B'); const C = fixture('C', '0.3.0-rc.5'); const D = { bin: join(T, 'D-bin') }; writeFileSync(D.bin, `#!/bin/sh\necho ${ver}\n`); chmodSync(D.bin, 0o755)
   const a = resolveDshRuntimeSource({ bin: A.bin, installDir: A.root, expectedVersion: ver }); check(a.layout === 'installation' && a.installRoot === realpathSync(A.root) && a.modulesRoot.startsWith(realpathSync(A.root)) && a.pairingEvidence.actualEntry === realpathSync(A.bin) && a.pairingEvidence.dshHostVersion === ver, 'A+A explicit pair passes and reports same source identity', JSON.stringify(a))
   const abin = resolveDshRuntimeSource({ bin: A.bin, expectedVersion: ver }); check(abin.installRoot === a.installRoot && abin.modulesRoot === a.modulesRoot, 'A bin alone derives its own paired root/modules')
@@ -231,7 +231,7 @@ ELECTRON_RUN_AS_NODE=1 exec "$executable" --expose-internals "$entry" "$@"
       ]) {
         clearOf(ea, eb)
         const child = runCheck(args, env)
-        check(child.status !== 0 && ranOf(ea, eb).length === 0, `S2 check-versions ${label} refuses cross-install entry symlink with zero execution`, JSON.stringify({ exit: child.status, ran: ranOf(ea, eb) }))
+        check(rejectionReasonOk(child, 'mixed-source', ranOf(ea, eb)), `S2 check-versions ${label} refuses cross-install entry symlink with zero execution`, JSON.stringify({ exit: child.status, error: child.error?.code, signal: child.signal, expectedReason: 'mixed-source', ran: ranOf(ea, eb), stderrTail: String(child.stderr ?? '').trim().split('\n').slice(-4).join(' | ').slice(0, 360) }))
       }
 
       const [ra2, rootB] = mkPair('Root')
@@ -399,7 +399,7 @@ ELECTRON_RUN_AS_NODE=1 exec "$executable" --expose-internals "$entry" "$@"
             clearOf(r4a, r4b)
             const child = runStrict(args, env)
             const output = `${child.stdout ?? ''}\n${child.stderr ?? ''}`
-            check(strictRejectionOk(child, 'mixed-source', ranOf(r4a, r4b)), `R4 check-versions --${label} --strict-runtime rejects ${pkg} entry symlink with zero execution`, JSON.stringify({ exit: child.status, error: child.error?.code, signal: child.signal, ran: ranOf(r4a, r4b), tail: output.trim().split('\n').slice(-4).join(' | ').slice(0, 240) }))
+            check(rejectionReasonOk(child, 'mixed-source', ranOf(r4a, r4b)), `R4 check-versions --${label} --strict-runtime rejects ${pkg} entry symlink with zero execution`, JSON.stringify({ exit: child.status, error: child.error?.code, signal: child.signal, ran: ranOf(r4a, r4b), tail: output.trim().split('\n').slice(-4).join(' | ').slice(0, 240) }))
           }
           rmSync(aEntry); writeFileSync(aEntry, original); chmodSync(aEntry, 0o644)
         }
@@ -442,7 +442,7 @@ ELECTRON_RUN_AS_NODE=1 exec "$executable" --expose-internals "$entry" "$@"
             ]) {
               clearOf(na, nb)
               const child = spawnSync(process.execPath, [join(process.cwd(), 'scripts/check-versions.mjs'), ...args], { cwd: process.cwd(), encoding: 'utf8', env, timeout: 20_000 })
-              check(strictRejectionOk(child, expectedReason, ranOf(na, nb)), `R5 near manifest ${label} rejected by --${mode} --strict-runtime with zero execution`, JSON.stringify({ exit: child.status, error: child.error?.code, signal: child.signal, expectedReason, ran: ranOf(na, nb), stderrTail: String(child.stderr ?? '').trim().split('\n').slice(-4).join(' | ').slice(0, 360) }))
+              check(rejectionReasonOk(child, expectedReason, ranOf(na, nb)), `R5 near manifest ${label} rejected by --${mode} --strict-runtime with zero execution`, JSON.stringify({ exit: child.status, error: child.error?.code, signal: child.signal, expectedReason, ran: ranOf(na, nb), stderrTail: String(child.stderr ?? '').trim().split('\n').slice(-4).join(' | ').slice(0, 360) }))
             }
           }
           rmSync(manifestPath); symlinkSync(join(nb.appRoot, 'node_modules/@deepseek-ai/dsh/package.json'), manifestPath)
@@ -550,7 +550,7 @@ ELECTRON_RUN_AS_NODE=1 exec "$executable" --expose-internals "$entry" "$@"
           ]) {
             clearOf(na, nb)
             const child = spawnSync(process.execPath, [join(process.cwd(), 'scripts/check-versions.mjs'), ...args], { cwd: process.cwd(), encoding: 'utf8', env, timeout: 20_000 })
-            check(strictRejectionOk(child, 'mixed-source', ranOf(na, nb)), `R5 Desktop entry alias with nearer B rejected by --${mode} --strict-runtime with zero execution`, JSON.stringify({ exit: child.status, error: child.error?.code, signal: child.signal, ran: ranOf(na, nb), stderrTail: String(child.stderr ?? '').trim().split('\n').slice(-4).join(' | ').slice(0, 360) }))
+            check(rejectionReasonOk(child, 'mixed-source', ranOf(na, nb)), `R5 Desktop entry alias with nearer B rejected by --${mode} --strict-runtime with zero execution`, JSON.stringify({ exit: child.status, error: child.error?.code, signal: child.signal, ran: ranOf(na, nb), stderrTail: String(child.stderr ?? '').trim().split('\n').slice(-4).join(' | ').slice(0, 360) }))
           }
           rmSync(join(nearDir, 'dsh')); rmSync(na.entry); writeFileSync(na.entry, entryBytes); chmodSync(na.entry, 0o755)
         }
@@ -573,7 +573,7 @@ ELECTRON_RUN_AS_NODE=1 exec "$executable" --expose-internals "$entry" "$@"
             ]) {
               clearOf(na, nb)
               const child = spawnSync(process.execPath, [join(process.cwd(), 'scripts/check-versions.mjs'), ...args], { cwd: process.cwd(), encoding: 'utf8', env, timeout: 20_000 })
-              check(strictRejectionOk(child, expectedStatus, ranOf(na, nb)), `R7 explicit entry ${label} rejected by --${mode} --strict-runtime with zero execution`, JSON.stringify({ exit: child.status, error: child.error?.code, signal: child.signal, expectedReason: expectedStatus, ran: ranOf(na, nb), stderrTail: String(child.stderr ?? '').trim().split('\n').slice(-4).join(' | ').slice(0, 360) }))
+              check(rejectionReasonOk(child, expectedStatus, ranOf(na, nb)), `R7 explicit entry ${label} rejected by --${mode} --strict-runtime with zero execution`, JSON.stringify({ exit: child.status, error: child.error?.code, signal: child.signal, expectedReason: expectedStatus, ran: ranOf(na, nb), stderrTail: String(child.stderr ?? '').trim().split('\n').slice(-4).join(' | ').slice(0, 360) }))
             }
           }
           const staticSource = `#!/usr/bin/env node\nimport { runCli } from '@deepseek-ai/dsh/lib/bin.js'\nrunCli()\n`

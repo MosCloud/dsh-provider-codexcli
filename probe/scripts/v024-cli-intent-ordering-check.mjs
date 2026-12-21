@@ -1198,6 +1198,88 @@ for (const mode of ['restore-success', 'restore-lost', 'restore-conflict', 'rest
   check(result.ok, `R8 restore source round-trip ${mode}`, JSON.stringify(result))
 }
 
+// Ninth-review B5-3c: once an invalidated independent draft exists, a genuine
+// third effective CLI value must clear that draft and show the third value while
+// keeping external-edit; same-effective source changes must still preserve it.
+async function runInvalidatedThirdValueCase(mode) {
+  let rev = 1, state = fullState({ value: { codexBin: '/old', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/old' })
+  const calls = [], pending = []
+  const snapshot = () => ({ ns: NS, revision: rev, ...structuredClone(state), value: structuredClone(state.value) })
+  const host = {
+    async describe() { return { ok: true, value: snapshot() } },
+    mutate(_ns, ops) {
+      calls.push(ops[0].op === 'unset' ? 'unset' : ops[0].value)
+      return new Promise(resolve => pending.push({ resolve }))
+    },
+  }
+  const ctl = new SettingsController(host, { ns: NS })
+  await ctl.start()
+  const restore = mode.startsWith('restore')
+  if (restore) ctl.restoreCliInherited()
+  else { ctl.editCli('/base'); ctl.commitCli() }
+  const entered = await waitFor(() => pending.length === 1, 250)
+  let ack
+  if (restore) {
+    rev = 2; state = inheritedBaseState(['a']); ack = snapshot(); ctl.acceptExternal(snapshot())
+  } else {
+    rev = 2; state = fullState({ value: { codexBin: '/base', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/base', baseCodexBin: '/base' }); ack = snapshot(); ctl.acceptExternal(snapshot())
+  }
+  ctl.editCli('/B')
+  let beforeEventOk = true
+  if (restore) {
+    rev = 3; state = fullState({ value: { codexBin: '/base', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/base', baseCodexBin: '/base' })
+    ctl.acceptExternal(snapshot())
+    if (mode === 'restore-lost-read-first') {
+      rev = 4; state = fullState({ value: { codexBin: '/third', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/third', baseCodexBin: '/base' })
+      pending[0].resolve({ ok: false, error: { code: 'gateway/internal' } })
+      const readDone = await waitFor(() => !ctl.getState().busy, 300)
+      const beforeEvent = ctl.getState()
+      beforeEventOk = readDone && beforeEvent.cliDraft === undefined && beforeEvent.errors.cli?.code === 'external-edit' && beforeEvent.snapshot?.value?.codexBin === '/third' && beforeEvent.pending.cli !== true
+      ctl.acceptExternal(snapshot())
+    } else if (mode === 'restore-ack-before-third' || mode === 'restore-conflict-before-third') {
+      pending[0].resolve(mode === 'restore-ack-before-third' ? { ok: true, value: ack } : { ok: false, error: { code: 'settings/conflict' } })
+      await waitFor(() => !ctl.getState().busy, 300)
+      rev = 4; state = fullState({ value: { codexBin: '/third', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/third', baseCodexBin: '/base' })
+      ctl.acceptExternal(snapshot())
+    } else if (mode === 'restore-event-inherited-third-before-ack' || mode === 'restore-event-explicit-third-before-ack') {
+      rev = 4
+      state = mode === 'restore-event-inherited-third-before-ack'
+        ? { writable: true, value: { codexBin: '/third', models: ['a'], injectThirdPartyProfile: false }, baseCodexBin: '/third', cliOrigin: 'unset' }
+        : fullState({ value: { codexBin: '/third', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/third', baseCodexBin: '/third' })
+      ctl.acceptExternal(snapshot())
+      pending[0].resolve({ ok: true, value: ack })
+    } else {
+      rev = 4; state = fullState({ value: { codexBin: '/third', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/third', baseCodexBin: '/base' })
+      ctl.acceptExternal(snapshot())
+      pending[0].resolve({ ok: true, value: ack })
+    }
+  } else {
+    rev = 3; state = inheritedBaseState([]); ctl.acceptExternal(snapshot())
+    if (mode === 'set-event-before-ack') {
+      rev = 4; state = fullState({ value: { codexBin: '/third', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/third', baseCodexBin: '/base' })
+      ctl.acceptExternal(snapshot())
+      pending[0].resolve({ ok: true, value: ack })
+    } else {
+      pending[0].resolve({ ok: true, value: ack })
+      await waitFor(() => !ctl.getState().busy, 300)
+      rev = 4; state = fullState({ value: { codexBin: '/third', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/third', baseCodexBin: '/base' })
+      ctl.acceptExternal(snapshot())
+    }
+  }
+  await ctl.whenIdle()
+  const held = ctl.getState()
+  const heldOk = entered && beforeEventOk && held.cliDraft === undefined && held.errors.cli?.code === 'external-edit' && held.pending.cli !== true && held.snapshot?.value?.codexBin === '/third'
+  ctl.commitCli(false); ctl.commitCli(true); await new Promise(resolve => setTimeout(resolve, 30))
+  const out = ctl.getState()
+  const ok = heldOk && out.cliDraft === undefined && out.errors.cli?.code === 'external-edit' && out.pending.cli !== true && out.snapshot?.value?.codexBin === '/third' && JSON.stringify(calls) === JSON.stringify([restore ? 'unset' : '/base'])
+  ctl.dispose()
+  return { ok, entered, beforeEventOk, heldOk, calls, heldDraft: held.cliDraft, heldErr: held.errors.cli?.code, finalValue: out.snapshot?.value?.codexBin, finalDraft: out.cliDraft, finalErr: out.errors, finalPending: out.pending }
+}
+for (const mode of ['set-event-before-ack', 'set-ack-before-third', 'restore-event-before-ack', 'restore-event-inherited-third-before-ack', 'restore-event-explicit-third-before-ack', 'restore-ack-before-third', 'restore-conflict-before-third', 'restore-lost-read-first']) {
+  const result = await runInvalidatedThirdValueCase(mode)
+  check(result.ok, `R9 third value clears invalidated draft ${mode}`, JSON.stringify(result))
+}
+
 // Reauthorization before the old ACK arrives: old intent is canceled at revoke
 // and must not become the predecessor of a new intent in the new auth epoch.
 {
