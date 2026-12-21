@@ -986,6 +986,7 @@ class SettingsController {
             const base = field === 'cli' ? cliStateKey(reply.value) : valueOf(reply.value, field);
             const writeChangedState = (snapshot) => !same(field, base, field === 'cli' ? cliStateKey(snapshot) : valueOf(snapshot, field));
             const baselineMatches = same(field, intent.baseline, base);
+            const explicitCliConflict = (failureCode, snapshot) => failureCode === 'settings/conflict' && field === 'cli' && cliRestoreKind(snapshot) === 'base-value';
             if (!baselineMatches && !targetMatches(reply.value, field, target)) {
                 this.reject(field, intent, 'external-edit');
                 return;
@@ -1047,7 +1048,7 @@ class SettingsController {
                 this.snapshot = check.value;
                 this.invalidateStaleRetries(check.value);
                 if (targetMatches(check.value, field, target, true)) {
-                    if (writeChangedState(check.value)) {
+                    if (writeChangedState(check.value) && !explicitCliConflict(code, check.value)) {
                         this.settle(field, intent);
                         return;
                     }
@@ -1112,16 +1113,17 @@ class SettingsController {
                 }
                 if (this.disposed || this.epochValue !== epoch)
                     return;
+                const retryCode = retried.ok ? 'uncertain' : (retried.error?.code ?? 'uncertain');
                 if (finalCheck.ok && this.admit(finalCheck.value)) {
                     this.snapshot = finalCheck.value;
                     this.invalidateStaleRetries(finalCheck.value);
-                    if (targetMatches(finalCheck.value, field, target, true) && writeChangedState(finalCheck.value)) {
+                    if (targetMatches(finalCheck.value, field, target, true) && writeChangedState(finalCheck.value)
+                        && !explicitCliConflict(retryCode, finalCheck.value)) {
                         this.settle(field, intent);
                         return;
                     }
                 }
-                const retryCode = retried.ok ? 'uncertain' : (retried.error?.code ?? 'uncertain');
-                this.reject(field, intent, retryCode === 'settings/rejected' ? 'settings/rejected' : 'uncertain');
+                this.reject(field, intent, retryCode === 'settings/rejected' ? 'settings/rejected' : retryCode === 'settings/conflict' ? 'conflict' : 'uncertain');
                 return;
             }
             const failure = result;
@@ -2243,10 +2245,11 @@ exports.CatalogViewGate = CatalogViewGate;
           contextKey: snapshot === undefined ? undefined : contextKeyOf(snapshot),
           token: snapshot?.value?.refreshToken,
         })
-        const liveContextMatches = snapshot => liveGate !== undefined && snapshot !== undefined
-          && eng.liveProofExpired !== true
+        const liveContextIdentityMatches = snapshot => liveGate !== undefined && snapshot !== undefined
           && eng.liveContextKey === contextKeyOf(snapshot)
           && eng.liveToken === snapshot.value.refreshToken
+        const liveContextMatches = snapshot => liveContextIdentityMatches(snapshot)
+          && eng.liveProofExpired !== true
         const readRawLive = async () => {
           if (typeof props.readCatalog !== 'function') throw new Error('catalogue unavailable')
           let timer
@@ -2925,24 +2928,39 @@ exports.CatalogViewGate = CatalogViewGate;
               if (previous === undefined) return 'models-context-changed'
               const gen = liveGate.connectionGen
               const proofEpoch = ++liveEvidenceEpoch
+              const start = snapshotContext(snapshot)
+              const requestCurrent = () => {
+                if (!alive || liveGate === undefined || gen !== liveGate.connectionGen || proofEpoch !== liveEvidenceEpoch) return false
+                const latest = eng.controller?.getState().snapshot
+                if (latest === undefined) return false
+                const now = snapshotContext(latest)
+                return now.contextKey === start.contextKey && now.token === start.token
+              }
               let raw
-              try { raw = await readRawLive() } catch {
-                if (gen === liveGate.connectionGen) { liveGate.invalidate(); liveEvidenceEpoch += 1; applyLiveView(undefined); force() }
+              let readFailed = false
+              try { raw = await readRawLive() } catch { readFailed = true }
+              // A newer proof/display read or a connection/source change owns the
+              // live view now: discard this request's result without clearing it.
+              if (!requestCurrent()) return 'models-context-changed'
+              const latest = eng.controller?.getState().snapshot
+              if (!liveContextIdentityMatches(latest)) return 'models-context-changed'
+              const parsed = readFailed ? undefined : runtime.catalogClient.parseRemoteCatalogView(raw)
+              // Same-source failure clear is independent of proof freshness: a failed
+              // DTO or throw crossing TTL is still a real failure for the current request.
+              if (readFailed || parsed === undefined || parsed.snapshot.status === 'failed') {
+                liveGate.invalidate(); liveEvidenceEpoch += 1; applyLiveView(undefined); force()
                 return 'models-context-changed'
               }
-              if (!alive || gen !== liveGate.connectionGen || proofEpoch !== liveEvidenceEpoch) return 'models-context-changed'
-              const latest = eng.controller?.getState().snapshot
-              if (!liveContextMatches(latest)) return 'models-context-changed'
-              const parsed = runtime.catalogClient.parseRemoteCatalogView(raw)
-              if (parsed === undefined || parsed.snapshot.status === 'failed') {
-                liveGate.invalidate(); liveEvidenceEpoch += 1; applyLiveView(undefined); force()
+              // Only a success response needs a fresh proof to authorize a write.
+              if (liveView() !== previous) {
+                if (eng.liveProofExpired !== true) expireLiveProof()
+                force()
                 return 'models-context-changed'
               }
               if (!runtime.catalogClient.sameCatalogEvidence(previous, parsed)) {
                 expireLiveProof(); force()
                 return 'models-context-changed'
               }
-              if (liveView() !== previous) return 'models-context-changed'
               const current = liveGate.accept(parsed, gen)
               if (current === undefined) { liveGate.invalidate(); liveEvidenceEpoch += 1; applyLiveView(undefined); force(); return 'models-context-changed' }
               applyLiveView(current); force()

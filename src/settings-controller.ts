@@ -902,6 +902,8 @@ export class SettingsController {
     // was formed. A newer revision acquired by re-reading is not permission to
     // overwrite a same-field external change.
     const baselineMatches = same(field, intent.baseline, base)
+    const explicitCliConflict = (failureCode: string | undefined, snapshot: SettingsSnapshot): boolean =>
+      failureCode === 'settings/conflict' && field === 'cli' && cliRestoreKind(snapshot) === 'base-value'
     if (!baselineMatches && !targetMatches(reply.value, field, target)) {
       this.reject(field, intent, 'external-edit'); return
     }
@@ -941,7 +943,11 @@ export class SettingsController {
       this.snapshot = check.value
       this.invalidateStaleRetries(check.value)
       if (targetMatches(check.value, field, target, true)) {
-        if (writeChangedState(check.value)) { this.settle(field, intent); return }
+        // A Host that explicitly rejected the write is evidence of a conflict. An
+        // explicit base-value result keeps a sibling override, so it must not be
+        // silently settled as if the write had succeeded; only unknown/lost ACKs
+        // reconcile through the fresh describe.
+        if (writeChangedState(check.value) && !explicitCliConflict(code, check.value)) { this.settle(field, intent); return }
         this.reject(field, intent, code === 'settings/conflict' ? 'conflict' : 'uncertain'); return
       }
       if (code !== 'settings/conflict' || this.generation[field] !== generation
@@ -976,12 +982,13 @@ export class SettingsController {
       let finalCheck: DescribeResult
       try { finalCheck = await this.host.describe() } catch { finalCheck = { ok: false } }
       if (this.disposed || this.epochValue !== epoch) return
+      const retryCode = retried.ok ? 'uncertain' : ((retried as { readonly error?: { readonly code?: string } }).error?.code ?? 'uncertain')
       if (finalCheck.ok && this.admit(finalCheck.value)) {
         this.snapshot = finalCheck.value; this.invalidateStaleRetries(finalCheck.value)
-        if (targetMatches(finalCheck.value, field, target, true) && writeChangedState(finalCheck.value)) { this.settle(field, intent); return }
+        if (targetMatches(finalCheck.value, field, target, true) && writeChangedState(finalCheck.value)
+          && !explicitCliConflict(retryCode, finalCheck.value)) { this.settle(field, intent); return }
       }
-      const retryCode = retried.ok ? 'uncertain' : ((retried as { readonly error?: { readonly code?: string } }).error?.code ?? 'uncertain')
-      this.reject(field, intent, retryCode === 'settings/rejected' ? 'settings/rejected' : 'uncertain'); return
+      this.reject(field, intent, retryCode === 'settings/rejected' ? 'settings/rejected' : retryCode === 'settings/conflict' ? 'conflict' : 'uncertain'); return
     }
     const failure = result as { readonly error?: { readonly code?: string; readonly message?: string } }
     this.reject(field, intent, failure.error?.code ?? 'rejected', failure.error?.message)

@@ -83,7 +83,7 @@ try {
   check((r.user === undefined || !Object.hasOwn(r.user, 'codexBin')) && r.value?.codexBin === bin, 'unset codexBin removes override and restores inherited base bin path')
   // Candidate plugin controller + bridge over the real rc.4 host: no false unexpected-response/uncertain.
   const { createSettingsHost } = await import('../../lib/settings-client-bridge.js')
-  const { SettingsController } = await import('../../lib/settings-controller.js')
+  const { SettingsController, cliRestoreKind } = await import('../../lib/settings-controller.js')
   let faceMutates = 0
   const face = {
     async describe() { const d = await reader.describe(); const view = Array.isArray(d) ? { writable: true, namespaces: d } : (d?.namespaces ? d : { writable: true, namespaces: d?.value?.namespaces ?? [] }); return { ok: true, value: view } },
@@ -121,6 +121,42 @@ try {
     && afterAgain.user?.codexBin === bin && again.snapshot?.cliOrigin === 'explicit',
     'restore clicked again while explicit base-value re-sends unset and still settles as base-value', JSON.stringify({ err: again.errors, mutates: [callsBeforeAgain, faceMutates] }))
   ctl.dispose()
+  // B5 concurrent-base with a sibling override: Host explicitly rejects the unset
+  // with settings/conflict and readback keeps explicit base-value. The controller
+  // must report conflict instead of silently settling.
+  {
+    const other = join(T, 'fake-other.mjs')
+    writeFileSync(other, readFileSync(bin)); chmodSync(other, 0o755)
+    r = await row()
+    await reader.mutate(id, [{ op: 'set', path: ['codexBin'], value: other }], r.revision)
+    let conflictMutates = 0
+    const conflictFace = {
+      async describe() { const d = await reader.describe(); const view = Array.isArray(d) ? { writable: true, namespaces: d } : (d?.namespaces ? d : { writable: true, namespaces: d?.value?.namespaces ?? [] }); return { ok: true, value: view } },
+      async mutate(ns, ops, rev) {
+        conflictMutates += 1
+        const current = await row()
+        await reader.mutate(ns, [{ op: 'set', path: ['codexBin'], value: bin }], current.revision)
+        try {
+          const entry = await reader.mutate(ns, ops, rev)
+          return { ok: true, value: entry }
+        } catch (error) {
+          return { ok: false, error: { code: error.code, message: error.message } }
+        }
+      },
+    }
+    const conflictHost = createSettingsHost(conflictFace, id)
+    const conflictCtl = new SettingsController(conflictHost, { ns: id })
+    await conflictCtl.start()
+    conflictCtl.restoreCliInherited(); await conflictCtl.whenIdle(); await new Promise(resolve => setTimeout(resolve, 30))
+    const conflictState = conflictCtl.getState(); const afterConflict = await row()
+    check(conflictMutates === 1 && conflictState.errors.cli?.code === 'conflict'
+      && conflictState.snapshot?.value?.codexBin === bin && cliRestoreKind(conflictState.snapshot) === 'base-value'
+      && conflictState.pending.cli !== true && conflictState.optimistic.cli === undefined
+      && afterConflict.value?.codexBin === bin && afterConflict.user?.codexBin === bin && afterConflict.user?.models?.[0] === 'a',
+      'concurrent external base write with sibling override returns settings/conflict and reports conflict while keeping explicit base-value',
+      JSON.stringify({ mutates: conflictMutates, err: conflictState.errors, origin: conflictState.snapshot?.cliOrigin, value: afterConflict.value?.codexBin, userBin: afterConflict.user?.codexBin, models: afterConflict.user?.models }))
+    conflictCtl.dispose()
+  }
 } finally { try { await ctx.fiber.dispose() } catch {} ; rmSync(T, { recursive: true, force: true }) }
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)
 process.exitCode = failed === 0 ? 0 : 1

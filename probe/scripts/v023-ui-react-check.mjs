@@ -1800,6 +1800,24 @@ await test('B5 CLI restore separates inherited vs base-value and never reports a
         'B5 negative: restore that leaves a different explicit path is still rejected as unexpected-response')
     } finally { await m.cleanup() }
   }
+  {
+    const settings = new FakeSettings({ routes, models: ['a'], cli: '', base: { codexBin: '/base' }, user: { models: ['a'], codexBin: '' } })
+    settings.hook = { mutate: async (self, ns, ops, expected) => {
+      if (ops[0]?.op !== 'unset' || ops[0]?.path?.[0] !== 'codexBin') return self.doMutate(ns, ops, expected)
+      // An external writer reaches the explicit base value (sibling override still
+      // remains), then the Host explicitly rejects this unset with a revision conflict.
+      self.value.codexBin = '/base'; self.user = { ...self.user, codexBin: '/base' }; self.revision += 1
+      return { ok: false, error: { code: 'settings/conflict' } }
+    } }
+    const m = await mount({ settings, readCatalog: async () => mk(), settle: 70 })
+    try {
+      await m.click(m.query('[data-dsh-cx-cli-restore]')); await m.tick(120)
+      const alert = m.query('[data-dsh-cx-alert]')?.textContent ?? ''
+      check(settings.ops.length === 1 && alert.includes('设置版本冲突') && !alert.includes('写入结果与预期不符')
+        && m.query('[data-dsh-cx-cli-status]')?.getAttribute('data-dsh-cx-cli-status') === 'base-value',
+        'B5 explicit conflict with residual base-value override reports conflict instead of silent success', { ops: settings.ops.length, alert })
+    } finally { await m.cleanup() }
+  }
 })
 await test('B7 TTL expiry keeps read-only display and neutral note while real failure clears it', async () => {
   const mk = (ids = ['a', 'b'], gen = 1) => ({ protocolVersion: 1, snapshot: { instanceId: 'i-b7', sourceEpoch: 1, snapshotGeneration: gen, routes: [{ provider: 'codex-cli-work', mode: 'chat' }], status: 'ready', complete: true, fresh: true, visibleRows: ids.map(id => ({ id, name: id.toUpperCase(), efforts: ['low'], defaultEffort: 'low' })) } })
@@ -1908,6 +1926,82 @@ await test('B7 write proof failed DTO and thrown failure both clear inventory wi
         check(settings.ops.length === 0 && s2Rows(m).length === 0 && (m.query('[data-dsh-cx-alert]')?.textContent ?? '').includes('模型设置已在别处修改'),
           `B7 write proof ${kind} clears live rows with zero writes`, { reads, ops: settings.ops.length, rows: s2Rows(m), alert: m.query('[data-dsh-cx-alert]')?.textContent })
       }
+    } finally { await m.cleanup() }
+  }
+})
+await test('S7 live catalogue reads: mount, reconnection, unrelated update, unknown external selection', async () => {
+  let reads = 0
+  const settings = new FakeSettings({ routes: { 'codex-cli-work': { displayName: 'Work', mode: 'chat' } }, models: ['a', 'b'] })
+  const view = { protocolVersion: 1, snapshot: { instanceId: 'i-s7', sourceEpoch: 1, snapshotGeneration: 1, routes: [{ provider: 'codex-cli-work', mode: 'chat' }], status: 'ready', complete: true, fresh: true, visibleRows: [{ id: 'a', name: 'A', efforts: ['low'], defaultEffort: 'low' }, { id: 'b', name: 'B', efforts: ['low'], defaultEffort: 'low' }] } }
+  const m = await mount({ settings, readCatalog: async () => { reads += 1; return view }, settle: 70 })
+  try {
+    check(reads === 1 && settings.ops.length === 0, 'S7 mount performs exactly one initial live read with zero writes', { reads, ops: settings.ops.length })
+    await act(async () => { m.emit('connection/reset'); await new Promise(r => setTimeout(r, 100)) })
+    check(reads === 2 && settings.ops.length === 0, 'S7 reconnection starts one fresh initial read with zero writes', { reads, ops: settings.ops.length })
+    settings.external({ injectThirdPartyProfile: true })
+    await act(async () => { m.emit('settings/document-updated', NS, settings.revision); await new Promise(r => setTimeout(r, 100)) })
+    check(reads === 2 && settings.ops.length === 0, 'S7 unrelated same-context external update does not re-read with zero writes', { reads, ops: settings.ops.length })
+    settings.external({ models: ['b', 'unknown'] })
+    await act(async () => { m.emit('settings/document-updated', NS, settings.revision); await new Promise(r => setTimeout(r, 100)) })
+    const reread = m.byLabel('启用模型 unknown')
+    check(reads === 3 && settings.ops.length === 0 && m.byLabel('启用模型 b')?.getAttribute('aria-checked') === 'true',
+      'S7 external selection with unknown id triggers one silent read with zero writes', { reads, ops: settings.ops.length, unknown: reread !== null })
+  } finally { await m.cleanup() }
+})
+await test('B7 write-proof ownership across TTL/newer refresh and TTL-only write gating', async () => {
+  const complete = (ids = ['a', 'b'], gen = 1) => ({ protocolVersion: 1, snapshot: { instanceId: 'i-b7-own', sourceEpoch: 1, snapshotGeneration: gen, routes: [{ provider: 'codex-cli-work', mode: 'chat' }], status: 'ready', complete: true, fresh: true, visibleRows: ids.map(id => ({ id, name: id.toUpperCase(), efforts: ['low'], defaultEffort: 'low' })) } })
+  const routes = { 'codex-cli-work': { displayName: 'Work', mode: 'chat' } }
+  for (const mode of ['ttl', 'newer']) for (const kind of ['failed', 'throw']) {
+    const waiter = Promise.withResolvers()
+    let reads = 0
+    const settings = new FakeSettings({ models: [], routes })
+    const readCatalog = async () => {
+      reads += 1
+      if (reads === 1) return complete()
+      if (reads === 3) return complete(['d', 'e'], 2)
+      await waiter.promise
+      if (kind === 'throw') throw new Error('failed read')
+      const failed = complete()
+      Object.assign(failed.snapshot, { status: 'failed', complete: false, fresh: false, visibleRows: [], failure: 'rpc-error' })
+      return failed
+    }
+    const m = await mount({ settings, readCatalog, settle: 70 })
+    try {
+      if (mode === 'ttl') await m.tick(4450)
+      await m.click(m.byLabel('启用模型 b'))
+      if (mode === 'ttl') await m.tick(800)
+      if (mode === 'newer') await m.click(m.query('[data-dsh-cx-refresh]'))
+      const before = s2Rows(m).join(',')
+      await act(async () => { waiter.resolve(); await new Promise(r => setTimeout(r, 120)) })
+      const rows = s2Rows(m).join(',')
+      if (mode === 'newer') {
+        check(reads === 3 && before === 'd:true,e:true' && rows === 'd:true,e:true' && m.byLabel('启用模型 e')?.disabled === false && settings.ops.length === 0,
+          `B7 newer d/e rows survive stale write-proof ${kind} with zero writes`, { reads, before, rows, eDisabled: m.byLabel('启用模型 e')?.disabled, ops: settings.ops.length })
+      } else {
+        check(reads === 2 && before === 'a:true,b:true' && rows === '' && settings.ops.length === 0,
+          `B7 cross-TTL write-proof ${kind} clears live rows with zero writes`, { reads, before, rows, ops: settings.ops.length })
+      }
+    } finally { await m.cleanup() }
+  }
+  {
+    const waiter = Promise.withResolvers()
+    let reads = 0
+    const settings = new FakeSettings({ models: [], routes })
+    const readCatalog = async () => {
+      reads += 1
+      if (reads === 1) return complete()
+      await waiter.promise
+      return complete()
+    }
+    const m = await mount({ settings, readCatalog, settle: 70 })
+    try {
+      await m.tick(4450)
+      await m.click(m.byLabel('启用模型 b'))
+      await m.tick(800)
+      await act(async () => { waiter.resolve(); await new Promise(r => setTimeout(r, 120)) })
+      check(reads === 2 && settings.ops.length === 0 && s2Rows(m).join(',') === 'a:true,b:true' && m.byLabel('启用模型 b')?.disabled === true,
+        'B7 same-evidence write-proof success after TTL expiry performs zero write and keeps read-only rows',
+        { reads, rows: s2Rows(m), bDisabled: m.byLabel('启用模型 b')?.disabled, ops: settings.ops.length })
     } finally { await m.cleanup() }
   }
 })

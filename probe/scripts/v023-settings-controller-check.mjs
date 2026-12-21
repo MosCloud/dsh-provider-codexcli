@@ -457,24 +457,58 @@ const proofValidator = (snapshot, target, baseline, proof, state) => {
     }
   }
   {
-    // A conflicting/thrown/unknown write that actually produced base-value evidence
-    // (relative to the pre-write explicit other value) still reconciles and settles.
+    // An explicit Host conflict that left an explicit base-value (sibling override)
+    // must report conflict; lost/unknown ACKs still reconcile from a changed CLI state.
     const initial = baseState('', '', '/base', 'explicit')
     const outcomes = [
-      ['conflict', () => ({ ok: false, error: { code: 'settings/conflict' } })],
-      ['throw', () => { throw new Error('lost ack') }],
-      ['unknown', () => ({ ok: false, error: { code: 'transport/unknown' } })],
+      ['conflict', () => ({ ok: false, error: { code: 'settings/conflict' } }), 'conflict'],
+      ['throw', () => { throw new Error('lost ack') }, undefined],
+      ['unknown', () => ({ ok: false, error: { code: 'transport/unknown' } }), undefined],
     ]
-    for (const [label, respond] of outcomes) {
+    for (const [label, respond, expectedError] of outcomes) {
       let host
       const response = () => { host.setState(baseState('/base', '/base', '/base', 'explicit')); return respond() }
       host = cliHost({ state: initial }, response)
       const ctl = new SettingsController(host, { ns: host.ns, getCatalog: () => ['a'] })
       await ctl.start(); ctl.restoreCliInherited(); await ctl.whenIdle(); await new Promise(r => setTimeout(r, 10))
-      check(host.calls.length === 1 && ctl.getState().errors.cli === undefined
-        && ctl.getState().snapshot?.value?.codexBin === '/base' && cliRestoreKind(ctl.getState().snapshot) === 'base-value',
-        `B5 write changed explicit other value to base-value before ${label} still reconciles as base-value`,
-        { calls: host.calls.length, err: ctl.getState().errors, snap: ctl.getState().snapshot })
+      const state = ctl.getState()
+      check(host.calls.length === 1 && state.snapshot?.value?.codexBin === '/base' && cliRestoreKind(state.snapshot) === 'base-value'
+        && (expectedError === undefined ? state.errors.cli === undefined : state.errors.cli?.code === expectedError),
+        `B5 changed explicit other to explicit base-value before ${label} ${expectedError === undefined ? 'reconciles as base-value' : `reports ${expectedError}`}`,
+        { calls: host.calls.length, err: state.errors, snap: state.snapshot })
+      ctl.dispose()
+    }
+  }
+  {
+    // First-write and retry reconciliation share one rule: an unrelated revision
+    // conflict may retry, but an explicit conflict whose readback is an explicit
+    // base-value still reports conflict; a lost retry ACK settles the changed CLI state.
+    const initial = baseState('/other', '/other', '/base', 'explicit')
+    for (const [label, second, expectedError] of [
+      ['conflict', () => ({ ok: false, error: { code: 'settings/conflict' } }), 'conflict'],
+      ['lost-ack', () => { throw new Error('lost retry ack') }, undefined],
+    ]) {
+      let rev = 1
+      let state = structuredClone(initial)
+      const calls = []
+      const host = {
+        ns: 'llm-codex-cli', calls,
+        async describe() { return { ok: true, value: { ns: host.ns, revision: rev, writable: true, ...structuredClone(state), value: structuredClone(state.value) } } },
+        async mutate(ns, ops, expected) {
+          calls.push({ ns, ops: structuredClone(ops), expected })
+          if (calls.length === 1) { rev += 1; return { ok: false, error: { code: 'settings/conflict' } } }
+          state = baseState('/base', '/base', '/base', 'explicit'); rev += 1
+          return second()
+        },
+      }
+      const ctl = new SettingsController(host, { ns: host.ns, getCatalog: () => ['a'] })
+      await ctl.start(); ctl.restoreCliInherited(); await ctl.whenIdle(); await new Promise(r => setTimeout(r, 10))
+      const out = ctl.getState()
+      check(calls.length === 2 && out.snapshot?.value?.codexBin === '/base' && cliRestoreKind(out.snapshot) === 'base-value'
+        && (expectedError === undefined ? out.errors.cli === undefined : out.errors.cli?.code === expectedError)
+        && out.pending.cli !== true && out.optimistic.cli === undefined,
+        `B5 conflict retry readback ${label} ${expectedError === undefined ? 'settles base-value' : `reports ${expectedError}`}`,
+        { calls: calls.map(c => c.expected), err: out.errors, snap: out.snapshot })
       ctl.dispose()
     }
   }

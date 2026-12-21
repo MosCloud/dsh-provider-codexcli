@@ -243,7 +243,7 @@ DSH Agent loop
 - `v0.2.2` 将 `codex-cli-chat` 重命名为 `codex-cli-work`（保留 chat 执行路径）、完成 v3
   配置迁移，并从公共模型目录隐藏 `codex-cli-agent` 保留固定委派。本开发态不兼容历史
   OpenAI 主/子会话旧模型选择；需要宿主菜单过滤的严格方案不在本版范围。
-- `v0.2.3 + 8S`（历史阶段，现行已由 8R-B live owner Remote 模型编辑取代，条件见 `docs/DETAIL.md` 与 README）：设置模型区临时只读阶段曾禁用获取按钮与所有模型开关（挂载/重连/外部编辑/重试/错误收尾均零模型与 marker 写），旧 marker 仅提示当前与拟恢复值并在显式恢复时绑定所见 revision 写一次 `models`，不自动清理 marker。当前 8R-B 在可信 live owner 目录、可写快照与完整新鲜证据满足时可编辑模型，写前同步+异步复验并绑定 routes/CLI/refreshToken 上下文；pending 期间开关禁用且目标幂等，TTL 到期只撤写证明保留只读展示，真实失败/撤权才清 live 行；Web Locks/localStorage 不是模型编辑前提。Profile/CLI 仍可写；混版风险未关闭，旧页仍能通用 mutate，受控换版属 8R/发布门。
+- `v0.2.3 + 8S`（历史阶段，现行已由 8R-B live owner Remote 模型编辑取代，条件见 `docs/DETAIL.md` 与 README）：设置模型区临时只读阶段曾禁用获取按钮与所有模型开关（挂载/重连/外部编辑/重试/错误收尾均零模型与 marker 写），旧 marker 仅提示当前与拟恢复值并在显式恢复时绑定所见 revision 写一次 `models`，不自动清理 marker。当前 8R-B 在可信 live owner 目录、可写快照与完整新鲜证据满足时可编辑模型，写前同步+异步复验并绑定 routes/CLI/refreshToken 上下文；挂载/每次新连接各一次初始读取，同上下文普通确认/无关更新不额外重读，外部 `[]` 缺证据或未知选择补读，手动开关仍写前复核；pending 期间开关禁用且目标幂等，TTL 到期只撤写证明保留只读展示，当前同源 failed DTO/throw 清 live 行（跨 TTL 亦然），被更新 epoch/连接/来源取代的旧请求失败直接丢弃，撤权/来源切换清行；Web Locks/localStorage 不是模型编辑前提。Profile/CLI 仍可写；混版风险未关闭，旧页仍能通用 mutate，受控换版属 8R/发布门。
 - `v0.2.3` 以 Flat Ledger 重写设置页并移除旧保存/撤销实现：四个纯 TS 设置模块构建期嵌入
   client.js；即时写、字段级错误/可执行重试、跨标签 Web Lock 刷新与恢复、completed tombstone
   与归一 [] 安全核对；模型区简化为每模型一开关（无 All/Custom radio），稳定 inventory 与确认
