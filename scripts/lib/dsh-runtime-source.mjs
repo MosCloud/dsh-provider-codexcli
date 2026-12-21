@@ -1,11 +1,12 @@
 /** D1b: prove DSH launcher, entry, install root and host modules come from one runtime source. */
 import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { accessSync, constants, existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { readAsarFile } from './asar.mjs'
 
 export class DshSourceError extends Error { constructor(message, reason = 'unpaired') { super(message); this.name = 'DshSourceError'; this.code = 'DSH_SOURCE'; this.reason = reason } }
 const HOST_MODULES = ['dsh', 'dsh-llm', 'dsh-agent-preset', 'dsh-base', 'dsh-headless', 'dsh-sdk-protocol']
+const HOST_RUNTIME_ENTRIES = { dsh: ['lib/bin.js'], 'dsh-llm': ['lib/index.js'], 'dsh-agent-preset': ['lib/index.js'], 'dsh-base': ['lib/index.js'], 'dsh-headless': ['lib/index.js'], 'dsh-sdk-protocol': ['lib/index.js'] }
 function asarSplit(path) { let index = -1; for (let at = path.indexOf('.asar'); at >= 0; at = path.indexOf('.asar', at + 1)) { const after = path[at + 5]; if (after === undefined || after === '/' || after === '\\') { index = at; break } } if (index < 0) return undefined; const archive = path.slice(0, index + 5); const rest = path.slice(index + 6).replace(/^[/\\]+/, ''); return { archive, inner: rest.replaceAll('\\', '/') } }
 function virtualRead(path) { const split = asarSplit(path); if (split === undefined) { try { return readFileSync(path) } catch { return undefined } } if (!existsSync(split.archive)) return undefined; try { return readAsarFile(split.archive, split.inner) } catch { return undefined } }
 function virtualExists(path) { const split = asarSplit(path); if (split === undefined) return existsSync(path); return virtualRead(path) !== undefined }
@@ -60,6 +61,68 @@ function expandProvableEntry(raw, resources, realBin) {
   return candidate
 }
 function withinPath(root, path) { return path === root || path.startsWith(`${root.replace(/\/+$/, '')}/`) }
+function runtimeDeclarationTargets(manifest) {
+  const targets = []
+  const add = value => { if (typeof value === 'string' && !value.includes('*')) targets.push(value) }
+  if (typeof manifest.bin === 'string') add(manifest.bin)
+  else if (manifest.bin !== null && typeof manifest.bin === 'object' && !Array.isArray(manifest.bin)) {
+    for (const value of Object.values(manifest.bin)) add(value)
+  }
+  if (typeof manifest.main === 'string') add(manifest.main)
+  const collect = value => {
+    if (typeof value === 'string') { add(value); return }
+    if (Array.isArray(value)) { for (const item of value) collect(item); return }
+    if (value === null || typeof value !== 'object') return
+    for (const [condition, subpath] of Object.entries(value)) {
+      if (condition === 'types' || condition === 'typings') continue
+      collect(subpath)
+    }
+  }
+  const exp = manifest.exports
+  if (typeof exp === 'string') collect(exp)
+  else if (exp !== null && typeof exp === 'object' && !Array.isArray(exp)) {
+    const keys = Object.keys(exp)
+    if (Object.hasOwn(exp, '.')) collect(exp['.'])
+    else if (!keys.some(key => key.startsWith('.'))) collect(exp)
+  }
+  return [...new Set(targets)]
+}
+function proveRuntimeEntry(name, packageRoot, target) {
+  const splitPackage = asarSplit(packageRoot)
+  if (splitPackage !== undefined) {
+    const archive = splitPackage.archive
+    let canonicalArchive
+    try { canonicalArchive = realpathSync(archive) } catch { throw new DshSourceError(`host package ${name} ASAR archive is missing or unreadable: ${archive}`, 'missing-modules') }
+    if (canonicalArchive !== archive) throw new DshSourceError(`host package ${name} ASAR archive resolves through an unprovable link: ${archive}`, 'mixed-source')
+    let archiveStat; try { archiveStat = statSync(archive) } catch { archiveStat = undefined }
+    if (!archiveStat?.isFile()) throw new DshSourceError(`host package ${name} ASAR archive is not a regular file: ${archive}`, 'missing-modules')
+    let candidate
+    try { candidate = resolve(packageRoot, target) } catch { throw new DshSourceError(`host runtime entry ${name}/${target} is not a provable package path`, 'mixed-source') }
+    if (!withinPath(packageRoot, candidate)) throw new DshSourceError(`host runtime entry ${name}/${target} resolves outside its package directory: ${candidate}`, 'mixed-source')
+    const archivePrefix = `${archive.replace(/\/+$/, '')}/`
+    if (!candidate.startsWith(archivePrefix)) throw new DshSourceError(`host runtime entry ${name}/${target} resolves outside its ASAR archive: ${archive}`, 'mixed-source')
+    const inner = candidate.slice(archivePrefix.length)
+    let content
+    try { content = readAsarFile(archive, inner) } catch { content = undefined }
+    if (content === undefined) throw new DshSourceError(`host runtime entry ${name}/${target} is missing or unreadable in ASAR archive: ${archive}`, 'missing-modules')
+    return `${archive}/${inner}`
+  }
+  let candidate
+  try { candidate = resolve(packageRoot, target) } catch { throw new DshSourceError(`host runtime entry ${name}/${target} is not a provable package path`, 'mixed-source') }
+  if (!withinPath(packageRoot, candidate)) throw new DshSourceError(`host runtime entry ${name}/${target} resolves outside its package directory: ${candidate}`, 'mixed-source')
+  let realEntry
+  try { realEntry = realpathSync(candidate) } catch { throw new DshSourceError(`host runtime entry ${name}/${target} is missing or unreadable: ${candidate}`, 'missing-modules') }
+  if (!withinPath(packageRoot, realEntry)) throw new DshSourceError(`host runtime entry ${name}/${target} resolves outside its package directory: ${realEntry}`, 'mixed-source')
+  let entryStat; try { entryStat = statSync(realEntry) } catch { entryStat = undefined }
+  if (!entryStat?.isFile()) throw new DshSourceError(`host runtime entry ${name}/${target} is not a regular file: ${realEntry}`, 'missing-modules')
+  try { accessSync(realEntry, constants.R_OK) } catch { throw new DshSourceError(`host runtime entry ${name}/${target} is not readable: ${realEntry}`, 'missing-modules') }
+  return realEntry
+}
+function proveHostRuntimeEntries(name, manifest, modulesRoot) {
+  const packageRoot = join(modulesRoot, name)
+  const targets = [...new Set([...(HOST_RUNTIME_ENTRIES[name] ?? []), ...runtimeDeclarationTargets(manifest)])]
+  for (const target of targets) proveRuntimeEntry(name, packageRoot, target)
+}
 function ownedTemplateEntry(candidate, resources) {
   let rel = ALLOWED_ENTRY_RELATIVE.find(item => candidate === resolve(resources, item))
   if (rel === undefined) {
@@ -290,6 +353,12 @@ function deriveFromEntry(entry) {
   if (!withinPath(installRoot, entryPhysical)) throw new DshSourceError(`launcher actual entry ${entryPhysical} resolves outside install root ${installRoot}`, 'mixed-source')
   return { modulesRoot: resolvedModules, installRoot }
 }
+function proveLauncherSource(realBin, explicitRoot) {
+  const owned = wrapperEntry(realBin, explicitRoot)
+  const derived = deriveFromEntry(owned.entry)
+  if (owned.installRoot !== undefined && derived.installRoot !== owned.installRoot) throw new DshSourceError(`launcher entry ${owned.entry} derives install root ${derived.installRoot}, not proved Desktop install root ${owned.installRoot}`, 'mixed-source')
+  return { entry: owned.entry, modulesRoot: derived.modulesRoot, installRoot: derived.installRoot }
+}
 export function resolveDshRuntimeSource({ bin, installDir, expectedVersion } = {}) {
   const explicitBin = typeof bin === 'string' && bin.trim().length > 0 ? resolve(bin.trim()) : undefined
   const explicitInstall = typeof installDir === 'string' && installDir.trim().length > 0 ? resolve(installDir.trim()) : undefined
@@ -297,16 +366,18 @@ export function resolveDshRuntimeSource({ bin, installDir, expectedVersion } = {
   let explicitRoot
   if (explicitInstall !== undefined) { try { explicitRoot = realOrVirtual(explicitInstall) } catch { throw new DshSourceError(`install directory does not exist: ${explicitInstall}`, 'missing-install') } }
   let candidateBin
-  if (explicitBin !== undefined) candidateBin = realLauncher(explicitBin, 'launcher')
-  else if (explicitRoot !== undefined) {
+  let source
+  if (explicitBin !== undefined) {
+    candidateBin = realLauncher(explicitBin, 'launcher')
+    source = proveLauncherSource(candidateBin, explicitRoot)
+  } else if (explicitRoot !== undefined) {
     // Install-only mode may use only a launcher whose parsed entry proves this exact root.
     const probes = [join(explicitRoot, 'bin/dsh'), join(explicitRoot, 'bin/dsh.js'), join(explicitRoot, 'cli.js'), join(explicitRoot, 'dsh'), resolve(explicitRoot, '../../runtime/cli/bin/dsh')]
     let mixedSource
     for (const probe of probes) {
       try {
-        const real = realLauncher(probe, 'owned launcher'); const owned = wrapperEntry(real, explicitRoot); const derived = deriveFromEntry(owned.entry)
-        if (owned.installRoot !== undefined && derived.installRoot !== owned.installRoot) throw new DshSourceError('launcher-derived root does not match proved Desktop installation root', 'mixed-source')
-        if (derived.installRoot === explicitRoot) { candidateBin = real; break }
+        const real = realLauncher(probe, 'owned launcher'); const selected = proveLauncherSource(real, explicitRoot)
+        if (selected.installRoot === explicitRoot) { candidateBin = real; source = selected; break }
       } catch (error) { if (error instanceof DshSourceError && error.reason === 'mixed-source' && mixedSource === undefined) mixedSource = error }
     }
     if (candidateBin === undefined) { if (mixedSource !== undefined) throw mixedSource; throw new DshSourceError('install-only resolution has no launcher that proves this exact root; refusing PATH/Desktop fallback', 'missing-launcher') }
@@ -314,23 +385,29 @@ export function resolveDshRuntimeSource({ bin, installDir, expectedVersion } = {
     const desktop = ['/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh']
     for (const probe of desktop) { if (existsSync(probe)) { try { candidateBin = realLauncher(probe, 'desktop launcher'); break } catch {} } }
     if (candidateBin === undefined) { try { const found = execFileSync('which', ['dsh'], { encoding: 'utf8' }).trim().split('\n')[0]; candidateBin = realLauncher(found, 'PATH dsh') } catch { throw new DshSourceError('no provable default launcher found', 'missing-launcher') } }
+    source = proveLauncherSource(candidateBin, explicitRoot)
   }
-  const owned = wrapperEntry(candidateBin, explicitRoot)
-  const entry = owned.entry
-  const derived = deriveFromEntry(entry)
-  if (owned.installRoot !== undefined && derived.installRoot !== owned.installRoot) throw new DshSourceError(`launcher entry ${entry} derives install root ${derived.installRoot}, not proved Desktop install root ${owned.installRoot}`, 'mixed-source')
-  const modulesRoot = derived.modulesRoot; const installRoot = derived.installRoot
+  const { entry, modulesRoot, installRoot } = source
   const packageInfo = name => {
     const pkgFile = join(modulesRoot, name, 'package.json'); const raw = virtualRead(pkgFile)
     if (raw === undefined) throw new DshSourceError(`host package ${name} metadata missing`, 'missing-modules')
     const realPkg = realOrVirtual(pkgFile); const expectedPkgRoot = join(installRoot, 'node_modules/@deepseek-ai', name)
     if (!withinPath(expectedPkgRoot, realPkg)) throw new DshSourceError(`host package ${name} resolves outside the proved install root: ${realPkg}`, 'mixed-source')
-    try { return { version: JSON.parse(String(raw)).version, path: realPkg } } catch { throw new DshSourceError(`host package ${name} metadata corrupt`, 'missing-modules') }
+    try {
+      const manifest = JSON.parse(String(raw))
+      if (manifest === null || typeof manifest !== 'object' || Array.isArray(manifest) || typeof manifest.version !== 'string') throw new Error('invalid manifest')
+      return { version: manifest.version, path: realPkg, manifest }
+    } catch { throw new DshSourceError(`host package ${name} metadata corrupt`, 'missing-modules') }
   }
-  // Prove every host package used by the launcher resolves inside the proved
-  // install root before checking the declared install dir or executing --version.
-  const hostInfos = Object.fromEntries(HOST_MODULES.map(name => [name, packageInfo(name)]))
-  if (explicitRoot !== undefined && derived.installRoot !== explicitRoot) throw new DshSourceError(`launcher actual entry ${entry} belongs to install root ${derived.installRoot}, not declared ${explicitRoot}`, 'mixed-source')
+  // Prove every host package manifest, locked runtime entry and runtime declaration
+  // resolves inside its own package before checking the declared install dir or --version.
+  const hostInfos = {}
+  for (const name of HOST_MODULES) {
+    const info = packageInfo(name)
+    proveHostRuntimeEntries(name, info.manifest, modulesRoot)
+    hostInfos[name] = info
+  }
+  if (explicitRoot !== undefined && installRoot !== explicitRoot) throw new DshSourceError(`launcher actual entry ${entry} belongs to install root ${installRoot}, not declared ${explicitRoot}`, 'mixed-source')
   const dshInfo = hostInfos.dsh; const llmInfo = hostInfos['dsh-llm']; const dshVersion = dshInfo.version; const modulesVersion = llmInfo.version
   const version = readVersion(candidateBin)
   if (expectedVersion !== undefined && version !== expectedVersion) throw new DshSourceError(`launcher version ${version} differs from explicit expected ${expectedVersion}`, 'version-mismatch')
