@@ -83,17 +83,17 @@ export function artifactTreeProblems(root, layout = 'artifacts') {
         const display = `${treePath}/${relative(base, file.absolute).replaceAll('\\', '/')}`
         let text
         try { text = readFileSync(file.absolute, 'utf8') } catch (error) { problems.push(`${display}: not readable (${error instanceof Error ? error.message : String(error)})`); continue }
-        let diagnostics
         try {
-          const result = ts.transpileModule(text, { fileName: file.absolute, reportDiagnostics: true, compilerOptions: { target: ts.ScriptTarget.Latest, module: ts.ModuleKind.ESNext, isolatedModules: true, noEmit: true } })
-          diagnostics = (result.diagnostics ?? []).filter(d => d.category === ts.DiagnosticCategory.Error)
+          const sourceFile = ts.createSourceFile(file.absolute, text, ts.ScriptTarget.Latest, false, ts.ScriptKind.TS)
+          if (!Array.isArray(sourceFile.parseDiagnostics)) throw new Error('TypeScript parser diagnostics unavailable')
+          const diagnostics = sourceFile.parseDiagnostics.filter(d => d.category === ts.DiagnosticCategory.Error)
+          for (const d of diagnostics) {
+            let location = '1:1'
+            if (d.start !== undefined) { const pos = ts.getLineAndCharacterOfPosition(sourceFile, d.start); location = `${pos.line + 1}:${pos.character + 1}` }
+            const message = ts.flattenDiagnosticMessageText(d.messageText, ' ')
+            problems.push(`${display}:${location} TS${d.code} ${message}`)
+          }
         } catch (error) { problems.push(`${display}: TypeScript syntax check failed (${error instanceof Error ? error.message : String(error)})`); continue }
-        for (const d of diagnostics) {
-          let location = '1:1'
-          if (d.file !== undefined && d.start !== undefined) { const pos = ts.getLineAndCharacterOfPosition(d.file, d.start); location = `${pos.line + 1}:${pos.character + 1}` }
-          const message = ts.flattenDiagnosticMessageText(d.messageText, ' ')
-          problems.push(`${display}:${location} TS${d.code} ${message}`)
-        }
       }
     }
   }

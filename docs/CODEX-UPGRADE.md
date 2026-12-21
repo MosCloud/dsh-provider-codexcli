@@ -123,11 +123,12 @@ CODEX_BIN=/path/to/codex npm run upgrade:check -- --live  # currently refused be
 3. 对比文件集、JSON definitions 数量/增删改；先要求两棵生成树完整可解析：非空、`codex-schema`
    全部为 `.json`、`app-server-ts` 全部为 `.ts`，且聚合 schema、ClientRequest/ServerRequest/
    ServerNotification/JSONRPCError、v1 InitializeResponse、反向响应及关键 TS 入口存在并可读/解析；
-   对 `app-server-ts` 全部 `.ts` 文件（含额外合法文件）逐文件做仅语法诊断（TypeScript
-   `transpileModule`/parser 的 `reportDiagnostics`，只取 Error，不构建完整 Program、不做语义
-   类型检查），诊断按 `probe/app-server-ts/<relative>:<line>:<col> TS<code> <message>` 列出并
-   拒绝；空树、缺入口、错误扩展名、损坏关键 JSON 或 TS 语法错误记为 FAIL，不因生成器退出 0
-   而 PASS。检查候选
+   对 `app-server-ts` 全部 `.ts`（含 `.d.ts` 合法声明与额外普通 TS 文件）逐文件做纯语法诊断：
+   使用 `ts.createSourceFile(file, text, ScriptTarget.Latest, false, ScriptKind.TS)` 的
+   `parseDiagnostics` 仅取 Error（不调用 `transpileModule`、不生成任何输出、不构建完整 Program、
+   不做语义/类型检查）；合法声明文件及仅有语义错误的 TS 不拒绝。诊断按
+   `probe/app-server-ts/<relative>:<line>:<col> TS<code> <message>` 列出并拒绝；空树、缺入口、
+   错误扩展名、损坏关键 JSON 或 TS 语法错误记为 FAIL，不因生成器退出 0 而 PASS。检查候选
    `ClientRequest` / `ServerNotification` 中以 `REQUEST_SCHEMAS` / `NOTIFICATION_SCHEMAS`
    为入口的已用方法是否仍存在，并只比较这些消费分支是否变化；沿实际消费分支的 `params.$ref`
    及现有 `RESPONSE_SCHEMAS` 映射追踪 `$ref` 可达定义，计算实际消费定义的传递变化。未消费方法
@@ -167,7 +168,7 @@ CODEX_BIN=/path/to/codex npm run upgrade:audit -- --evidence-dir "$EVIDENCE_DIR"
 
 1. 审核候选：核对 manifest 的 candidateBinary realpath/精确版本/来源、generationArgs、两树文件数与 SHA-256、baselineAnchor/candidateAnchor、阶段结果、review 项与审批绑定。`adoptionEligible` 必须由 `computeAdoptionEligibility()` 按当前摘要重新计算，不能信任手写布尔值。
 2. 复用或重新生成：优先直接复用已审证据树；若再生成，需比较两树摘要和候选身份完全一致，不能只比版本号或文件数。
-3. 独立副本准备：使用 `scripts/lib/protocol-adoption.mjs` 的 `prepareStagedAdoption()` 在临时 staging 中成套放置两树与候选 anchor，核对两树非空、预期扩展名、关键入口可读/可解析、`app-server-ts` 全部 `.ts` 的仅语法诊断（共享 `artifactTreeProblems()`，不做完整类型检查，失败列相对 `file:line:col TS code`）、每棵树摘要/文件数及 `checkCodexAnchor()`；空树、缺关键入口、损坏关键 JSON、错误类型文件或 TS 语法错误直接拒绝，只有全部通过才返回 `STAGED`。中断/失败会丢弃 staging，原两树和旧 anchor 保持不动。资格计算同时拒绝 `files=0` 的树，且重新计算 candidate fingerprint 并要求 approval 绑定当前摘要/阶段；不要重写旧审批使其过期失效变绿。
+3. 独立副本准备：使用 `scripts/lib/protocol-adoption.mjs` 的 `prepareStagedAdoption()` 在临时 staging 中成套放置两树与候选 anchor，核对两树非空、预期扩展名、关键入口可读/可解析、`app-server-ts` 全部 `.ts`（含 `.d.ts` 合法声明与普通 TS）的纯语法诊断（共享 `artifactTreeProblems()` 的 `ts.createSourceFile(...).parseDiagnostics`，不 transpile/生成输出、不构建 Program、不做完整类型检查，仅语义错误与合法声明不拒绝，语法错误列相对 `file:line:col TS code`）、每棵树摘要/文件数及 `checkCodexAnchor()`；空树、缺关键入口、损坏关键 JSON、错误类型文件或 TS 语法错误直接拒绝，只有全部通过才返回 `STAGED`。中断/失败会丢弃 staging，原两树和旧 anchor 保持不动。资格计算同时拒绝 `files=0` 的树，且重新计算 candidate fingerprint 并要求 approval 绑定当前摘要/阶段；不要重写旧审批使其过期失效变绿。
 4. 人工确认 staged 结果与审批记录后，再由维护者按评审流程更新仓库证据和 anchor；工具不自动改仓库、不自动给未审树重算锚，也不提供“先删旧树”的替换命令。若变更了版本、路径、生成参数、候选 SHA 或任一树摘要，原审批与摘要绑定失效，必须重新审核。
 
 - anchor 的目录摘要是对按相对路径排序的 `relativePath + NUL + sha256(fileBytes) + newline`
