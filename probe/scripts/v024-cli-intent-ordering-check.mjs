@@ -1004,6 +1004,200 @@ for (const spec of [
   check(result.ok, `R7 lost-ACK ${spec.retry ? 'retry' : 'first'} ${spec.timing} preserves independent draft baseline`, JSON.stringify(result))
 }
 
+// Step 2 R8 B5-3a: ordinary set in flight, matching event r2, independent draft,
+// then source-only change to inherited r3. The draft must survive as invalidated,
+// not be cleared as if r3 were a third external value.
+async function runOrdinarySetSourceCase(mode) {
+  let rev = 1, state = fullState({ value: { codexBin: '/old', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/old' })
+  const calls = [], pending = []
+  const snapshot = () => ({ ns: NS, revision: rev, ...structuredClone(state), value: structuredClone(state.value) })
+  const host = {
+    async describe() { return { ok: true, value: snapshot() } },
+    mutate(_ns, ops) {
+      calls.push(ops[0].op === 'unset' ? 'unset' : ops[0].value)
+      return new Promise(resolve => pending.push({ resolve }))
+    },
+  }
+  const ctl = new SettingsController(host, { ns: NS })
+  await ctl.start(); ctl.editCli('/base'); ctl.commitCli(); const entered = await waitFor(() => pending.length === 1, 250)
+  rev = 2; state = fullState({ value: { codexBin: '/base', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/base', baseCodexBin: '/base' })
+  const ack = snapshot()
+  ctl.acceptExternal(snapshot())
+  const draftText = mode.startsWith('set-whitespace') ? ' /base ' : '/B'
+  ctl.editCli(draftText)
+  if (mode === 'set-whitespace-nochange' || mode === 'set-whitespace-models') {
+    if (mode === 'set-whitespace-models') {
+      rev = 3; state = fullState({ value: { codexBin: '/base', models: ['b'], injectThirdPartyProfile: false }, userCodexBin: '/base', baseCodexBin: '/base' })
+      ctl.acceptExternal(snapshot())
+    }
+    const beforeAck = ctl.getState()
+    const preOk = beforeAck.cliDraft === draftText && beforeAck.errors.cli === undefined
+    pending[0].resolve({ ok: true, value: ack })
+    await ctl.whenIdle()
+    const out = ctl.getState()
+    const ok = entered && preOk && out.cliDraft === draftText && out.errors.cli === undefined && out.pending.cli !== true && JSON.stringify(calls) === JSON.stringify(['/base'])
+    ctl.dispose()
+    return { ok, calls, entered, preOk, draftBefore: beforeAck.cliDraft, draftAfter: out.cliDraft, err: out.errors, pending: out.pending }
+  }
+  if (mode === 'set-models') {
+    rev = 3; state = fullState({ value: { codexBin: '/base', models: ['b'], injectThirdPartyProfile: false }, userCodexBin: '/base', baseCodexBin: '/base' })
+    ctl.acceptExternal(snapshot())
+    pending[0].resolve({ ok: true, value: ack })
+    await ctl.whenIdle()
+    const before = ctl.getState()
+    const preserved = before.cliDraft === draftText && before.errors.cli === undefined && before.pending.cli !== true
+    ctl.commitCli(false)
+    const bDispatched = await waitFor(() => pending.length === 2, 250)
+    if (bDispatched) {
+      rev = 4; state = fullState({ value: { codexBin: '/B', models: ['b'], injectThirdPartyProfile: false }, userCodexBin: '/B', baseCodexBin: '/base' })
+      pending[1].resolve({ ok: true, value: snapshot() })
+    }
+    await ctl.whenIdle()
+    const out = ctl.getState()
+    const ok = entered && preserved && bDispatched && JSON.stringify(calls) === JSON.stringify(['/base', '/B']) && out.snapshot?.value?.codexBin === '/B' && out.errors.cli === undefined && out.cliDraft === undefined && out.pending.cli !== true
+    ctl.dispose()
+    return { ok, calls, preserved, bDispatched, final: out.snapshot?.value?.codexBin, err: out.errors, draft: out.cliDraft }
+  }
+  rev = 3; state = inheritedBaseState([])
+  if (mode !== 'set-read-lost') ctl.acceptExternal(snapshot())
+  if (mode === 'set-success' || mode === 'set-whitespace-success') pending[0].resolve({ ok: true, value: ack })
+  else if (mode === 'set-conflict') pending[0].resolve({ ok: false, error: { code: 'settings/conflict' } })
+  else pending[0].resolve({ ok: false, error: { code: 'gateway/internal' } })
+  const idle = await waitFor(() => !ctl.getState().busy, 300)
+  if (mode === 'set-read-lost') ctl.acceptExternal(snapshot())
+  await new Promise(resolve => setTimeout(resolve, 20))
+  const held = ctl.getState()
+  const heldFlags = { invalidated: ctl.cliDraftInvalidated, reconfirm: ctl.cliNeedsReconfirm }
+  const heldOk = entered && idle && held.cliDraft === draftText && held.errors.cli?.code === 'external-edit' && held.pending.cli !== true && calls.length === 1 && heldFlags.invalidated === true && heldFlags.reconfirm === true
+  ctl.commitCli(false); ctl.commitCli(true); await new Promise(resolve => setTimeout(resolve, 30))
+  const blocked = ctl.getState()
+  const blockedOk = blocked.cliDraft === draftText && blocked.errors.cli?.code === 'external-edit' && calls.length === 1 && pending.length === 1
+  ctl.editCli('/C'); ctl.commitCli(true)
+  const cDispatched = await waitFor(() => pending.length === 2, 250)
+  if (cDispatched) {
+    rev = 4; state = fullState({ value: { codexBin: '/C', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/C', baseCodexBin: '/base' })
+    pending[1].resolve({ ok: true, value: snapshot() })
+  }
+  await ctl.whenIdle()
+  const out = ctl.getState()
+  const ok = heldOk && blockedOk && cDispatched && JSON.stringify(calls) === JSON.stringify(['/base', '/C']) && out.snapshot?.value?.codexBin === '/C' && out.errors.cli === undefined && out.cliDraft === undefined && out.pending.cli !== true
+  ctl.dispose()
+  return { ok, calls, entered, idle, heldOk, blockedOk, cDispatched, heldFlags, heldErr: held.errors.cli?.code, heldDraft: held.cliDraft, final: out.snapshot?.value?.codexBin, err: out.errors, draft: out.cliDraft, pending: out.pending }
+}
+for (const mode of ['set-success', 'set-conflict', 'set-lost', 'set-read-lost', 'set-models', 'set-whitespace-success', 'set-whitespace-nochange', 'set-whitespace-models']) {
+  const result = await runOrdinarySetSourceCase(mode)
+  check(result.ok, `R8 ordinary set source ${mode}`, JSON.stringify(result))
+}
+{
+  // Step 4 non-blocking boundary: after an invalidated independent draft on a
+  // source round-trip, re-editing to the Host's current explicit value and
+  // submitting is a zero-write resolution; stale external-edit must clear.
+  let rev = 1, state = fullState({ value: { codexBin: '/old', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/old' })
+  const calls = [], pending = []
+  const snapshot = () => ({ ns: NS, revision: rev, ...structuredClone(state), value: structuredClone(state.value) })
+  const host = {
+    async describe() { return { ok: true, value: snapshot() } },
+    mutate(_ns, ops) { calls.push(ops[0].op === 'unset' ? 'unset' : ops[0].value); return new Promise(resolve => pending.push({ resolve })) },
+  }
+  const ctl = new SettingsController(host, { ns: NS })
+  await ctl.start(); ctl.editCli('/base'); ctl.commitCli(); const entered = await waitFor(() => pending.length === 1, 250)
+  rev = 2; state = fullState({ value: { codexBin: '/base', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/base', baseCodexBin: '/base' })
+  ctl.acceptExternal(snapshot())
+  ctl.editCli('/B')
+  rev = 3; state = inheritedBaseState([]); ctl.acceptExternal(snapshot())
+  rev = 4; state = fullState({ value: { codexBin: '/base', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/base', baseCodexBin: '/base' }); ctl.acceptExternal(snapshot())
+  const before = ctl.getState()
+  const beforeOk = entered && before.cliDraft === '/B' && before.errors.cli?.code === 'external-edit' && ctl.cliDraftInvalidated === true
+  ctl.editCli('/base'); ctl.commitCli(true); await new Promise(resolve => setTimeout(resolve, 30))
+  const out = ctl.getState()
+  const ok = beforeOk && out.cliDraft === undefined && out.errors.cli === undefined && out.pending.cli !== true && JSON.stringify(calls) === JSON.stringify(['/base'])
+  ctl.dispose()
+  check(ok, 'R8 re-edit Host-current explicit value clears stale external-edit with zero write', JSON.stringify({ ok, entered, beforeOk, beforeErr: before.errors.cli?.code, beforeDraft: before.cliDraft, calls, finalErr: out.errors, finalDraft: out.cliDraft, finalPending: out.pending }))
+}
+
+// Step 2 R8 B5-3b: restore in flight, source inherited -> explicit base-value
+// -> inherited again, with repeated events/new revision. Invalidated draft must
+// keep its external-edit until re-edited; old success/lost/conflict receipts must
+// not clear it or write B.
+async function runRestoreRoundTripCase(mode) {
+  let rev = 1, state = fullState({ value: { codexBin: '/old', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/old' })
+  const calls = [], pending = []
+  const snapshot = () => ({ ns: NS, revision: rev, ...structuredClone(state), value: structuredClone(state.value) })
+  const host = {
+    async describe() { return { ok: true, value: snapshot() } },
+    mutate(_ns, ops) {
+      calls.push(ops[0].op === 'unset' ? 'unset' : ops[0].value)
+      return new Promise(resolve => pending.push({ resolve }))
+    },
+  }
+  const ctl = new SettingsController(host, { ns: NS })
+  await ctl.start(); ctl.restoreCliInherited(); const entered = await waitFor(() => pending.length === 1, 250)
+  rev = 2; state = inheritedBaseState(['a'])
+  const ack = snapshot()
+  ctl.acceptExternal(snapshot())
+  ctl.editCli('/B')
+  if (mode === 'restore-models') {
+    rev = 3; state = inheritedBaseState(['b'])
+    ctl.acceptExternal(snapshot())
+    pending[0].resolve({ ok: true, value: ack })
+    await ctl.whenIdle()
+    const before = ctl.getState()
+    const preserved = before.cliDraft === '/B' && before.errors.cli === undefined && before.pending.cli !== true
+    ctl.commitCli(false)
+    const bDispatched = await waitFor(() => pending.length === 2, 250)
+    if (bDispatched) {
+      rev = 4; state = fullState({ value: { codexBin: '/B', models: ['b'], injectThirdPartyProfile: false }, userCodexBin: '/B', baseCodexBin: '/base' })
+      pending[1].resolve({ ok: true, value: snapshot() })
+    }
+    await ctl.whenIdle()
+    const out = ctl.getState()
+    const ok = entered && preserved && bDispatched && JSON.stringify(calls) === JSON.stringify(['unset', '/B']) && out.snapshot?.value?.codexBin === '/B' && out.errors.cli === undefined && out.cliDraft === undefined && out.pending.cli !== true
+    ctl.dispose()
+    return { ok, calls, preserved, bDispatched, final: out.snapshot?.value?.codexBin, err: out.errors, draft: out.cliDraft }
+  }
+  rev = 3; state = fullState({ value: { codexBin: '/base', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/base', baseCodexBin: '/base' })
+  ctl.acceptExternal(snapshot())
+  const afterExplicit = ctl.getState()
+  rev = 4; state = inheritedBaseState(['a'])
+  ctl.acceptExternal(snapshot())
+  const afterR4 = ctl.getState()
+  ctl.acceptExternal(snapshot())
+  const afterR4repeat = ctl.getState()
+  rev = 5; ctl.acceptExternal(snapshot())
+  const afterR5 = ctl.getState()
+  if (mode === 'restore-success') pending[0].resolve({ ok: true, value: ack })
+  else if (mode === 'restore-conflict') pending[0].resolve({ ok: false, error: { code: 'settings/conflict' } })
+  else pending[0].resolve({ ok: false, error: { code: 'gateway/internal' } })
+  const idle = await waitFor(() => !ctl.getState().busy, 300)
+  await new Promise(resolve => setTimeout(resolve, 20))
+  const held = ctl.getState()
+  const heldFlags = { invalidated: ctl.cliDraftInvalidated, reconfirm: ctl.cliNeedsReconfirm }
+  const heldOk = afterExplicit.errors.cli?.code === 'external-edit' && afterExplicit.cliDraft === '/B'
+    && afterR4.cliDraft === '/B' && afterR4.errors.cli?.code === 'external-edit'
+    && afterR4repeat.cliDraft === '/B' && afterR4repeat.errors.cli?.code === 'external-edit'
+    && afterR5.cliDraft === '/B' && afterR5.errors.cli?.code === 'external-edit'
+    && held.cliDraft === '/B' && held.errors.cli?.code === 'external-edit' && held.pending.cli !== true
+    && entered && idle && heldFlags.invalidated === true && heldFlags.reconfirm === true
+  ctl.commitCli(false); ctl.commitCli(true); await new Promise(resolve => setTimeout(resolve, 30))
+  const blocked = ctl.getState()
+  const blockedOk = blocked.cliDraft === '/B' && blocked.errors.cli?.code === 'external-edit' && calls.length === 1 && pending.length === 1
+  ctl.editCli('/C'); ctl.commitCli(true)
+  const cDispatched = await waitFor(() => pending.length === 2, 250)
+  if (cDispatched) {
+    rev = 6; state = fullState({ value: { codexBin: '/C', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/C', baseCodexBin: '/base' })
+    pending[1].resolve({ ok: true, value: snapshot() })
+  }
+  await ctl.whenIdle()
+  const out = ctl.getState()
+  const ok = heldOk && blockedOk && cDispatched && JSON.stringify(calls) === JSON.stringify(['unset', '/C']) && out.snapshot?.value?.codexBin === '/C' && out.errors.cli === undefined && out.cliDraft === undefined && out.pending.cli !== true
+  ctl.dispose()
+  return { ok, calls, entered, idle, heldOk, blockedOk, cDispatched, heldFlags, afterExplicitErr: afterExplicit.errors.cli?.code, afterR4Err: afterR4.errors.cli?.code, afterR4repeatErr: afterR4repeat.errors.cli?.code, afterR5Err: afterR5.errors.cli?.code, heldErr: held.errors.cli?.code, heldDraft: held.cliDraft, final: out.snapshot?.value?.codexBin, err: out.errors, draft: out.cliDraft, pending: out.pending }
+}
+for (const mode of ['restore-success', 'restore-lost', 'restore-conflict', 'restore-models']) {
+  const result = await runRestoreRoundTripCase(mode)
+  check(result.ok, `R8 restore source round-trip ${mode}`, JSON.stringify(result))
+}
+
 // Reauthorization before the old ACK arrives: old intent is canceled at revoke
 // and must not become the predecessor of a new intent in the new auth epoch.
 {

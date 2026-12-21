@@ -662,6 +662,104 @@ for (const spec of [
  { retry: true, timing: 'read-first' },
  { retry: true, timing: 'event-first' },
 ]) await runR7ReactLostAck(spec)
+// Step 2 R8 B5-3a/3b pre-fix matrix in the embedded React client.
+async function runR8ReactB5({ kind, mode }) {
+ const s = new FakeSettings({ routes, models: ['a'], cli: '/old', base: { codexBin: '/base' }, user: { models: ['a'], codexBin: '/old' } })
+ const gateA = Promise.withResolvers(), entered = Promise.withResolvers()
+ s.hook = { mutate(self, ns, ops, rev) {
+  if (kind === 'set' ? ops[0]?.value === '/base' : ops[0]?.op === 'unset') { entered.resolve(); return gateA.promise }
+  return self.doMutate(ns, ops, rev)
+ } }
+ const ui = await mount({ settings: s, readCatalog: async () => view, settle: 30 })
+ const input = () => ui.query('input')
+ const ops = () => s.ops.map(row => row.ops[0].op === 'unset' ? 'unset' : row.ops[0].value)
+ const alert = () => ui.query('[data-dsh-cx-alert]')?.textContent ?? ''
+ const pull = async () => { const before = s.describes; await act(async () => { ui.emit('settings/document-updated', NS, s.revision); await new Promise(resolve => setTimeout(resolve, 20)) }); if (s.describes <= before) throw Error('no pull') }
+ try {
+  if (kind === 'set') { await ui.type(input(), '/base'); await ui.key(input(), 'Enter') }
+  else await ui.click(ui.query('[data-dsh-cx-cli-restore]'))
+  await entered.promise
+  let ack
+  if (kind === 'set') {
+   s.value.codexBin = '/base'; s.user.codexBin = '/base'; s.revision = 2; ack = s.entry(); await pull()
+  } else {
+   delete s.user.codexBin; delete s.user.models; s.value.codexBin = '/base'; s.revision = 2; ack = s.entry(); await pull()
+  }
+  await ui.type(input(), '/B')
+  if (mode === 'models') {
+   s.external({ models: ['b'] }); await pull()
+   gateA.resolve({ ok: true, value: ack }); await ui.tick(100)
+   const before = { input: input().value, alert: alert(), pending: ui.text().includes('写入中…') }
+   await ui.blur(input()); await ui.tick(100)
+   const final = { input: input().value, alert: alert(), pending: ui.text().includes('写入中…') }
+   const expectedOps = kind === 'set' ? ['/base', '/B'] : ['unset', '/B']
+   const ok = before.input === '/B' && before.alert === '' && !before.pending && JSON.stringify(ops()) === JSON.stringify(expectedOps) && s.value.codexBin === '/B' && final.input === '/B' && final.alert === '' && !final.pending
+   if (ok) passed += 1; else failed += 1
+   console.log(`${ok ? 'PASS' : 'FAIL'}  R8 React ${kind} ${mode}  ${JSON.stringify({ ops: ops(), expectedOps, before, final, actual: s.value.codexBin })}`)
+   return
+  }
+  if (kind === 'set') {
+   delete s.user.codexBin; delete s.user.models; s.value.codexBin = '/base'; s.value.models = []; s.revision = 3; await pull()
+  } else {
+   s.user.codexBin = '/base'; s.user.models = ['a']; s.value.codexBin = '/base'; s.value.models = ['a']; s.revision = 3; await pull()
+   delete s.user.codexBin; delete s.user.models; s.value.codexBin = '/base'; s.value.models = ['a']; s.revision = 4; await pull()
+   await pull()
+  }
+  if (mode === 'success') gateA.resolve({ ok: true, value: ack })
+  else if (mode === 'conflict') gateA.resolve({ ok: false, error: { code: 'settings/conflict' } })
+  else gateA.resolve({ ok: false, error: { code: 'gateway/internal' } })
+  await ui.tick(120)
+  const held = { input: input().value, alert: alert(), pending: ui.text().includes('写入中…') }
+  await ui.blur(input()); await ui.key(input(), 'Enter'); await ui.tick(100)
+  const blocked = { input: input().value, alert: alert(), pending: ui.text().includes('写入中…') }
+  await ui.type(input(), '/C'); await ui.key(input(), 'Enter'); await ui.tick(100)
+  const final = { input: input().value, alert: alert(), pending: ui.text().includes('写入中…') }
+  const expectedOps = kind === 'set' ? ['/base', '/C'] : ['unset', '/C']
+  const ok = held.input === '/B' && held.alert.includes('外部修改') && !held.pending
+   && blocked.input === '/B' && blocked.alert.includes('外部修改') && !blocked.pending
+   && JSON.stringify(ops()) === JSON.stringify(expectedOps) && s.value.codexBin === '/C' && final.input === '/C' && final.alert === '' && !final.pending
+  if (ok) passed += 1; else failed += 1
+  console.log(`${ok ? 'PASS' : 'FAIL'}  R8 React ${kind} ${mode}  ${JSON.stringify({ ops: ops(), expectedOps, held, blocked, final, actual: s.value.codexBin })}`)
+ } finally { gateA.resolve({ ok: false }); await ui.cleanup() }
+}
+for (const spec of [
+ { kind: 'set', mode: 'success' },
+ { kind: 'set', mode: 'lost' },
+ { kind: 'set', mode: 'models' },
+ { kind: 'restore', mode: 'success' },
+ { kind: 'restore', mode: 'lost' },
+ { kind: 'restore', mode: 'conflict' },
+ { kind: 'restore', mode: 'models' },
+]) await runR8ReactB5(spec)
+async function runR8ReactRoundTripHostValue() {
+ const s = new FakeSettings({ routes, models: ['a'], cli: '/old', base: { codexBin: '/base' }, user: { models: ['a'], codexBin: '/old' } })
+ const gateA = Promise.withResolvers(), entered = Promise.withResolvers()
+ s.hook = { mutate(self, ns, ops, rev) {
+  if (ops[0]?.value === '/base') { entered.resolve(); return gateA.promise }
+  return self.doMutate(ns, ops, rev)
+ } }
+ const ui = await mount({ settings: s, readCatalog: async () => view, settle: 30 })
+ const input = () => ui.query('input')
+ const ops = () => s.ops.map(row => row.ops[0].op === 'unset' ? 'unset' : row.ops[0].value)
+ const alert = () => ui.query('[data-dsh-cx-alert]')?.textContent ?? ''
+ const pull = async () => { const before = s.describes; await act(async () => { ui.emit('settings/document-updated', NS, s.revision); await new Promise(resolve => setTimeout(resolve, 20)) }); if (s.describes <= before) throw Error('no pull') }
+ try {
+  await ui.type(input(), '/base'); await ui.key(input(), 'Enter'); await entered.promise
+  s.value.codexBin = '/base'; s.user.codexBin = '/base'; s.revision = 2; await pull()
+  await ui.type(input(), '/B')
+  delete s.user.codexBin; delete s.user.models; s.value.codexBin = '/base'; s.value.models = []; s.revision = 3; await pull()
+  s.user.codexBin = '/base'; s.user.models = ['a']; s.value.codexBin = '/base'; s.value.models = ['a']; s.revision = 4; await pull()
+  const before = { input: input().value, alert: alert(), pending: ui.text().includes('写入中…') }
+  await ui.type(input(), '/base'); await ui.key(input(), 'Enter'); await ui.tick(80)
+  const final = { input: input().value, alert: alert(), pending: ui.text().includes('写入中…') }
+  const ok = before.input === '/B' && before.alert.includes('外部修改') && !before.pending
+   && JSON.stringify(ops()) === JSON.stringify(['/base']) && s.value.codexBin === '/base'
+   && final.input === '/base' && final.alert === '' && !final.pending
+  if (ok) passed += 1; else failed += 1
+  console.log(`${ok ? 'PASS' : 'FAIL'}  R8 React re-edit Host-current explicit value clears stale error  ${JSON.stringify({ ops: ops(), before, final, actual: s.value.codexBin })}`)
+ } finally { gateA.resolve({ ok: false }); await ui.cleanup() }
+}
+await runR8ReactRoundTripHostValue()
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)
 console.log(`TOTAL ${passed + failed} PASSED ${passed} FAILED ${failed}`)
 process.exitCode = failed ? 1 : 0

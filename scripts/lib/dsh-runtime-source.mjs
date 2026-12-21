@@ -113,6 +113,10 @@ function selectAsarRuntimeTarget(value, wildcard, packageName) {
   const unprovable = detail => { throw new DshSourceError(`host package ${packageName} direct import ${detail}`, 'unprovable-entry') }
   if (value === null) unprovable('is explicitly disabled for ESM import')
   if (typeof value === 'string') {
+    if (wildcard !== undefined) {
+      const captureSegments = wildcard.split('/')
+      if (captureSegments.some(segment => segment === '' || segment === '.' || segment === '..' || segment.toLowerCase() === 'node_modules')) unprovable('pattern capture contains an invalid package-relative path segment')
+    }
     if ((value.match(/\*/g)?.length ?? 0) > (wildcard === undefined ? 0 : 1)) unprovable('target has an unprovable wildcard shape')
     const mapped = wildcard === undefined ? value : value.replaceAll('*', wildcard)
     if (!mapped.startsWith('./') || mapped.includes('\\') || /[?#%]/.test(mapped)) unprovable('target is not a provable package-relative runtime path')
@@ -238,11 +242,12 @@ function analyzeExplicitEntry(entry) {
       && node.moduleSpecifier !== undefined && ts.isStringLiteralLike(node.moduleSpecifier)) {
       consider(node.moduleSpecifier.text, 'esm')
     }
-    if (ts.isCallExpression(node)) {
-      const argument = unwrap(node.arguments[0])
+    if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
+      const argumentsList = node.arguments
+      const argument = argumentsList === undefined ? undefined : unwrap(argumentsList[0])
       const callee = unwrap(node.expression)
       if (argument !== undefined && ts.isStringLiteralLike(argument)) {
-        if (callee !== undefined && callee.kind === ts.SyntaxKind.ImportKeyword) consider(argument.text, 'esm')
+        if (ts.isCallExpression(node) && callee !== undefined && callee.kind === ts.SyntaxKind.ImportKeyword) consider(argument.text, 'esm')
         else if (isRequireCallee(callee)) consider(argument.text, 'require')
       }
     }

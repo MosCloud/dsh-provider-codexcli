@@ -4,6 +4,13 @@
 
 ## Unreleased 审查修复
 
+### PR #23 第八轮独立复核修复（NewExpression、ASAR 捕获段、B5 来源变化与错误持续性）
+
+- **范围与流程**：第八轮在 `dcc112e` 上确认 3 项阻断（S2-1a `new require(...)`、B5-3a 普通 set 同值来源变化清独立草稿/结算 trim 误清、B5-3b 来源往返清 invalidated 草稿错误）与 4 项非阻断；Step 0 定稿 ACCEPTED，Step 1–4 逐项 ACCEPTED；N1/N2/N4 纳入本轮，N3（旧式非严格 CJS 的 TS parseDiagnostics 兼容）明确延后并保持 fail-closed。覆盖表暂维持 42/6/2/3/0（`#05c`、`#D1b` 部分），待最终干净 SHA 复核恢复。
+- **Step 1 S2 / N1 / N2**：`analyzeExplicitEntry` 将 `NewExpression` 与 `CallExpression` 共用 callee/成员键/首参数括号归一化与 `isRequireCallee` 判定，防护 `arguments === undefined`；`new require(...)`、嵌套括号、`new module.require(...)`、`new module[('require')](...)` 命中已知目标均 `unprovable-entry`，无关构造调用正控保持。`selectAsarRuntimeTarget` 增加 wildcard 捕获段校验（按 `/` 拒绝空段/`.`/`..`/大小写不敏感完整 `node_modules`），保留合法非空捕获；物理 Node helper 对捕获 `.` 断言 `ERR_INVALID_MODULE_SPECIFIER`。strict 负控统一 `strictRejectionOk`：断言无启动/信号/超时异常、exit1、A/B 零执行、输出含 `DSH_SOURCE` 与手写准确 reason、按行前缀排除 `DSH runtime source`/`CANDIDATE DSH runtime source` 成功身份（含候选长后缀）及成功状态输出；runNearStrict 预期改为手写常量。source **283/283 PASS**（修前 264 PASS/15 FAIL：NewExpression 12 + ASAR capture-dot 3；无关 NewExpression 正控通过）。变异：删除 NewExpression 识别 12 FAIL、删除捕获校验 3 FAIL、strict 子进程换为无关 exit1 52 FAIL、恢复旧成功身份正则 candidate 自检 1 FAIL；故障注入自检 4 条含正确 reason 接受/错误 reason 拒绝。
+- **Step 2–3 B5 一次性修复**：冻结并修复不变量——独立未提交草稿基线归自己；同有效值来源变化保留草稿并置 invalidated+needsReconfirm+external-edit；真正外部第三值保持原取消策略；失效错误跨来源往返/重复事件/旧 ACK 持续存在；重新编辑重捕基线；撤权/dispose/重建优先生命周期清理。`acceptExternal` 先判草稿归属：外部 else 分支仅 `cliSourceOnly`（旧/新 effective 相同）且独立草稿基线失效时先保留并标记 invalidated，再取消 active/queue；`if (!preservedDraft) clearCliDraft()`。错误退休循环、自身匹配事件、optimistic 匹配、invalidateStaleRetries、failCliIntent 均保护 invalidated 草稿的 external-edit；settle no-write/confirmed 分支区分基线推进权限（owned）与清草稿权限（仅 `cliDraftIntent === intent` 且目标匹配），不再以 trim 相等误清独立草稿；`commitCli` 同值零写短路在清草稿时同时清旧 external-edit（第八轮 Step 4 非阻断 UI 边界）。测试：controller 新矩阵修前 160/170（10 FAIL）→ Step3 170/170 → Step4 补零写清错正控后最终 **171/171 PASS**；React 修前 61/66（5 FAIL）→ Step3 66/66 → Step4 最终 **67/67 PASS**；真实 rc.4 原始脚本独立重跑：set success/lost 草稿保留 external-edit，restore success/lost/conflict 全程 external-edit、blur+Enter 零写、re-edit 写 C，models-only 正控写 B。变异：自身匹配事件无条件清错 3 FAIL、恢复先清草稿 4 FAIL、settle 恢复 trim 清 2 FAIL、fail 覆盖 invalidated 错误 1 FAIL、删除零写清错 1 FAIL；真实 conflict 32/32、inherit 19/19、controller 99、events 19、React UI 313 保持。
+- **N4 文档**：第七轮 React 修前日志实际为 54 项中 51 PASS/3 FAIL（其中 restore-retry-same 为 FakeSettings 建模不足的探针问题，两项目标产品反例），最终 54/54；“本轮无 B5 生产代码改动”限定为 `fab08c6 → dcc112e` 追加提交，相对 `8109d8da` 整轮包含 B5 修复。N3 记入后续兼容性任务。
+
 ### PR #23 第七轮独立复核修复（S2 显式入口/ASAR、B5 草稿与生命周期）
 
 - **范围与流程**：第七轮 `CHANGES REQUIRED` 的十项先经 Step 0 交 Astra 讨论定稿并获 ACCEPTED；按 Step 1–7 逐项实施与审核。覆盖表在最终干净 SHA 全量验证及独立复核前暂维持 **42 支持 / 6 部分 / 2 待核 / 3 按规划 / 0 未满足**（`#D1b`、`#05c` 暂回部分）。

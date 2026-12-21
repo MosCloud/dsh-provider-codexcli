@@ -521,6 +521,7 @@ export class SettingsController {
     // Retire old errors first; a newly detected conflict below must survive.
     for (const field of Object.keys(this.errors) as EditableField[]) {
       if (field === 'cli' && preserveCliRestore) continue
+      if (field === 'cli' && this.cliDraftInvalidated) continue
       if (!same(field, valueOf(old, field), valueOf(snapshot, field))) this.clearError(field)
     }
     for (const field of Object.keys(this.optimistic) as EditableField[]) {
@@ -543,25 +544,28 @@ export class SettingsController {
         // CLI intent is already queued (generation has advanced). Keep the newer
         // final optimistic intent/pending and the draft's original dependency.
         this.cliEventEvidence = active
-        this.clearError(field)
+        if (!this.cliDraftInvalidated) this.clearError(field)
       } else if (field !== 'cli' && active !== undefined && same(field, active.target, remote)) {
         // Event for our own in-flight non-CLI write may precede its ACK.
         this.clearError(field)
       } else if (targetMatches(snapshot, field, target,
         active !== undefined && active.generation === this.generation[field] && same(field, active.target, target) && active.attempted === true)) {
-        this.cancelDependents(field); this.clearError(field)
+        this.cancelDependents(field)
+        if (!(field === 'cli' && this.cliDraftInvalidated)) this.clearError(field)
       } else {
         if (field === 'cli') {
+          const cliSourceOnly = same('cli', valueOf(old, 'cli'), valueOf(snapshot, 'cli'))
+          const preservedDraft = cliSourceOnly && this.invalidateIndependentCliDraft(snapshot)
           if (this.activeIntent?.field === 'cli' && this.activeIntent.status === 'pending') this.activeIntent.status = 'cancelled'
           for (const queued of this.queue) if (queued.field === 'cli') queued.status = 'cancelled'
           for (let i = this.queue.length - 1; i >= 0; i -= 1) if (this.queue[i]!.field === 'cli') this.queue.splice(i, 1)
-          this.clearCliDraft()
+          if (!preservedDraft) this.clearCliDraft()
         }
         this.cancelDependents(field); this.setError(field, 'external-edit')
       }
     }
     this.invalidateIndependentCliDraft(snapshot)
-    if (this.cliDraftValue !== undefined && !this.pending.cli && cliChanged) {
+    if (this.cliDraftValue !== undefined && !this.pending.cli && cliChanged && !this.cliDraftInvalidated) {
       this.clearCliDraft()
       this.setError('cli', 'external-edit')
     }
@@ -594,6 +598,7 @@ export class SettingsController {
   }
   private invalidateStaleRetries(snapshot: SettingsSnapshot): void {
     for (const field of Object.keys(this.retryTargets) as EditableField[]) {
+      if (field === 'cli' && this.cliDraftInvalidated) continue
       const retry = this.retryTargets[field]
       if (retry !== undefined && (field === 'cli' ? !same('cli', retry.baseline, cliStateKey(snapshot)) : !same(field, retry.baseline, valueOf(snapshot, field)))) this.clearError(field)
     }
@@ -774,7 +779,7 @@ export class SettingsController {
       && !targetMatches(this.snapshot, 'cli', target)) {
       this.clearCliDraft(); this.setError('cli', 'external-edit'); this.notify(); return
     }
-    if (targetMatches(this.snapshot, 'cli', target) && !this.pending.cli) { this.clearCliDraft(); this.notify(); return }
+    if (targetMatches(this.snapshot, 'cli', target) && !this.pending.cli) { this.clearCliDraft(); this.clearError('cli'); this.notify(); return }
     this.enqueue('cli', target)
   }
   /** Restore inheritance explicitly via unset, distinct from an empty string override. */
@@ -1204,7 +1209,7 @@ export class SettingsController {
       delete this.optimistic.cli; delete this.pending.cli
       this.generation.cli = (this.generation.cli ?? 0) + 1
     }
-    this.setError('cli', explicit && (previousError === 'external-edit' || (code === 'conflict' && dependentOnStaleBaseline)) ? 'external-edit' : code)
+    this.setError('cli', (this.cliDraftInvalidated && this.cliDraftValue !== undefined) || (explicit && (previousError === 'external-edit' || (code === 'conflict' && dependentOnStaleBaseline))) ? 'external-edit' : code)
     if (explicit) {
       if (draftDependsOnInvalidated) {
         this.cliDraftPredecessor = undefined
@@ -1251,9 +1256,13 @@ export class SettingsController {
       if (!confirmedWrite) {
         if (this.generation.cli !== intent.generation) { this.failCliIntent(intent, 'external-edit'); return }
         if (intent.status === 'pending') intent.status = 'converged'
-        delete this.optimistic.cli; delete this.pending.cli; this.clearError('cli')
-        this.cliBase = this.snapshot === undefined ? undefined : cliStateKey(this.snapshot)
-        if (this.cliDraftValue !== undefined && intent.target !== null && this.cliDraftValue.trim() === String(intent.target)) this.clearCliDraft()
+        const key = this.snapshot === undefined ? undefined : cliStateKey(this.snapshot)
+        const draftOwnedByIntent = this.cliDraftValue !== undefined && (this.cliDraftIntent === intent || this.cliDraftPredecessor === intent)
+        const draftSubmittedByIntent = this.cliDraftIntent === intent
+        delete this.optimistic.cli; delete this.pending.cli
+        if (!this.cliDraftInvalidated) this.clearError('cli')
+        if (draftOwnedByIntent || this.cliDraftValue === undefined) this.cliBase = key
+        if (draftSubmittedByIntent && intent.target !== null && this.cliDraftValue !== undefined && this.cliDraftValue.trim() === String(intent.target)) this.clearCliDraft()
         // A draft that was never committed but was bound to this unconfirmed
         // predecessor must not keep a dead dependency. Keep it visible, require
         // an explicit reconfirmation, and allow that action to dispatch later.
@@ -1271,6 +1280,7 @@ export class SettingsController {
       intent.status = 'confirmed'
       const key = cliStateKey(latest)
       const draftOwnedByIntent = this.cliDraftValue !== undefined && (this.cliDraftIntent === intent || this.cliDraftPredecessor === intent)
+      const draftSubmittedByIntent = this.cliDraftIntent === intent
       if (draftOwnedByIntent || this.cliDraftValue === undefined) this.cliBase = key
       // Only direct dependents of this confirmed intent advance. A->B->C must
       // wait for B's own confirmation before C becomes eligible.
@@ -1278,7 +1288,7 @@ export class SettingsController {
       if (this.generation.cli !== intent.generation) return
       delete this.optimistic.cli; delete this.pending.cli
       if (this.cliDraftInvalidated !== true) this.clearError('cli')
-      if (this.cliDraftValue !== undefined && intent.target !== null && this.cliDraftValue.trim() === String(intent.target)) this.clearCliDraft()
+      if (draftSubmittedByIntent && intent.target !== null && this.cliDraftValue !== undefined && this.cliDraftValue.trim() === String(intent.target)) this.clearCliDraft()
       else if (draftOwnedByIntent) this.cliBase = key
       return
     }
