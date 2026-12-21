@@ -4,6 +4,14 @@
 
 ## Unreleased 审查修复
 
+### PR #23 第五轮复核修复（S2 近邻依赖/ASAR、B5 队列状态机）
+
+- **S2 P1 近邻依赖**：`cli.js` 的 `@deepseek-ai/dsh/lib/bin.js` 按 Node 近邻顺序从实际入口目录解析，命中包根/清单/映射 entry（精确、单星号 pattern；支持原生 `./lib/*→./lib/*`）均校验 realpath 属于已证明安装；近邻回链 A 正控接受，近邻→B 与映射目标→B 均 `mixed-source` A/B 零执行；不可证 export 形状拒绝。
+- **S2 P2 ASAR**：`readAsarFile` 校验 offset/size 为数字或十进制字符串的非负安全整数，且 `offset<=dataLength && size<=dataLength-offset`；超尾部/负值/小数/非数字/科学计数/缺失/不安全整数返回 undefined，合法 0 字节保留。损坏归档在 `--version` 前拒。
+- **B5 P2 队列/恢复状态机**：`acceptExternal` 对 CLI 活动意图自身事件（包括新意图已排队导致代次已推进）只更新视图/草稿基线，不取消后继 pending；仅已派发且有成功 ACK 或丢 ACK 后字段实际变化对账成功的旧意图才推进排队 CLI 基线；写前 describe 已匹配外部值不推进；排队恢复不借用活动写的 attempted；非 CLI 队列原行为保持。controller **87 PASS**、React **313 PASS**、真实 rc.4 inherit **19 PASS**（真正 ACK-before-event 延迟投递 + 最终 revision/待处理/unset 次数/冲突断言）。
+- 第五轮完整 repro：source 24/24、asar 15/15、real 10/10、b5-queue 26/26、s7 7/7；source probe 112→**132 PASS**。重复 CHANGELOG B5/S2 条目与 CODEX-UPGRADE 重复说明已整理保留完整版本。
+
+
 ### PR #23 第四轮独立复核补修（S2 默认包根入口）
 
 - 独立交叉复核发现：当受支持包 manifest 同时缺少有效 `main` 与非空 `exports` 根时，Node 按包根 `index.js` 解析；旧 `runtimeDeclarationTargets` 不产生该默认入口，A 的 `dsh-llm/index.js → B` 可绕过。现仅在该默认文件存在时纳入同一物理归属校验（ASAR/unpacked/separate一致），空/空白 `main` 视作无有效 main；无默认文件时锁定 `lib/index.js` 仍校验。新增同源 index.js 正控、无 main/exports 链接 B 负控、空 main fallback 链接 B 负控；source probe **112 PASS / 0 FAIL**。

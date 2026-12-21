@@ -127,7 +127,9 @@ try {
   {
     const other = join(T, 'fake-other.mjs')
     writeFileSync(other, readFileSync(bin)); chmodSync(other, 0o755)
-    for (const observeUpdates of [false, true]) for (const retry of [false, true]) {
+    const waitTick = async (ms = 25) => await new Promise(resolve => setTimeout(resolve, ms))
+    const waitUntil = async predicate => { for (let i = 0; i < 80; i += 1) { if (predicate()) return true; await waitTick(10) } return predicate() }
+    for (const delivery of ['no-event', 'event-before-ACK', 'ACK-before-event']) for (const retry of [false, true]) {
       r = await row()
       await reader.mutate(id, [
         { op: 'set', path: ['models'], value: ['a'] },
@@ -136,7 +138,8 @@ try {
       let conflictMutates = 0
       const codes = []
       const events = []
-      let conflictCtl, conflictHost, off
+      let conflictCtl, conflictHost, off, releaseEvents
+      const eventGate = delivery === 'ACK-before-event' ? new Promise(resolve => { releaseEvents = resolve }) : Promise.resolve()
       const conflictFace = {
         async describe() { const d = await reader.describe(); const view = Array.isArray(d) ? { writable: true, namespaces: d } : (d?.namespaces ? d : { writable: true, namespaces: d?.value?.namespaces ?? [] }); return { ok: true, value: view } },
         async mutate(ns, ops, rev) {
@@ -159,26 +162,40 @@ try {
       conflictHost = createSettingsHost(conflictFace, id)
       conflictCtl = new SettingsController(conflictHost, { ns: id })
       await conflictCtl.start()
-      if (observeUpdates) off = ctx.on('settings/document-updated', async (ns, rev) => {
+      if (delivery !== 'no-event') off = ctx.on('settings/document-updated', async (ns, rev) => {
         if (ns !== id) return
         events.push(['event', rev])
+        await eventGate
         const pulled = await conflictHost.describe()
         if (pulled.ok) {
           conflictCtl.acceptExternal(pulled.value)
-          events.push(['admitted', pulled.value.revision, conflictCtl.getState().pending.cli === true])
+          events.push(['admitted', pulled.value.revision, conflictCtl.getState().pending.cli === true, cliRestoreKind(pulled.value)])
         }
       })
-      conflictCtl.restoreCliInherited(); await conflictCtl.whenIdle(); await new Promise(resolve => setTimeout(resolve, 45))
+      conflictCtl.restoreCliInherited(); await conflictCtl.whenIdle()
+      if (delivery === 'ACK-before-event') {
+        const captured = await waitUntil(() => events.some(item => item[0] === 'event'))
+        releaseEvents(); await waitUntil(() => events.filter(item => item[0] === 'admitted').length >= events.filter(item => item[0] === 'event').length)
+        check(captured, `B5 real retry=${retry} ACK-before-event captured host update for deferred delivery`, JSON.stringify({ events }))
+      }
+      await waitTick(45)
       const conflictState = conflictCtl.getState(); const afterConflict = await row()
       const expectedSibling = retry ? 'b' : 'a'
       const admissions = events.filter(item => Array.isArray(item) && item[0] === 'admitted')
+      const finalRev = afterConflict.revision
+      const finalAdmission = admissions.find(item => item[1] === finalRev)
+      const eventOrderOk = delivery === 'no-event'
+        ? events.length === 0
+        : delivery === 'event-before-ACK'
+          ? finalAdmission !== undefined && finalAdmission[2] === true && finalAdmission[3] === 'base-value'
+          : finalAdmission !== undefined && finalAdmission[2] === false && finalAdmission[3] === 'base-value' && conflictState.errors.cli?.code === 'conflict'
       check(conflictMutates === (retry ? 2 : 1) && conflictState.errors.cli?.code === 'conflict'
         && conflictState.snapshot?.value?.codexBin === bin && cliRestoreKind(conflictState.snapshot) === 'base-value'
         && conflictState.pending.cli !== true && conflictState.optimistic.cli === undefined
         && afterConflict.value?.codexBin === bin && afterConflict.user?.codexBin === bin && afterConflict.user?.models?.[0] === expectedSibling
-        && (!observeUpdates || (admissions.length > 0 && admissions.every(item => item[2] === true))),
-        `B5 ${retry ? 'retry' : 'first'} ${observeUpdates ? 'event-before-ACK' : 'ACK-before-event'} explicit conflict reports conflict with expected unset count and explicit base-value`,
-        JSON.stringify({ mutates: conflictMutates, codes, err: conflictState.errors, pending: conflictState.pending, origin: conflictState.snapshot?.cliOrigin, value: afterConflict.value?.codexBin, userBin: afterConflict.user?.codexBin, models: afterConflict.user?.models, events }))
+        && eventOrderOk,
+        `B5 ${retry ? 'retry' : 'first'} ${delivery} explicit conflict reports conflict with expected unset count, final revision admission and explicit base-value`,
+        JSON.stringify({ mutates: conflictMutates, codes, err: conflictState.errors, pending: conflictState.pending, origin: conflictState.snapshot?.cliOrigin, value: afterConflict.value?.codexBin, userBin: afterConflict.user?.codexBin, models: afterConflict.user?.models, finalRev, events }))
       if (off) off()
       conflictCtl.dispose()
     }

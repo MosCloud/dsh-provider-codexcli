@@ -4,6 +4,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, re
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { resolveDshRuntimeSource, DshSourceError } from '../../scripts/lib/dsh-runtime-source.mjs'
+import { readAsarFile } from '../../scripts/lib/asar.mjs'
 let failed = 0; const check = (ok, label, detail = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}${detail === '' ? '' : `  ${detail}`}`); if (!ok) failed += 1 }
 const T = mkdtempSync(join(tmpdir(), 'v024-dsh-source-')); const ver = '0.3.0-rc.4'
 const HOST_ENTRY = { dsh: 'lib/bin.js', 'dsh-llm': 'lib/index.js', 'dsh-agent-preset': 'lib/index.js', 'dsh-base': 'lib/index.js', 'dsh-headless': 'lib/index.js', 'dsh-sdk-protocol': 'lib/index.js' }
@@ -386,6 +387,60 @@ ELECTRON_RUN_AS_NODE=1 exec "$executable" --expose-internals "$entry" "$@"
           }
           rmSync(aEntry); writeFileSync(aEntry, original); chmodSync(aEntry, 0o644)
         }
+      }
+      {
+        // R5: Desktop cli.js statically imports @deepseek-ai/dsh/lib/bin.js. Prove the nearest package hit and mapped runtime entry.
+        const [na, nb] = mkPair('R5Near')
+        const jsEntry = mark => `#!/usr/bin/env node\nimport(${JSON.stringify('@deepseek-ai/dsh/lib/bin.js')}).then(({ runCli }) => runCli())`
+        writeFileSync(na.entry, jsEntry(na.mark)); writeFileSync(nb.entry, jsEntry(nb.mark)); chmodSync(na.entry, 0o755); chmodSync(nb.entry, 0o755)
+        for (const [side, label] of [[na, 'A'], [nb, 'B']]) {
+          const dshDir = join(side.appRoot, 'node_modules/@deepseek-ai/dsh')
+          writeFileSync(join(dshDir, 'package.json'), JSON.stringify({ version: ver, type: 'module', bin: { dsh: 'lib/bin.js' }, exports: { './lib/*': './lib/*' } }))
+          writeFileSync(join(dshDir, 'lib/bin.js'), `import { appendFileSync } from 'node:fs'\nexport function runCli() { appendFileSync(${JSON.stringify(side.mark)}, ${JSON.stringify(`runCli ${label}\n`)}); console.log(${JSON.stringify(ver)}) }\n`)
+        }
+        const nearDir = join(na.appRoot, 'node_modules/@deepseek-ai/dsh-desktop-host/node_modules/@deepseek-ai')
+        mkdirSync(nearDir, { recursive: true })
+        clearOf(na, nb)
+        const nearBase = resolveDshRuntimeSource({ bin: na.bin, installDir: na.appRoot, expectedVersion: ver })
+        check(nearBase.layout === 'desktop-separated' && JSON.stringify(ranOf(na, nb)) === '["exe S2-R5Near-A","runCli A"]', 'R5 Desktop direct import resolves top-level same-install dsh bin', JSON.stringify({ ran: ranOf(na, nb) }))
+        symlinkSync(join(na.appRoot, 'node_modules/@deepseek-ai/dsh'), join(nearDir, 'dsh'))
+        clearOf(na, nb)
+        const nearAlias = resolveDshRuntimeSource({ bin: na.bin, installDir: na.appRoot, expectedVersion: ver })
+        check(nearAlias.installRoot === realpathSync(na.appRoot) && JSON.stringify(ranOf(na, nb)) === '["exe S2-R5Near-A","runCli A"]', 'R5 Desktop nearer dsh symlink back to A is same-install and accepted', JSON.stringify({ ran: ranOf(na, nb) }))
+        rmSync(join(nearDir, 'dsh')); symlinkSync(join(nb.appRoot, 'node_modules/@deepseek-ai/dsh'), join(nearDir, 'dsh'))
+        clearOf(na, nb)
+        const nearRejected = statusOf(() => resolveDshRuntimeSource({ bin: na.bin, installDir: na.appRoot, expectedVersion: ver }))
+        check(nearRejected.status === 'mixed-source' && ranOf(na, nb).length === 0, 'R5 Desktop nearer dsh symlink to B is rejected mixed-source before execution', JSON.stringify({ status: nearRejected.status, ran: ranOf(na, nb) }))
+        rmSync(join(nearDir, 'dsh'))
+        const dshDir = join(na.appRoot, 'node_modules/@deepseek-ai/dsh'); const dist = join(dshDir, 'dist/bin.js'); mkdirSync(dirname(dist), { recursive: true })
+        writeFileSync(join(dshDir, 'package.json'), JSON.stringify({ version: ver, type: 'module', bin: { dsh: 'lib/bin.js' }, exports: { './lib/*': './dist/*' } }))
+        rmSync(dist, { force: true }); symlinkSync(join(dshDir, 'lib/bin.js'), dist)
+        clearOf(na, nb)
+        const mappedA = resolveDshRuntimeSource({ bin: na.bin, installDir: na.appRoot, expectedVersion: ver })
+        check(JSON.stringify(ranOf(na, nb)) === '["exe S2-R5Near-A","runCli A"]', 'R5 Desktop direct import pattern mapping to same-package target accepted', JSON.stringify({ ran: ranOf(na, nb) }))
+        rmSync(dist); symlinkSync(join(nb.appRoot, 'node_modules/@deepseek-ai/dsh/lib/bin.js'), dist)
+        clearOf(na, nb)
+        const mappedB = statusOf(() => resolveDshRuntimeSource({ bin: na.bin, installDir: na.appRoot, expectedVersion: ver }))
+        check(mappedB.status === 'mixed-source' && ranOf(na, nb).length === 0, 'R5 Desktop direct import pattern mapping target symlinked to B rejected mixed-source', JSON.stringify({ status: mappedB.status, ran: ranOf(na, nb) }))
+        writeFileSync(join(dshDir, 'package.json'), JSON.stringify({ version: ver, type: 'module', bin: { dsh: 'lib/bin.js' }, exports: { './lib/bin.js': './dist/bin.js' } })); rmSync(dist); symlinkSync(join(dshDir, 'lib/bin.js'), dist)
+        clearOf(na, nb)
+        const exactA = statusOf(() => resolveDshRuntimeSource({ bin: na.bin, installDir: na.appRoot, expectedVersion: ver }))
+        check(exactA.status === 'accepted' && JSON.stringify(ranOf(na, nb)) === '["exe S2-R5Near-A","runCli A"]', 'R5 Desktop direct import exact mapping to same-package target accepted', JSON.stringify({ status: exactA.status, ran: ranOf(na, nb) }))
+        writeFileSync(join(dshDir, 'package.json'), JSON.stringify({ version: ver, type: 'module', bin: { dsh: 'lib/bin.js' }, exports: { './profile-boot': './lib/bin.js' } }))
+        clearOf(na, nb)
+        const unmapped = statusOf(() => resolveDshRuntimeSource({ bin: na.bin, installDir: na.appRoot, expectedVersion: ver }))
+        check(['unprovable-entry','mixed-source'].includes(unmapped.status) && ranOf(na, nb).length === 0, 'R5 Desktop direct import without provable runtime mapping is refused before execution', JSON.stringify({ status: unmapped.status, ran: ranOf(na, nb) }))
+      }
+      {
+        // R5 ASAR bounds: only complete declared byte ranges are readable; legal zero length remains valid.
+        const boundsAsar = join(T, 'R5-bounds.asar')
+        const writeArchive = (offset, size, data) => { const header = Buffer.from(JSON.stringify({ files: { 'a.txt': { offset, size } } })); const preamble = Buffer.alloc(16); preamble.writeUInt32LE(header.length, 12); writeFileSync(boundsAsar, Buffer.concat([preamble, header, Buffer.from(data)])) }
+        writeArchive(0, 10, '0123456789'); check(readAsarFile(boundsAsar, 'a.txt') === '0123456789', 'R5 ASAR valid numeric 10-byte range reads exact content')
+        writeArchive('0', '10', '0123456789'); check(readAsarFile(boundsAsar, 'a.txt') === '0123456789', 'R5 ASAR valid decimal string offset/size reads exact content')
+        writeArchive(0, 0, ''); check(readAsarFile(boundsAsar, 'a.txt') === '', 'R5 ASAR legal zero-length entry remains readable')
+        for (const [label, offset, size, data] of [
+          ['size beyond data tail', 0, 11, '0123456789'], ['offset plus size beyond tail', 1, 10, '0123456789'], ['negative offset', -1, 1, 'x'], ['negative size', 0, -1, 'x'], ['fractional offset', 0.5, 1, 'x'], ['fractional size', 0, 1.5, 'x'], ['non-numeric offset string', 'abc', 1, 'x'], ['scientific size string', 0, '1e1', '0123456789'], ['unsafe integer', Number.MAX_SAFE_INTEGER + 1, 1, 'x'], ['missing size', 0, undefined, 'x'],
+        ]) { writeArchive(offset, size, data); check(readAsarFile(boundsAsar, 'a.txt') === undefined, `R5 ASAR rejects ${label}`) }
       }
     }
   }

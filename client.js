@@ -483,14 +483,19 @@ class SettingsController {
             if (same(field, oldValue, remote)) {
             }
             else if (field === 'cli' && preserveCliRestore) {
+                if (this.cliDraftValue !== undefined)
+                    this.cliBase = cliStateKey(snapshot);
             }
-            else if (active !== undefined && same(field, active.target, remote)
-                && !(field === 'cli' && this.generation.cli !== active.generation)) {
-                if (field === 'cli' && this.cliDraftValue !== undefined)
+            else if (field === 'cli' && active !== undefined
+                && targetMatches(snapshot, 'cli', active.target, active.attempted === true)) {
+                if (this.cliDraftValue !== undefined)
                     this.cliBase = cliStateKey(snapshot);
                 this.clearError(field);
             }
-            else if (targetMatches(snapshot, field, target, this.activeIntent?.field === field && this.activeIntent.attempted === true)) {
+            else if (field !== 'cli' && active !== undefined && same(field, active.target, remote)) {
+                this.clearError(field);
+            }
+            else if (targetMatches(snapshot, field, target, active !== undefined && active.generation === this.generation[field] && same(field, active.target, target) && active.attempted === true)) {
                 this.cancelDependents(field);
                 this.clearError(field);
             }
@@ -1027,12 +1032,7 @@ class SettingsController {
                     this.reject(field, intent, 'unexpected-response');
                     return;
                 }
-                if (this.generation[field] === generation)
-                    this.settle(field, intent);
-                else if (field === 'cli') {
-                    this.cliBase = cliStateKey(result.value);
-                    this.advanceQueuedCliBaseline(result.value);
-                }
+                this.settle(field, intent, true);
                 return;
             }
             const code = result.error?.code;
@@ -1063,7 +1063,7 @@ class SettingsController {
                 this.invalidateStaleRetries(check.value);
                 if (targetMatches(check.value, field, target, true)) {
                     if (writeChangedState(check.value) && !explicitCliConflict(code, check.value)) {
-                        this.settle(field, intent);
+                        this.settle(field, intent, true);
                         return;
                     }
                     this.reject(field, intent, code === 'settings/conflict' ? 'conflict' : 'uncertain');
@@ -1115,12 +1115,7 @@ class SettingsController {
                 if (retried.ok && this.admit(retried.value) && targetMatches(retried.value, field, target, true)) {
                     this.snapshot = retried.value;
                     this.invalidateStaleRetries(retried.value);
-                    if (this.generation[field] === generation)
-                        this.settle(field, intent);
-                    else if (field === 'cli') {
-                        this.cliBase = cliStateKey(retried.value);
-                        this.advanceQueuedCliBaseline(retried.value);
-                    }
+                    this.settle(field, intent, true);
                     return;
                 }
                 let finalCheck;
@@ -1138,8 +1133,7 @@ class SettingsController {
                     this.invalidateStaleRetries(finalCheck.value);
                     if (targetMatches(finalCheck.value, field, target, true) && writeChangedState(finalCheck.value)
                         && !explicitCliConflict(retryCode, finalCheck.value)) {
-                        if (this.generation[field] === generation)
-                            this.settle(field, intent);
+                        this.settle(field, intent, true);
                         return;
                     }
                 }
@@ -1168,9 +1162,14 @@ class SettingsController {
                 this.retryTargets[field] = { ...retry, baseline: key };
         }
     }
-    settle(field, intent) {
-        if (this.generation[field] !== intent.generation)
+    settle(field, intent, confirmedWrite = false) {
+        if (this.generation[field] !== intent.generation) {
+            if (field === 'cli' && confirmedWrite && intent.attempted === true && this.snapshot !== undefined) {
+                this.cliBase = cliStateKey(this.snapshot);
+                this.advanceQueuedCliBaseline(this.snapshot);
+            }
             return;
+        }
         if (field === 'cli') {
             if (this.snapshot !== undefined)
                 this.advanceQueuedCliBaseline(this.snapshot);

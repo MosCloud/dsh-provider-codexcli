@@ -100,6 +100,83 @@ function runtimeDeclarationTargets(name, manifest, packageRoot) {
   if (manifest.exports === undefined && !hasRuntimeMain && virtualExists(join(packageRoot, 'index.js'))) addString('index.js')
   return [...new Set(targets)]
 }
+function exportRuntimeTargets(value, wildcard, packageName) {
+  const targets = []
+  const collect = candidate => {
+    if (typeof candidate === 'string') {
+      const mapped = wildcard === undefined ? candidate : candidate.replaceAll('*', wildcard)
+      if (!mapped.startsWith('./') || mapped.includes('\\')) throw new DshSourceError(`host package ${packageName} direct import target is not a provable package-relative runtime path: ${candidate}`, 'unprovable-entry')
+      targets.push(mapped)
+      return
+    }
+    if (Array.isArray(candidate)) {
+      if (candidate.length === 0) throw new DshSourceError(`host package ${packageName} direct import has an empty runtime fallback array`, 'unprovable-entry')
+      for (const item of candidate) collect(item)
+      return
+    }
+    if (candidate === null) return
+    if (typeof candidate !== 'object') throw new DshSourceError(`host package ${packageName} direct import target has an unprovable shape`, 'unprovable-entry')
+    for (const [condition, subpath] of Object.entries(candidate)) {
+      if (condition === 'types' || condition === 'typings') continue
+      collect(subpath)
+    }
+  }
+  collect(value)
+  return targets
+}
+function resolveRuntimeSubpath(manifest, subpath, packageName) {
+  const exp = manifest.exports
+  if (exp === undefined) return [subpath]
+  if (exp === null || typeof exp !== 'object' || Array.isArray(exp) || !Object.keys(exp).some(key => key.startsWith('.'))) {
+    throw new DshSourceError(`host package ${packageName} does not expose direct import ${subpath} through a provable runtime export`, 'unprovable-entry')
+  }
+  if (Object.hasOwn(exp, subpath)) return exportRuntimeTargets(exp[subpath], undefined, packageName)
+  let best
+  for (const key of Object.keys(exp)) {
+    const star = key.indexOf('*')
+    if (star < 0 || key.indexOf('*', star + 1) >= 0) continue
+    const prefix = key.slice(0, star); const suffix = key.slice(star + 1)
+    if (!subpath.startsWith(prefix) || !subpath.endsWith(suffix) || subpath.length < prefix.length + suffix.length) continue
+    if (best === undefined || prefix.length > best.prefix.length || (prefix.length === best.prefix.length && suffix.length > best.suffix.length)) {
+      best = { prefix, suffix, wildcard: subpath.slice(prefix.length, subpath.length - suffix.length), value: exp[key] }
+    }
+  }
+  if (best === undefined) throw new DshSourceError(`host package ${packageName} does not expose direct import ${subpath} through a provable runtime export`, 'unprovable-entry')
+  return exportRuntimeTargets(best.value, best.wildcard, packageName)
+}
+/**
+ * Desktop cli.js statically imports @deepseek-ai/dsh/lib/bin.js. Node resolves that
+ * package first from a nearer node_modules under the actual Desktop entry directory;
+ * prove the actually selected package root, manifest and mapped entry stay in the
+ * launcher-proven installation before --version may run.
+ */
+function proveDesktopDirectDependency(entry, installRoot) {
+  const importer = entry
+  let directory = dirname(importer)
+  let packageRoot
+  while (withinPath(installRoot, directory)) {
+    const candidate = join(directory, 'node_modules', '@deepseek-ai', 'dsh')
+    if (virtualExists(join(candidate, 'package.json')) || (asarSplit(candidate) === undefined && existsSync(candidate))) { packageRoot = candidate; break }
+    if (directory === installRoot) break
+    const parent = dirname(directory)
+    if (parent === directory || !withinPath(installRoot, parent)) break
+    directory = parent
+  }
+  if (packageRoot === undefined) throw new DshSourceError('Desktop direct import @deepseek-ai/dsh/lib/bin.js has no package under the proved install root', 'missing-modules')
+  let realRoot
+  try { realRoot = realOrVirtual(packageRoot) } catch { throw new DshSourceError('Desktop direct import dsh package root is missing or unreadable', 'missing-modules') }
+  let realInstall
+  try { realInstall = realOrVirtual(installRoot) } catch { throw new DshSourceError('proved install root is missing or unreadable', 'missing-modules') }
+  if (!withinPath(realInstall, realRoot)) throw new DshSourceError(`Desktop direct import @deepseek-ai/dsh resolves outside the proved install root: ${realRoot}`, 'mixed-source')
+  const rawManifest = virtualRead(join(packageRoot, 'package.json'))
+  let manifest
+  try { manifest = rawManifest === undefined ? undefined : JSON.parse(String(rawManifest)) } catch { manifest = undefined }
+  if (manifest === null || typeof manifest !== 'object' || Array.isArray(manifest) || typeof manifest.version !== 'string') throw new DshSourceError('Desktop direct import dsh package manifest is missing or corrupt', 'missing-modules')
+  const targets = resolveRuntimeSubpath(manifest, './lib/bin.js', 'dsh')
+  if (targets.length === 0) throw new DshSourceError('Desktop direct import dsh/lib/bin.js has no provable runtime target', 'unprovable-entry')
+  for (const target of targets) proveRuntimeEntry('dsh', realRoot, target)
+  return { packageRoot: realRoot, manifest, targets }
+}
 function proveRuntimeEntry(name, packageRoot, target) {
   const splitPackage = asarSplit(packageRoot)
   if (splitPackage !== undefined) {
@@ -420,6 +497,9 @@ export function resolveDshRuntimeSource({ bin, installDir, expectedVersion } = {
     proveHostRuntimeEntries(name, info.manifest, modulesRoot)
     hostInfos[name] = info
   }
+  const entryRaw = virtualRead(entry)
+  const entryText = entryRaw === undefined ? '' : String(entryRaw)
+  if (entryText.includes('@deepseek-ai/dsh/lib/bin.js')) proveDesktopDirectDependency(entry, installRoot)
   if (explicitRoot !== undefined && installRoot !== explicitRoot) throw new DshSourceError(`launcher actual entry ${entry} belongs to install root ${installRoot}, not declared ${explicitRoot}`, 'mixed-source')
   const dshInfo = hostInfos.dsh; const llmInfo = hostInfos['dsh-llm']; const dshVersion = dshInfo.version; const modulesVersion = llmInfo.version
   const version = readVersion(candidateBin)

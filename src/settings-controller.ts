@@ -509,12 +509,20 @@ export class SettingsController {
         // document-updated is current-state evidence, not an unset success ACK.
         // Keep this same restore intent pending/generation; the ACK, retry or
         // final readback decides whether it settles, conflicts or cancels.
-      } else if (active !== undefined && same(field, active.target, remote)
-        && !(field === 'cli' && this.generation.cli !== active.generation)) {
-        // Event for our own in-flight write may precede its ACK. Keep newer final intent.
-        if (field === 'cli' && this.cliDraftValue !== undefined) this.cliBase = cliStateKey(snapshot)
+        // A draft typed while the restore is in flight belongs to this newer state.
+        if (this.cliDraftValue !== undefined) this.cliBase = cliStateKey(snapshot)
+      } else if (field === 'cli' && active !== undefined
+        && targetMatches(snapshot, 'cli', active.target, active.attempted === true)) {
+        // Event for our own in-flight write may precede its ACK even when a newer
+        // CLI intent is already queued (generation has advanced). Keep the newer
+        // final optimistic intent/pending, and move a visible draft to this baseline.
+        if (this.cliDraftValue !== undefined) this.cliBase = cliStateKey(snapshot)
         this.clearError(field)
-      } else if (targetMatches(snapshot, field, target, this.activeIntent?.field === field && this.activeIntent.attempted === true)) {
+      } else if (field !== 'cli' && active !== undefined && same(field, active.target, remote)) {
+        // Event for our own in-flight non-CLI write may precede its ACK.
+        this.clearError(field)
+      } else if (targetMatches(snapshot, field, target,
+        active !== undefined && active.generation === this.generation[field] && same(field, active.target, target) && active.attempted === true)) {
         this.cancelDependents(field); this.clearError(field)
       } else {
         this.cancelDependents(field); this.setError(field, 'external-edit')
@@ -937,8 +945,7 @@ export class SettingsController {
       if (!targetMatches(result.value, field, target, true)) {
         this.reject(field, intent, 'unexpected-response'); return
       }
-      if (this.generation[field] === generation) this.settle(field, intent)
-      else if (field === 'cli') { this.cliBase = cliStateKey(result.value); this.advanceQueuedCliBaseline(result.value) }
+      this.settle(field, intent, true)
       return
     }
     const code = result.error?.code
@@ -962,7 +969,7 @@ export class SettingsController {
         // explicit base-value result keeps a sibling override, so it must not be
         // silently settled as if the write had succeeded; only unknown/lost ACKs
         // reconcile through the fresh describe.
-        if (writeChangedState(check.value) && !explicitCliConflict(code, check.value)) { this.settle(field, intent); return }
+        if (writeChangedState(check.value) && !explicitCliConflict(code, check.value)) { this.settle(field, intent, true); return }
         this.reject(field, intent, code === 'settings/conflict' ? 'conflict' : 'uncertain'); return
       }
       if (code !== 'settings/conflict' || this.generation[field] !== generation
@@ -992,8 +999,7 @@ export class SettingsController {
       if (this.disposed || this.epochValue !== epoch) return
       if (retried.ok && this.admit(retried.value) && targetMatches(retried.value, field, target, true)) {
         this.snapshot = retried.value; this.invalidateStaleRetries(retried.value)
-        if (this.generation[field] === generation) this.settle(field, intent)
-        else if (field === 'cli') { this.cliBase = cliStateKey(retried.value); this.advanceQueuedCliBaseline(retried.value) }
+        this.settle(field, intent, true)
         return
       }
       // Every retry attempt shares the same unknown-outcome reconciliation path.
@@ -1005,7 +1011,7 @@ export class SettingsController {
         this.snapshot = finalCheck.value; this.invalidateStaleRetries(finalCheck.value)
         if (targetMatches(finalCheck.value, field, target, true) && writeChangedState(finalCheck.value)
           && !explicitCliConflict(retryCode, finalCheck.value)) {
-          if (this.generation[field] === generation) this.settle(field, intent)
+          this.settle(field, intent, true)
           return
         }
       }
@@ -1028,8 +1034,19 @@ export class SettingsController {
       if (retry !== undefined) this.retryTargets[field] = { ...retry, baseline: key }
     }
   }
-  private settle(field: EditableField, intent: Intent): void {
-    if (this.generation[field] !== intent.generation) return
+  private settle(field: EditableField, intent: Intent, confirmedWrite = false): void {
+    if (this.generation[field] !== intent.generation) {
+      // An older CLI write can be confirmed after a newer CLI intent was queued.
+      // Only an actually dispatched write with ACK/field-change confirmation may
+      // advance the queue baseline; a pre-write no-op (for example an external
+      // writer already reached the active target) must not authorize queued work.
+      // Never clear the newer intent's optimistic/pending/error state here.
+      if (field === 'cli' && confirmedWrite && intent.attempted === true && this.snapshot !== undefined) {
+        this.cliBase = cliStateKey(this.snapshot)
+        this.advanceQueuedCliBaseline(this.snapshot)
+      }
+      return
+    }
     if (field === 'cli') {
       if (this.snapshot !== undefined) this.advanceQueuedCliBaseline(this.snapshot)
       this.cliBase = this.snapshot === undefined ? undefined : cliStateKey(this.snapshot)

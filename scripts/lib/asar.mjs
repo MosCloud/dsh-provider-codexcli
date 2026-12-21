@@ -47,13 +47,27 @@ function nodeAt(tree, path) {
  * @param path - path inside it, such as `dsh/node_modules/@deepseek-ai/dsh-llm/package.json`.
  * @returns the file contents, or `undefined` when the archive or the path is absent.
  */
+function safeNonNegativeInteger(value) {
+  if (typeof value === 'number') return Number.isSafeInteger(value) && value >= 0 ? value : undefined
+  if (typeof value === 'string' && /^(?:0|[1-9]\d*)$/.test(value)) {
+    const parsed = Number(value)
+    return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : undefined
+  }
+  return undefined
+}
+
 export function readAsarFile(archive, path) {
   const header = headerOf(archive)
   if (header === undefined) return undefined
   const node = nodeAt(header.tree, path)
-  if (node === undefined || node.offset === undefined || node.size === undefined) return undefined
-  const start = header.base + Number(node.offset)
-  return header.bytes.subarray(start, start + Number(node.size)).toString('utf8')
+  if (node === undefined) return undefined
+  const offset = safeNonNegativeInteger(node.offset)
+  const size = safeNonNegativeInteger(node.size)
+  if (offset === undefined || size === undefined) return undefined
+  const dataLength = header.bytes.length - header.base
+  if (dataLength < 0 || offset > dataLength || size > dataLength - offset) return undefined
+  const start = header.base + offset
+  return header.bytes.subarray(start, start + size).toString('utf8')
 }
 
 /**

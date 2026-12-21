@@ -745,6 +745,135 @@ const proofValidator = (snapshot, target, baseline, proof, state) => {
     ctl.dispose()
   }
   {
+    // R5: two consecutive CLI commits, own first-write event before ACK keeps the newer /B intent and advances its baseline.
+    const host = cliEvidenceHost(baseState('/old', '/old', '/base', 'explicit'))
+    const ctl = new SettingsController(host, { ns: host.ns, getCatalog: () => ['a'] })
+    await ctl.start(); ctl.editCli('/A'); ctl.commitCli(); await waitFor(() => host.pending.length === 1)
+    ctl.editCli('/B'); ctl.commitCli()
+    host.external({ ...baseState('/A', '/A', '/base', 'explicit'), writable: true }); ctl.acceptExternal(host.snapshot())
+    const mid = ctl.getState()
+    check(mid.pending.cli === true && mid.optimistic.cli === '/B' && mid.cliDraft === '/B' && mid.errors.cli === undefined,
+      'R5 own first CLI event before ACK keeps newer queued /B intent and draft', { pending: mid.pending, optimistic: mid.optimistic, draft: mid.cliDraft, err: mid.errors })
+    host.pending[0].resolve({ ok: true, value: host.snapshot() })
+    await waitFor(() => host.pending.length === 2)
+    host.external({ ...baseState('/B', '/B', '/base', 'explicit'), writable: true })
+    host.pending[1].resolve({ ok: true, value: host.snapshot() })
+    await waitFor(() => !ctl.getState().busy)
+    const out = ctl.getState()
+    check(host.calls.length === 2 && host.calls[0].ops[0].value === '/A' && host.calls[1].ops[0].value === '/B'
+      && out.errors.cli === undefined && out.snapshot?.value?.codexBin === '/B' && out.cliDraft === undefined && out.pending.cli !== true,
+      'R5 /A then /B with own event before first ACK writes both in order and settles', { calls: host.calls.map(c => c.ops), err: out.errors, snap: out.snapshot, draft: out.cliDraft })
+    ctl.dispose()
+  }
+  {
+    // R5: explicit base then restore inherits; own first event before ACK must still issue the queued unset.
+    const host = cliEvidenceHost(baseState('/old', '/old', '/base', 'explicit'))
+    const ctl = new SettingsController(host, { ns: host.ns, getCatalog: () => ['a'] })
+    await ctl.start(); ctl.editCli('/base'); ctl.commitCli(); await waitFor(() => host.pending.length === 1)
+    ctl.restoreCliInherited()
+    host.external({ ...baseState('/base', '/base', '/base', 'explicit'), writable: true }); ctl.acceptExternal(host.snapshot())
+    host.pending[0].resolve({ ok: true, value: host.snapshot() })
+    await waitFor(() => host.pending.length === 2)
+    host.external({ ...baseState('/base', undefined, '/base', 'unset'), writable: true })
+    host.pending[1].resolve({ ok: true, value: host.snapshot() })
+    await waitFor(() => !ctl.getState().busy)
+    const out = ctl.getState()
+    check(host.calls.length === 2 && host.calls[0].ops[0].op === 'set' && host.calls[1].ops[0].op === 'unset'
+      && out.errors.cli === undefined && cliRestoreKind(out.snapshot) === 'inherited' && out.pending.cli !== true,
+      'R5 explicit base then restore with own event before ACK writes queued unset', { calls: host.calls.map(c => c.ops), err: out.errors, snap: out.snapshot })
+    ctl.dispose()
+  }
+  for (const draftText of ['/B', '']) {
+    // R5: draft entered during pending restore survives its event, then Enter commits after the restore ACK.
+    const host = cliEvidenceHost(baseState('/old', '/old', '/base', 'explicit'))
+    const ctl = new SettingsController(host, { ns: host.ns, getCatalog: () => ['a'] })
+    await ctl.start(); ctl.restoreCliInherited(); await waitFor(() => host.pending.length === 1)
+    ctl.editCli(draftText)
+    host.external({ ...baseState('/base', '/base', '/base', 'explicit'), writable: true }); ctl.acceptExternal(host.snapshot())
+    ctl.commitCli(); await waitFor(() => host.pending.length === 1)
+    host.pending[0].resolve({ ok: true, value: host.snapshot() })
+    await waitFor(() => host.pending.length === 2)
+    const applied = draftText === '' ? baseState('', '', '/base', 'explicit') : baseState(draftText, draftText, '/base', 'explicit')
+    host.external({ ...applied, writable: true })
+    host.pending[1].resolve({ ok: true, value: host.snapshot() })
+    await waitFor(() => !ctl.getState().busy)
+    const out = ctl.getState()
+    check(host.calls.length === 2 && host.calls[0].ops[0].op === 'unset' && host.calls[1].ops[0].path?.[0] === 'codexBin'
+      && (draftText === '' ? host.calls[1].ops[0].op === 'set' && host.calls[1].ops[0].value === '' : host.calls[1].ops[0].value === draftText)
+      && out.errors.cli === undefined && out.snapshot?.value?.codexBin === draftText && out.pending.cli !== true && out.cliDraft === undefined,
+      `R5 draft ${JSON.stringify(draftText)} during pending restore survives event and commits after restore ACK`,
+      { calls: host.calls.map(c => c.ops), err: out.errors, snap: out.snapshot, draft: out.cliDraft })
+    ctl.dispose()
+  }
+  for (const retryLost of [false, true]) {
+    // R5: first write succeeds at Host but its ACK is lost; confirmed readback advances queued /B baseline.
+    let rev = 1; let state = structuredClone({ writable: true, ...baseState('/old', '/old', '/base', 'explicit') })
+    let firstCalls = 0
+    const host = {
+      ns: 'llm-codex-cli', calls: [], pending: [],
+      snapshot() { return { ns: host.ns, revision: rev, ...structuredClone(state), value: structuredClone(state.value) } },
+      async describe() { return { ok: true, value: host.snapshot() } },
+      mutate(ns, ops, expected) {
+        host.calls.push({ ns, ops: structuredClone(ops), expected })
+        return new Promise(resolve => host.pending.push({ ops: structuredClone(ops), resolve }))
+      },
+      external(patch) { state = structuredClone({ writable: true, ...patch }); rev += 1 },
+      bump() { rev += 1 },
+    }
+    const ctl = new SettingsController(host, { ns: host.ns, getCatalog: () => ['a'] })
+    await ctl.start(); ctl.editCli('/A'); ctl.commitCli(); await waitFor(() => host.pending.length === 1)
+    if (retryLost) {
+      host.bump(); host.pending[0].resolve({ ok: false, error: { code: 'settings/conflict' } })
+      await waitFor(() => host.pending.length === 2)
+    }
+    ctl.editCli('/B'); ctl.commitCli()
+    host.external({ ...baseState('/A', '/A', '/base', 'explicit'), writable: true })
+    host.pending.at(-1).resolve({ ok: false, error: { code: 'gateway/internal' } })
+    await waitFor(() => host.pending.length === (retryLost ? 3 : 2))
+    host.external({ ...baseState('/B', '/B', '/base', 'explicit'), writable: true })
+    host.pending.at(-1).resolve({ ok: true, value: host.snapshot() })
+    await waitFor(() => !ctl.getState().busy)
+    const out = ctl.getState(); const ops = host.calls.map(c => c.ops[0].op === 'unset' ? null : c.ops[0].value)
+    check(JSON.stringify(ops) === JSON.stringify(retryLost ? ['/A', '/A', '/B'] : ['/A', '/B']) && out.errors.cli === undefined
+      && out.snapshot?.value?.codexBin === '/B' && out.pending.cli !== true,
+      `R5 lost ACK after ${retryLost ? 'conflict retry' : 'first dispatch'} advances queue baseline and writes /B`,
+      { ops, err: out.errors, snap: out.snapshot })
+    ctl.dispose()
+  }
+  {
+    // R5: queued restore cannot borrow the active different write's attempted=true to settle an external explicit base-value.
+    const host = cliEvidenceHost(baseState('/old', '/old', '/base', 'explicit'))
+    const ctl = new SettingsController(host, { ns: host.ns, getCatalog: () => ['a'] })
+    await ctl.start(); ctl.editCli('/A'); ctl.commitCli(); await waitFor(() => host.pending.length === 1)
+    ctl.restoreCliInherited()
+    host.external({ ...baseState('/base', '/base', '/base', 'explicit'), writable: true }); ctl.acceptExternal(host.snapshot())
+    host.pending[0].resolve({ ok: false, error: { code: 'settings/conflict' } })
+    await waitFor(() => !ctl.getState().busy)
+    const out = ctl.getState()
+    check(host.calls.length === 1 && out.errors.cli !== undefined && out.pending.cli !== true && out.optimistic.cli === undefined,
+      'R5 queued restore does not borrow active write attempted state or silently settle explicit base-value',
+      { calls: host.calls.map(c => c.ops), err: out.errors, pending: out.pending, snap: out.snapshot })
+    ctl.dispose()
+  }
+  {
+    // R5: a pre-write describe already matching /A after an external write must not authorize queued /B.
+    const baseHost = cliEvidenceHost(baseState('/old', '/old', '/base', 'explicit'))
+    const ctl = new SettingsController(baseHost, { ns: baseHost.ns, getCatalog: () => ['a'] })
+    await ctl.start()
+    const realDescribe = baseHost.describe.bind(baseHost); let releaseDescribe; let hold = true
+    baseHost.describe = () => { if (hold) { hold = false; return new Promise(resolve => { releaseDescribe = () => resolve(realDescribe()) }) } return realDescribe() }
+    ctl.editCli('/A'); ctl.commitCli(); await waitFor(() => typeof releaseDescribe === 'function')
+    ctl.editCli('/B'); ctl.commitCli()
+    baseHost.external({ ...baseState('/A', '/A', '/base', 'explicit'), writable: true })
+    releaseDescribe(); await waitFor(() => !ctl.getState().busy)
+    const out = ctl.getState()
+    check(baseHost.calls.length === 0 && out.errors.cli?.code === 'external-edit' && out.snapshot?.value?.codexBin === '/A'
+      && out.pending.cli !== true && out.optimistic.cli === undefined,
+      'R5 external /A seen only by active pre-write describe does not advance or authorize queued /B',
+      { calls: baseHost.calls.map(c => c.ops), err: out.errors, snap: out.snapshot, pending: out.pending })
+    ctl.dispose()
+  }
+  {
     const changedBase = { ns: 'llm-codex-cli', revision: 2, writable: true, ...baseState('/base', '/base', '/new-base', 'explicit') }
     const explicitOther = { ns: 'llm-codex-cli', revision: 2, writable: true, ...baseState('/base', '/other', '/base', 'explicit') }
     check(cliRestoreKind(changedBase) === 'explicit' && cliRestoreKind(explicitOther) === 'explicit',
