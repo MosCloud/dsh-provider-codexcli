@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { resolveDshRuntimeSource, DshSourceError } from '../../scripts/lib/dsh-runtime-source.mjs'
 import { readAsarFile } from '../../scripts/lib/asar.mjs'
 let failed = 0; const check = (ok, label, detail = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}${detail === '' ? '' : `  ${detail}`}`); if (!ok) failed += 1 }
@@ -538,6 +539,65 @@ ELECTRON_RUN_AS_NODE=1 exec "$executable" --expose-internals "$entry" "$@"
           }
           rmSync(join(nearDir, 'dsh')); rmSync(na.entry); writeFileSync(na.entry, entryBytes); chmodSync(na.entry, 0o755)
         }
+        {
+          // R7: non-template explicit JS entries with a known direct dependency must
+          // still be proved; ordinary launchers without that import are not forced
+          // into the Desktop-specific contract.
+          const explicitEntry = join(dirname(na.entry), 'explicit-node-entry.mjs')
+          const explicitRequireEntry = join(dirname(na.entry), 'explicit-node-entry.cjs')
+          const writeExplicit = (path, source) => { writeFileSync(path, source); chmodSync(path, 0o755) }
+          const explicitStatus = path => statusOf(() => resolveDshRuntimeSource({ bin: path, installDir: na.appRoot, expectedVersion: ver }))
+          const explicitStrict = (path, label, expectedStatus) => {
+            clearOf(na, nb)
+            const direct = explicitStatus(path)
+            check(direct.status === expectedStatus && ranOf(na, nb).length === 0, `R7 explicit entry ${label} rejected directly before execution`, JSON.stringify({ status: direct.status, ran: ranOf(na, nb) }))
+            const baseEnv = { ...process.env, DSH_BIN: path }; delete baseEnv.DSH_INSTALL_DIR
+            for (const [mode, args, env] of [
+              ['host', ['--host', '--strict-runtime'], { ...baseEnv, DSH_INSTALL_DIR: na.appRoot }],
+              ['candidate', ['--candidate-host', '--strict-runtime', '--expected-version', ver, '--install-dir', na.appRoot], baseEnv],
+            ]) {
+              clearOf(na, nb)
+              const child = spawnSync(process.execPath, [join(process.cwd(), 'scripts/check-versions.mjs'), ...args], { cwd: process.cwd(), encoding: 'utf8', env, timeout: 20_000 })
+              check(child.error === undefined && child.signal === null && child.status === 1 && ranOf(na, nb).length === 0, `R7 explicit entry ${label} rejected by --${mode} --strict-runtime with zero execution`, JSON.stringify({ exit: child.status, error: child.error?.code, signal: child.signal, ran: ranOf(na, nb) }))
+            }
+          }
+          const staticSource = `#!/usr/bin/env node\nimport { runCli } from '@deepseek-ai/dsh/lib/bin.js'\nrunCli()\n`
+          writeExplicit(explicitEntry, staticSource)
+          clearOf(na, nb)
+          const explicitSame = explicitStatus(explicitEntry)
+          check(explicitSame.status === 'accepted' && JSON.stringify(ranOf(na, nb)) === '["runCli A"]', 'R7 explicit JS entry with known import and same-install package accepted', JSON.stringify({ status: explicitSame.status, ran: ranOf(na, nb) }))
+          symlinkSync(join(nb.appRoot, 'node_modules/@deepseek-ai/dsh'), join(nearDir, 'dsh'))
+          explicitStrict(explicitEntry, 'static import with nearer B', 'mixed-source')
+          const variants = [
+            ['literal dynamic import', `#!/usr/bin/env node\nimport('@deepseek-ai/dsh/lib/bin.js').then(({ runCli }) => runCli())\n`, explicitEntry],
+            ['no-substitution template dynamic import', `#!/usr/bin/env node\nimport(\`@deepseek-ai/dsh/lib/bin.js\`).then(({ runCli }) => runCli())\n`, explicitEntry],
+            ['parenthesized dynamic import', `#!/usr/bin/env node\nimport(('@deepseek-ai/dsh/lib/bin.js')).then(({ runCli }) => runCli())\n`, explicitEntry],
+            ['escaped-slash static import', `#!/usr/bin/env node\nimport { runCli } from '@deepseek-ai/dsh\\/lib\\/bin.js'\nrunCli()\n`, explicitEntry],
+            ['unicode-escaped static import', `#!/usr/bin/env node\nimport { runCli } from '\\u0040deepseek-ai/dsh/lib/bin.js'\nrunCli()\n`, explicitEntry],
+            ['literal require', `#!/usr/bin/env node\nconst { runCli } = require('@deepseek-ai/dsh/lib/bin.js')\nrunCli()\n`, explicitRequireEntry],
+            ['parenthesized require argument', `#!/usr/bin/env node\nconst { runCli } = require(('@deepseek-ai/dsh/lib/bin.js'))\nrunCli()\n`, explicitRequireEntry],
+            ['parenthesized require callee', `#!/usr/bin/env node\nconst { runCli } = (require)('@deepseek-ai/dsh/lib/bin.js')\nrunCli()\n`, explicitRequireEntry],
+          ]
+          for (const [label, source, path] of variants) {
+            writeExplicit(path, source)
+            explicitStrict(path, label, label.includes('require') ? 'unprovable-entry' : 'mixed-source')
+          }
+          const wrapper = join(na.appRoot, 'explicit-node-wrapper')
+          writeExplicit(wrapper, `#!/bin/sh\nexec ${explicitEntry} "$@"\n`)
+          writeExplicit(explicitEntry, staticSource)
+          explicitStrict(wrapper, 'shell wrapper to JS entry', 'mixed-source')
+          rmSync(join(nearDir, 'dsh'))
+          writeExplicit(explicitEntry, `#!/usr/bin/env node\nimport(('@deepseek-ai/dsh/lib/bin.js')).then(({ runCli }) => runCli())\n`)
+          clearOf(na, nb)
+          const parenthesizedSame = explicitStatus(explicitEntry)
+          check(parenthesizedSame.status === 'accepted' && JSON.stringify(ranOf(na, nb)) === '["runCli A"]', 'R7 parenthesized literal dynamic import with same-install package accepted', JSON.stringify({ status: parenthesizedSame.status, ran: ranOf(na, nb) }))
+          writeExplicit(explicitEntry, `#!/usr/bin/env node\nimport fs from 'node:fs'\nconsole.log(${JSON.stringify(ver)})\n`)
+          symlinkSync(join(nb.appRoot, 'node_modules/@deepseek-ai/dsh'), join(nearDir, 'dsh'))
+          clearOf(na, nb)
+          const ordinary = explicitStatus(explicitEntry)
+          check(ordinary.status === 'accepted' && ranOf(na, nb).length === 0, 'R7 ordinary explicit JS entry without known dsh import is not rejected by Desktop dependency contract', JSON.stringify({ status: ordinary.status, ran: ranOf(na, nb) }))
+          rmSync(join(nearDir, 'dsh'))
+        }
       }
       {
         // R5 ASAR restricted direct-import proof: no Node resolver inside a virtual archive;
@@ -557,6 +617,7 @@ ELECTRON_RUN_AS_NODE=1 exec "$executable" --expose-internals "$entry" "$@"
           }
           for (const [pkg, rel] of Object.entries(HOST_ENTRY)) files[`dsh/node_modules/@deepseek-ai/${pkg}/${rel}`] = 'export {}\n'
           files['dsh/node_modules/@deepseek-ai/dsh/lib/bin.js?esm'] = 'export {}\n'
+          for (const extra of ['lib/NODE_MODULES/bin.js', 'lib/node_Modules/bin.js', 'lib/node_modules2/bin.js']) files[`dsh/node_modules/@deepseek-ai/dsh/${extra}`] = 'export {}\n'
           files['dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js'] = 'entry'
           const root = {}
           for (const [path, content] of Object.entries(files)) { let node = root; const parts = path.split('/'); for (let i = 0; i < parts.length - 1; i += 1) { node.files ??= {}; node = node.files[parts[i]] ??= { files: {} } } node.files ??= {}; node.files[parts.at(-1)] = { size: Buffer.byteLength(content) } }
@@ -575,6 +636,7 @@ ELECTRON_RUN_AS_NODE=1 exec "$executable" --expose-internals "$entry" "$@"
           ['exact mapping', { './lib/bin.js': './lib/bin.js' }],
           ['ESM import branch', { './lib/bin.js': { import: './lib/bin.js' } }],
           ['default fallback', { './lib/bin.js': { browser: './lib/bin.js', default: './lib/bin.js' } }],
+          ['exact target with node_modules2 segment', { './lib/bin.js': './lib/node_modules2/bin.js' }],
         ]) {
           const outcome = restricted(exportsValue)
           check(outcome.status === 'accepted' && existsSync(restrictedMark), `R5 ASAR restricted ${label} accepted`, JSON.stringify({ status: outcome.status, ran: existsSync(restrictedMark) }))
@@ -587,10 +649,51 @@ ELECTRON_RUN_AS_NODE=1 exec "$executable" --expose-internals "$entry" "$@"
           ['unknown version-dependent condition before default', { './lib/bin.js': { 'electron-custom': './lib/bin.js', default: './lib/bin.js' } }, 'unprovable-entry'],
           ['competing matching patterns', { './lib/*': './lib/*', './lib/bin*': './lib/missing-*' }, 'unprovable-entry'],
           ['URL-like target', { './lib/bin.js': './lib/bin.js?esm' }, 'unprovable-entry'],
+          ['mixed subpath and condition keys', { './lib/bin.js': './lib/bin.js', default: './lib/bin.js' }, 'unprovable-entry'],
+          ['exact target with dot segment', { './lib/bin.js': './lib/./bin.js' }, 'unprovable-entry'],
+          ['pattern target with dot segment', { './lib/*': './lib/./*' }, 'unprovable-entry'],
+          ['condition nested target with dot segment', { './lib/bin.js': { import: './lib/./bin.js' } }, 'unprovable-entry'],
+          ['pattern target trailing empty segment', { './lib/*': './lib/*/' }, 'unprovable-entry'],
+          ['exact target with uppercase NODE_MODULES segment', { './lib/bin.js': './lib/NODE_MODULES/bin.js' }, 'unprovable-entry'],
+          ['pattern target with mixed-case node_Modules segment', { './lib/*': './lib/node_Modules/*' }, 'unprovable-entry'],
           ['missing mapped target', { './lib/*': './lib/missing-*' }, 'missing-modules'],
         ]) {
           const outcome = restricted(exportsValue)
           check(outcome.status === expected && !existsSync(restrictedMark), `R5 ASAR restricted ${label} rejected before execution`, JSON.stringify({ status: outcome.status, expected, ran: existsSync(restrictedMark), message: outcome.message }))
+        }
+        {
+          // Same invalid manifests under the physical Node ESM helper are the control.
+          const physRoot = join(T, 'R7-physical-exports')
+          const physPkg = join(physRoot, 'node_modules/@deepseek-ai/dsh')
+          mkdirSync(join(physPkg, 'lib'), { recursive: true })
+          writeFileSync(join(physRoot, 'entry.mjs'), 'export {}\n')
+          writeFileSync(join(physPkg, 'lib/bin.js'), 'export {}\n')
+          for (const extra of ['lib/NODE_MODULES/bin.js', 'lib/node_Modules/bin.js', 'lib/node_modules2/bin.js']) {
+            mkdirSync(dirname(join(physPkg, extra)), { recursive: true }); writeFileSync(join(physPkg, extra), 'export {}\n')
+          }
+          const physicalResolve = exportsValue => {
+            writeFileSync(join(physPkg, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', version: ver, type: 'module', bin: { dsh: 'lib/bin.js' }, exports: exportsValue }))
+            const r = spawnSync(process.execPath, ['--experimental-import-meta-resolve', '--no-warnings', join(process.cwd(), 'scripts/lib/esm-resolve-helper.mjs'), '@deepseek-ai/dsh/lib/bin.js', pathToFileURL(join(physRoot, 'entry.mjs')).href], { encoding: 'utf8', timeout: 5_000 })
+            let payload
+            try { payload = JSON.parse(r.stdout.trim()) } catch { payload = undefined }
+            return { status: r.status, signal: r.signal, error: r.error, payload }
+          }
+          for (const [label, exportsValue, expectedCode] of [
+            ['mixed subpath and condition keys', { './lib/bin.js': './lib/bin.js', default: './lib/bin.js' }, 'ERR_INVALID_PACKAGE_CONFIG'],
+            ['exact target with dot segment', { './lib/bin.js': './lib/./bin.js' }, 'ERR_INVALID_PACKAGE_TARGET'],
+            ['pattern target with dot segment', { './lib/*': './lib/./*' }, 'ERR_INVALID_PACKAGE_TARGET'],
+            ['condition nested target with dot segment', { './lib/bin.js': { import: './lib/./bin.js' } }, 'ERR_INVALID_PACKAGE_TARGET'],
+            ['exact target with uppercase NODE_MODULES segment', { './lib/bin.js': './lib/NODE_MODULES/bin.js' }, 'ERR_INVALID_PACKAGE_TARGET'],
+            ['pattern target with mixed-case node_Modules segment', { './lib/*': './lib/node_Modules/*' }, 'ERR_INVALID_PACKAGE_TARGET'],
+          ]) {
+            const r = physicalResolve(exportsValue)
+            check(r.status === 1 && r.signal === null && r.error === undefined && r.payload?.ok === false && r.payload?.code === expectedCode,
+              `R7 physical Node helper rejects ${label} with ${expectedCode}`, JSON.stringify({ status: r.status, signal: r.signal, error: r.error?.code, payload: r.payload }))
+          }
+          const physicalValid = physicalResolve({ './lib/bin.js': './lib/bin.js' })
+          check(physicalValid.status === 0 && physicalValid.payload?.ok === true, 'R7 physical Node helper accepts same valid exact mapping control', JSON.stringify({ status: physicalValid.status, payload: physicalValid.payload }))
+          const physicalNodeModules2 = physicalResolve({ './lib/bin.js': './lib/node_modules2/bin.js' })
+          check(physicalNodeModules2.status === 0 && physicalNodeModules2.payload?.ok === true, 'R7 physical Node helper accepts node_modules2 full-segment control', JSON.stringify({ status: physicalNodeModules2.status, payload: physicalNodeModules2.payload }))
         }
       }
       {

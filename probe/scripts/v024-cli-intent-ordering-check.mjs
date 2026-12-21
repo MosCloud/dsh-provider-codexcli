@@ -103,6 +103,7 @@ async function runQueueCase({ retry, event, outcome, restore, lateCommit }) {
 
 for (const matrix of ['queued-before-event', 'commit-after-event']) {
   for (const retry of [false, true]) for (const event of [false, true]) for (const outcome of OUTCOMES) for (const restore of [false, true]) {
+    if (matrix === 'commit-after-event' && !event) continue
     const lateCommit = matrix === 'commit-after-event' && event
     const result = await runQueueCase({ retry, event, outcome, restore, lateCommit })
     check(result.ok,
@@ -575,6 +576,368 @@ await runThreeIntentCase({ phase: 'queued', bOutcome: 'success' })
 await runThreeIntentCase({ phase: 'queued', bOutcome: 'rejected' })
 await runThreeIntentCase({ phase: 'dispatched', bOutcome: 'success' })
 await runThreeIntentCase({ phase: 'dispatched', bOutcome: 'rejected' })
+
+// R7 #3: a draft formed before a same-effective-value source change must not
+// silently overwrite the newer inherited state; models-only changes stay valid.
+const inheritedBaseState = (models = []) => ({
+  writable: true,
+  value: { codexBin: '/base', models, injectThirdPartyProfile: false },
+  baseCodexBin: '/base', cliOrigin: 'unset',
+})
+async function runSameValueSourceCase(mode) {
+  let rev = 1
+  let state = fullState({ value: { codexBin: '/old', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/old' })
+  const calls = [], pending = []
+  const snapshot = () => ({ ns: NS, revision: rev, ...structuredClone(state), value: structuredClone(state.value) })
+  const host = {
+    async describe() { return { ok: true, value: snapshot() } },
+    mutate(_ns, ops) {
+      calls.push(ops[0].op === 'unset' ? 'unset' : ops[0].value)
+      return new Promise(resolve => pending.push({ ops: structuredClone(ops), resolve }))
+    },
+  }
+  const ctl = new SettingsController(host, { ns: NS })
+  await ctl.start(); ctl.restoreCliInherited(); await waitFor(() => pending.length === 1)
+  const explicitBase = fullState({ value: { codexBin: '/base', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/base' })
+  rev = 2; state = structuredClone(explicitBase); ctl.acceptExternal(snapshot())
+  if (mode === 'after-second') {
+    rev = 3; state = inheritedBaseState(['a']); ctl.acceptExternal(snapshot())
+    ctl.editCli('/B'); ctl.commitCli()
+  } else {
+    ctl.editCli('/B')
+    if (mode === 'committed-before') ctl.commitCli()
+    if (mode === 'models-only') { rev = 3; state = structuredClone({ ...explicitBase, value: { ...explicitBase.value, models: ['b'] } }); ctl.acceptExternal(snapshot()) }
+    else { rev = 3; state = inheritedBaseState(['a']); ctl.acceptExternal(snapshot()) }
+    if (mode !== 'committed-before') ctl.commitCli()
+  }
+  pending[0].resolve({ ok: false, error: { code: 'settings/conflict' } })
+  const bDispatched = await waitFor(() => pending.length === 2, 250)
+  if (bDispatched) {
+    rev += 1; state = fullState({ value: { codexBin: '/B', models: ['b'], injectThirdPartyProfile: false }, userCodexBin: '/B' })
+    pending[1].resolve({ ok: true, value: snapshot() })
+  }
+  await ctl.whenIdle()
+  const out = ctl.getState()
+  let ok
+  if (mode === 'models-only' || mode === 'after-second') {
+    ok = bDispatched && calls.join() === 'unset,/B' && out.snapshot?.value?.codexBin === '/B' && out.errors.cli === undefined && out.pending.cli !== true && out.cliDraft === undefined
+  } else {
+    ok = !bDispatched && calls.join() === 'unset' && out.snapshot?.cliOrigin === 'unset' && out.snapshot?.value?.codexBin === '/base'
+      && out.errors.cli !== undefined && out.pending.cli !== true && (mode !== 'source-change' || out.cliDraft === '/B')
+  }
+  check(ok, `R7 same-value source ${mode}`, JSON.stringify({ bDispatched, calls, origin: out.snapshot?.cliOrigin, value: out.snapshot?.value?.codexBin, err: out.errors, draft: out.cliDraft, pending: out.pending }))
+  ctl.dispose()
+}
+await runSameValueSourceCase('source-change')
+await runSameValueSourceCase('models-only')
+await runSameValueSourceCase('committed-before')
+await runSameValueSourceCase('after-second')
+
+// R7 #4: after an external third CLI value cancels the displayed pending state,
+// a newly formed B must not bind to the stale active A; its late success or
+// explicit conflict receipt must not cancel or clear B.
+async function runThirdValueCase({ restore, outcome }) {
+  let rev = 1
+  let state = fullState({ value: { codexBin: '/old', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/old' })
+  const calls = [], pending = []
+  const snapshot = () => ({ ns: NS, revision: rev, ...structuredClone(state), value: structuredClone(state.value) })
+  const host = {
+    async describe() { return { ok: true, value: snapshot() } },
+    mutate(_ns, ops) {
+      calls.push(ops[0].op === 'unset' ? 'unset' : ops[0].value)
+      return new Promise(resolve => pending.push({ ops: structuredClone(ops), resolve }))
+    },
+  }
+  const ctl = new SettingsController(host, { ns: NS })
+  await ctl.start()
+  if (restore) ctl.restoreCliInherited()
+  else { ctl.editCli('/A'); ctl.commitCli() }
+  await waitFor(() => pending.length === 1)
+  let ack
+  if (outcome === 'success') {
+    rev = 2
+    state = restore
+      ? fullState({ value: { codexBin: '/base', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/base', baseCodexBin: '/base' })
+      : fullState({ value: { codexBin: '/A', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/A' })
+    ack = snapshot()
+  }
+  rev = outcome === 'success' ? 3 : 2
+  state = fullState({ value: { codexBin: '/third', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/third' })
+  ctl.acceptExternal(snapshot())
+  ctl.editCli('/B'); ctl.commitCli()
+  if (outcome === 'success') pending[0].resolve({ ok: true, value: ack })
+  else if (outcome === 'conflict') pending[0].resolve({ ok: false, error: { code: 'settings/conflict' } })
+  else pending[0].resolve({ ok: false, error: { code: 'gateway/internal' } })
+  const bDispatched = await waitFor(() => pending.length === 2, 250)
+  let midErrorOk = true
+  if (bDispatched) {
+    midErrorOk = ctl.getState().errors.cli === undefined
+    rev = outcome === 'success' ? 4 : 3; state = fullState({ value: { codexBin: '/B', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/B' })
+    pending[1].resolve({ ok: true, value: snapshot() })
+  }
+  await ctl.whenIdle()
+  const out = ctl.getState()
+  const ok = bDispatched && calls.join() === `${restore ? 'unset' : '/A'},/B` && out.snapshot?.value?.codexBin === '/B'
+    && out.errors.cli === undefined && out.pending.cli !== true && out.cliDraft === undefined && midErrorOk
+  check(ok, `R7 third-value ${restore ? 'restore' : 'set'} then old ${outcome} keeps new B`, JSON.stringify({ bDispatched, midErrorOk, calls, value: out.snapshot?.value?.codexBin, err: out.errors, draft: out.cliDraft, pending: out.pending }))
+  ctl.dispose()
+}
+for (const restore of [false, true]) for (const outcome of ['success', 'conflict', 'unknown']) await runThirdValueCase({ restore, outcome })
+
+// R7 #4b: third value arrives while the old intent's conflict retry is in flight;
+// a late retry success ACK or unknown receipt must not cancel new B.
+async function runThirdValueRetryCase({ restore, outcome }) {
+  let rev = 1
+  let state = fullState({ value: { codexBin: '/old', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/old' })
+  const calls = [], pending = []
+  const snapshot = () => ({ ns: NS, revision: rev, ...structuredClone(state), value: structuredClone(state.value) })
+  const host = {
+    async describe() { return { ok: true, value: snapshot() } },
+    mutate(_ns, ops) {
+      calls.push(ops[0].op === 'unset' ? 'unset' : ops[0].value)
+      if (calls.length === 1) return Promise.resolve({ ok: false, error: { code: 'settings/conflict' } })
+      return new Promise(resolve => pending.push({ ops: structuredClone(ops), resolve }))
+    },
+  }
+  const ctl = new SettingsController(host, { ns: NS })
+  await ctl.start()
+  if (restore) ctl.restoreCliInherited(); else { ctl.editCli('/A'); ctl.commitCli() }
+  await waitFor(() => pending.length === 1)
+  let ack
+  if (outcome === 'success') {
+    rev = 2
+    state = restore
+      ? fullState({ value: { codexBin: '/base', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/base', baseCodexBin: '/base' })
+      : fullState({ value: { codexBin: '/A', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/A' })
+    ack = snapshot()
+  }
+  rev = outcome === 'success' ? 3 : 2
+  state = fullState({ value: { codexBin: '/third', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/third' })
+  ctl.acceptExternal(snapshot())
+  ctl.editCli('/B'); ctl.commitCli()
+  pending[0].resolve(outcome === 'success' ? { ok: true, value: ack } : { ok: false, error: { code: 'gateway/internal' } })
+  const bDispatched = await waitFor(() => pending.length === 2, 250)
+  let midErrorOk = true
+  if (bDispatched) {
+    midErrorOk = ctl.getState().errors.cli === undefined
+    rev = outcome === 'success' ? 4 : 3
+    state = fullState({ value: { codexBin: '/B', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/B' })
+    pending[1].resolve({ ok: true, value: snapshot() })
+  }
+  await ctl.whenIdle()
+  const out = ctl.getState()
+  const first = restore ? 'unset' : '/A'
+  const expected = `${first},${first},/B`
+  const ok = bDispatched && calls.join() === expected && out.snapshot?.value?.codexBin === '/B'
+    && out.errors.cli === undefined && out.pending.cli !== true && out.cliDraft === undefined && midErrorOk
+  check(ok, `R7 third-value during ${restore ? 'restore' : 'set'} conflict retry, old retry ${outcome} keeps new B`, JSON.stringify({ bDispatched, midErrorOk, calls, expected, value: out.snapshot?.value?.codexBin, err: out.errors, draft: out.cliDraft, pending: out.pending }))
+  ctl.dispose()
+}
+await runThirdValueRetryCase({ restore: false, outcome: 'unknown' })
+await runThirdValueRetryCase({ restore: true, outcome: 'success' })
+
+// R7 #5: A's rejection must not suppress an independent B or a draft C that
+// depends on B; B success should let C commit on blur or Enter.
+async function runUnrelatedPredecessorCase({ bOutcome, action }) {
+  let rev = 1
+  let state = fullState({ value: { codexBin: '/old', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/old' })
+  const calls = [], pending = []
+  const snapshot = () => ({ ns: NS, revision: rev, ...structuredClone(state), value: structuredClone(state.value) })
+  const host = {
+    async describe() { return { ok: true, value: snapshot() } },
+    mutate(_ns, ops) {
+      calls.push(ops[0].op === 'unset' ? 'unset' : ops[0].value)
+      return new Promise(resolve => pending.push({ ops: structuredClone(ops), resolve }))
+    },
+  }
+  const ctl = new SettingsController(host, { ns: NS })
+  await ctl.start(); ctl.restoreCliInherited(); await waitFor(() => pending.length === 1)
+  const explicitBase = fullState({ value: { codexBin: '/base', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/base' })
+  rev = 2; state = structuredClone(explicitBase); ctl.acceptExternal(snapshot())
+  ctl.editCli('/B'); ctl.commitCli()
+  ctl.editCli('/C')
+  pending[0].resolve({ ok: false, error: { code: 'settings/conflict' } })
+  const bDispatched = await waitFor(() => pending.length === 2, 250)
+  if (bDispatched) {
+    if (bOutcome === 'success') {
+      rev = 3; state = fullState({ value: { codexBin: '/B', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/B' })
+      pending[1].resolve({ ok: true, value: snapshot() })
+    } else pending[1].resolve({ ok: false, error: { code: 'settings/rejected' } })
+  }
+  await waitFor(() => !ctl.getState().busy, 250)
+  if (bOutcome === 'success') {
+    ctl.commitCli(action === 'Enter')
+    const cDispatched = await waitFor(() => pending.length === 3, 250)
+    if (cDispatched) {
+      rev = 4; state = fullState({ value: { codexBin: '/C', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/C' })
+      pending[2].resolve({ ok: true, value: snapshot() })
+    }
+    await ctl.whenIdle()
+    const out = ctl.getState()
+    check(cDispatched && calls.join() === 'unset,/B,/C' && out.snapshot?.value?.codexBin === '/C' && out.errors.cli === undefined && out.pending.cli !== true && out.cliDraft === undefined,
+      `R7 unrelated A reject, B success, C ${action} commits`,
+      JSON.stringify({ bDispatched, cDispatched, calls, value: out.snapshot?.value?.codexBin, err: out.errors, draft: out.cliDraft, pending: out.pending }))
+  } else if (action === 'Enter') {
+    ctl.commitCli(true)
+    const cDispatched = await waitFor(() => pending.length === 3, 250)
+    if (cDispatched) {
+      rev = 4; state = fullState({ value: { codexBin: '/C', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/C' })
+      pending[2].resolve({ ok: true, value: snapshot() })
+    }
+    await ctl.whenIdle()
+    const out = ctl.getState()
+    check(cDispatched && calls.join() === 'unset,/B,/C' && out.snapshot?.value?.codexBin === '/C' && out.errors.cli === undefined && out.pending.cli !== true && out.cliDraft === undefined,
+      'R7 unrelated A reject, B rejected, C explicit Enter reconfirms and writes',
+      JSON.stringify({ bDispatched, cDispatched, calls, value: out.snapshot?.value?.codexBin, err: out.errors, draft: out.cliDraft, pending: out.pending }))
+  } else {
+    ctl.commitCli(false)
+    await new Promise(resolve => setTimeout(resolve, 30))
+    await ctl.whenIdle()
+    const out = ctl.getState()
+    check(calls.join() === 'unset,/B' && out.snapshot?.value?.codexBin === '/base' && out.errors.cli !== undefined && out.cliDraft === '/C' && out.pending.cli !== true,
+      'R7 unrelated A reject, B rejected, C blur not written and draft kept',
+      JSON.stringify({ bDispatched, calls, value: out.snapshot?.value?.codexBin, err: out.errors, draft: out.cliDraft, pending: out.pending }))
+  }
+  ctl.dispose()
+}
+await runUnrelatedPredecessorCase({ bOutcome: 'success', action: 'blur' })
+await runUnrelatedPredecessorCase({ bOutcome: 'success', action: 'Enter' })
+await runUnrelatedPredecessorCase({ bOutcome: 'rejected', action: 'blur' })
+await runUnrelatedPredecessorCase({ bOutcome: 'rejected', action: 'Enter' })
+
+// Step 4 adjacent regressions: own matching event must not look like external edit;
+// a new draft started after that event gets a fresh baseline; re-editing an
+// invalidated draft also recaptures its baseline and dependency identity.
+{
+  let rev = 1, state = fullState({ value: { codexBin: '/old', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/old' })
+  const calls = [], pending = []
+  const snapshot = () => ({ ns: NS, revision: rev, ...structuredClone(state), value: structuredClone(state.value) })
+  const host = {
+    async describe() { return { ok: true, value: snapshot() } },
+    mutate(_ns, ops) { calls.push(ops[0].value); return new Promise(resolve => pending.push({ resolve })) },
+  }
+  const ctl = new SettingsController(host, { ns: NS })
+  await ctl.start(); ctl.editCli('/A'); ctl.commitCli(); await waitFor(() => pending.length === 1)
+  rev = 2; state = fullState({ value: { codexBin: '/A', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/A' })
+  ctl.acceptExternal(snapshot())
+  const mid = ctl.getState()
+  const ownEventOk = mid.errors.cli === undefined && mid.pending.cli === true && mid.optimistic.cli === '/A' && mid.cliDraft === '/A'
+  // New independent draft after the displayed event, submitted only after A conflict.
+  ctl.editCli('/B')
+  pending[0].resolve({ ok: false, error: { code: 'settings/conflict' } })
+  await waitFor(() => !ctl.getState().busy, 250)
+  ctl.commitCli(true)
+  const bDispatched = await waitFor(() => pending.length === 2, 250)
+  if (bDispatched) {
+    rev = 3; state = fullState({ value: { codexBin: '/B', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/B' })
+    pending[1].resolve({ ok: true, value: snapshot() })
+  }
+  await ctl.whenIdle()
+  const out = ctl.getState()
+  check(ownEventOk && bDispatched && calls.join() === '/A,/B' && out.snapshot?.value?.codexBin === '/B' && out.errors.cli === undefined && out.cliDraft === undefined && out.pending.cli !== true,
+    'R7 own matching event stays clean and new post-event draft B can commit after A conflict',
+    JSON.stringify({ ownEventOk, midErr: mid.errors, midDraft: mid.cliDraft, bDispatched, calls, value: out.snapshot?.value?.codexBin, err: out.errors, draft: out.cliDraft, pending: out.pending }))
+  ctl.dispose()
+}
+{
+  let rev = 1, state = fullState({ value: { codexBin: '/old', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/old' })
+  const calls = [], pending = []
+  const snapshot = () => ({ ns: NS, revision: rev, ...structuredClone(state), value: structuredClone(state.value) })
+  const host = {
+    async describe() { return { ok: true, value: snapshot() } },
+    mutate(_ns, ops) { calls.push(ops[0].op === 'unset' ? 'unset' : ops[0].value); return new Promise(resolve => pending.push({ resolve })) },
+  }
+  const ctl = new SettingsController(host, { ns: NS })
+  await ctl.start(); ctl.restoreCliInherited(); await waitFor(() => pending.length === 1)
+  const explicitBase = fullState({ value: { codexBin: '/base', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/base' })
+  rev = 2; state = structuredClone(explicitBase); ctl.acceptExternal(snapshot())
+  ctl.editCli('/B')
+  rev = 3; state = inheritedBaseState(['a']); ctl.acceptExternal(snapshot())
+  pending[0].resolve({ ok: false, error: { code: 'settings/conflict' } })
+  await waitFor(() => !ctl.getState().busy, 250)
+  ctl.editCli('/B2'); ctl.commitCli(true)
+  const bDispatched = await waitFor(() => pending.length === 2, 250)
+  if (bDispatched) {
+    rev = 4; state = fullState({ value: { codexBin: '/B2', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/B2' })
+    pending[1].resolve({ ok: true, value: snapshot() })
+  }
+  await ctl.whenIdle()
+  const out = ctl.getState()
+  check(bDispatched && calls.join() === 'unset,/B2' && out.snapshot?.value?.codexBin === '/B2' && out.errors.cli === undefined && out.cliDraft === undefined && out.pending.cli !== true,
+    'R7 re-edit after source invalidation recaptures baseline and commits B2',
+    JSON.stringify({ bDispatched, calls, value: out.snapshot?.value?.codexBin, origin: out.snapshot?.cliOrigin, err: out.errors, draft: out.cliDraft, pending: out.pending }))
+  ctl.dispose()
+}
+
+// Step 5 #9: retry replays the original intent only while the displayed draft
+// still matches that target; stale retry callbacks must not dispatch.
+async function runStaleRetryCase(mode) {
+  let rev = 1, state = fullState({ value: { codexBin: '/old', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/old' })
+  let rejectOnce = true
+  const calls = [], pending = []
+  const snapshot = () => ({ ns: NS, revision: rev, ...structuredClone(state), value: structuredClone(state.value) })
+  const host = {
+    async describe() { return { ok: true, value: snapshot() } },
+    mutate(_ns, ops) {
+      calls.push(ops[0].op === 'unset' ? 'unset' : ops[0].value)
+      if (rejectOnce) { rejectOnce = false; return Promise.resolve({ ok: false, error: { code: 'settings/rejected' } }) }
+      return new Promise(resolve => pending.push({ resolve }))
+    },
+  }
+  const ctl = new SettingsController(host, { ns: NS })
+  await ctl.start()
+  if (mode.startsWith('restore')) ctl.restoreCliInherited()
+  else if (mode === 'empty-target-retry-same') { ctl.editCli(''); ctl.commitCli() }
+  else { ctl.editCli('/A'); ctl.commitCli() }
+  await ctl.whenIdle()
+  const staleModes = ['set-new-draft', 'set-empty', 'restore-new-draft', 'restore-empty', 'restore-whitespace']
+  if (staleModes.includes(mode)) {
+    const draft = mode === 'set-empty' || mode === 'restore-empty' ? '' : mode === 'restore-whitespace' ? '   ' : '/B'
+    ctl.editCli(draft)
+    ctl.retry('cli')
+    await new Promise(resolve => setTimeout(resolve, 20))
+    const firstCall = mode.startsWith('restore') ? 'unset' : '/A'
+    const staleBlocked = pending.length === 0 && JSON.stringify(calls) === JSON.stringify([firstCall])
+    if (mode !== 'restore-new-draft' && !mode.startsWith('set-new')) {
+      const held = ctl.getState()
+      ctl.dispose()
+      return { ok: staleBlocked && held.errors.cli?.code === 'settings/rejected' && held.cliDraft === draft, calls, staleBlocked, draft: held.cliDraft }
+    }
+    ctl.commitCli(true)
+    const dispatched = await waitFor(() => pending.length === 1, 250)
+    if (dispatched) {
+      rev += 1; state = fullState({ value: { codexBin: '/B', models: ['a'], injectThirdPartyProfile: false }, userCodexBin: '/B' })
+      pending[0].resolve({ ok: true, value: snapshot() })
+    }
+    await ctl.whenIdle()
+    const out = ctl.getState()
+    const expected = mode === 'restore-new-draft' ? ['unset', '/B'] : ['/A', '/B']
+    const ok = staleBlocked && dispatched && JSON.stringify(calls) === JSON.stringify(expected) && out.snapshot?.value?.codexBin === '/B' && out.errors.cli === undefined && out.pending.cli !== true
+    ctl.dispose()
+    return { ok, calls, dispatched, final: out.snapshot?.value?.codexBin, err: out.errors }
+  }
+  ctl.retry('cli')
+  const dispatched = await waitFor(() => pending.length === 1, 250)
+  if (mode === 'double-retry') ctl.retry('cli')
+  await new Promise(resolve => setTimeout(resolve, 20))
+  const expectedCalls = mode === 'restore-retry-same' ? ['unset', 'unset'] : mode === 'empty-target-retry-same' ? ['', ''] : ['/A', '/A']
+  const once = dispatched && pending.length === 1 && JSON.stringify(calls) === JSON.stringify(expectedCalls)
+  if (dispatched) {
+    const resultBin = mode === 'restore-retry-same' ? '/base' : mode === 'empty-target-retry-same' ? '' : '/A'
+    rev += 1; state = fullState({ value: { codexBin: resultBin, models: ['a'], injectThirdPartyProfile: false }, userCodexBin: resultBin, ...(mode === 'restore-retry-same' ? { baseCodexBin: '/base' } : {}) })
+    pending[0].resolve({ ok: true, value: snapshot() })
+  }
+  await ctl.whenIdle()
+  const out = ctl.getState()
+  const expectedFinal = mode === 'restore-retry-same' ? '/base' : mode === 'empty-target-retry-same' ? '' : '/A'
+  const ok = once && out.snapshot?.value?.codexBin === expectedFinal && out.errors.cli === undefined && out.pending.cli !== true
+  ctl.dispose()
+  return { ok, calls, pending: pending.length, final: out.snapshot?.value?.codexBin }
+}
+for (const mode of ['set-new-draft', 'set-empty', 'restore-new-draft', 'restore-empty', 'restore-whitespace', 'restore-retry-same', 'empty-target-retry-same', 'double-retry']) {
+  const result = await runStaleRetryCase(mode)
+  check(result.ok, `R7 retry target contract ${mode}`, JSON.stringify(result))
+}
 
 // Reauthorization before the old ACK arrives: old intent is canceled at revoke
 // and must not become the predecessor of a new intent in the new auth epoch.

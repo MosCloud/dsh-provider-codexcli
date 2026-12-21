@@ -407,6 +407,215 @@ async function runThreeIntentReact({ phase, outcome, action }) {
  } finally { gateA.resolve({ ok: false }); gateB.resolve(); await ui.cleanup() }
 }
 for (const phase of ['queued', 'dispatched']) for (const outcome of ['success', 'rejected']) for (const action of ['Enter', 'blur']) await runThreeIntentReact({ phase, outcome, action })
+// R7 #3: same-effective-value source change after a draft is formed.
+async function runR7ReactSameValue(mode) {
+ const s = new FakeSettings({ routes, models: ['a'], cli: '/old', base: { codexBin: '/base' }, user: { models: ['a'], codexBin: '/old' } })
+ const gateA = Promise.withResolvers(), entered = Promise.withResolvers()
+ s.hook = { async mutate(self, ns, ops, rev) {
+  if (ops[0]?.op === 'unset') { entered.resolve(); return gateA.promise }
+  return self.doMutate(ns, ops, rev)
+ } }
+ const ui = await mount({ settings: s, readCatalog: async () => view, settle: 30 })
+ const input = () => ui.query('input')
+ const ops = () => s.ops.map(row => row.ops[0].op === 'unset' ? 'unset' : row.ops[0].value)
+ const pull = async () => { const before = s.describes; await act(async () => { ui.emit('settings/document-updated', NS, s.revision); await new Promise(resolve => setTimeout(resolve, 20)) }); if (s.describes <= before) throw Error('no pull') }
+ const explicitEvent = async () => { s.user.codexBin = '/base'; s.external({ codexBin: '/base' }); await pull() }
+ const inheritedEvent = async () => { delete s.user.codexBin; delete s.user.models; s.value.codexBin = '/base'; s.value.models = ['a']; s.revision += 1; await pull() }
+ const modelsEvent = async () => { s.external({ models: ['b'] }); await pull() }
+ try {
+  await ui.click(ui.query('[data-dsh-cx-cli-restore]')); await entered.promise
+  await explicitEvent()
+  if (mode === 'after-second') { await inheritedEvent(); await ui.type(input(), '/B'); await ui.key(input(), 'Enter') }
+  else {
+   await ui.type(input(), '/B')
+   if (mode === 'models-only') await modelsEvent(); else await inheritedEvent()
+   if (mode === 'source-change') await ui.blur(input()); else await ui.key(input(), 'Enter')
+  }
+  gateA.resolve({ ok: false, error: { code: 'settings/conflict' } }); await ui.tick(100)
+  const final = { input: input().value, alert: ui.query('[data-dsh-cx-alert]')?.textContent ?? '', pending: ui.text().includes('写入中…') }
+  const expectedOps = mode === 'source-change' ? ['unset'] : ['unset', '/B']
+  const expectedHost = mode === 'source-change' ? '/base' : '/B'
+  const ok = JSON.stringify(ops()) === JSON.stringify(expectedOps) && s.value.codexBin === expectedHost
+   && final.input === '/B' && !final.pending && (mode === 'source-change' ? final.alert !== '' : final.alert === '')
+  if (ok) passed += 1; else failed += 1
+  console.log(`${ok ? 'PASS' : 'FAIL'}  R7 React same-value source ${mode}  ${JSON.stringify({ ops: ops(), expectedOps, final, actual: s.value.codexBin, expectedHost })}`)
+ } finally { gateA.resolve({ ok: false }); await ui.cleanup() }
+}
+for (const mode of ['source-change', 'models-only', 'after-second']) await runR7ReactSameValue(mode)
+// R7 #4: third value cancels displayed pending; new B after the event survives old receipt.
+async function runR7ReactThirdValue({ restore, outcome }) {
+ const s = new FakeSettings({ routes, models: ['a'], cli: '/old', base: { codexBin: '/base' }, user: { models: ['a'], codexBin: '/old' } })
+ const gateA = Promise.withResolvers(), entered = Promise.withResolvers()
+ s.hook = { async mutate(self, ns, ops, rev) {
+  if ((restore && ops[0]?.op === 'unset') || (!restore && ops[0]?.value === '/A')) { entered.resolve(); return gateA.promise }
+  return self.doMutate(ns, ops, rev)
+ } }
+ const ui = await mount({ settings: s, readCatalog: async () => view, settle: 30 })
+ const input = () => ui.query('input')
+ const ops = () => s.ops.map(row => row.ops[0].op === 'unset' ? 'unset' : row.ops[0].value)
+ const pull = async () => { const before = s.describes; await act(async () => { ui.emit('settings/document-updated', NS, s.revision); await new Promise(resolve => setTimeout(resolve, 20)) }); if (s.describes <= before) throw Error('no pull') }
+ try {
+  if (restore) await ui.click(ui.query('[data-dsh-cx-cli-restore]')); else { await ui.type(input(), '/A'); await ui.key(input(), 'Enter') }
+  await entered.promise
+  let ack
+  if (outcome === 'success') {
+   s.value = { ...s.value, codexBin: restore ? '/base' : '/A' }
+   s.user = { ...s.user, codexBin: restore ? '/base' : '/A' }
+   s.revision = 2
+   ack = s.entry()
+  }
+  s.user.codexBin = '/third'; s.external({ codexBin: '/third' }); await pull()
+  await ui.type(input(), '/B'); await ui.key(input(), 'Enter')
+  gateA.resolve(outcome === 'success' ? { ok: true, value: ack } : { ok: false, error: { code: outcome === 'conflict' ? 'settings/conflict' : 'gateway/internal' } })
+  await ui.tick(100)
+  const final = { input: input().value, alert: ui.query('[data-dsh-cx-alert]')?.textContent ?? '', pending: ui.text().includes('写入中…') }
+  const expectedOps = [restore ? 'unset' : '/A', '/B']
+  const ok = JSON.stringify(ops()) === JSON.stringify(expectedOps) && s.value.codexBin === '/B'
+   && final.input === '/B' && final.alert === '' && !final.pending
+  if (ok) passed += 1; else failed += 1
+  console.log(`${ok ? 'PASS' : 'FAIL'}  R7 React third-value ${restore ? 'restore' : 'set'} old-${outcome} keeps new B  ${JSON.stringify({ ops: ops(), expectedOps, final, actual: s.value.codexBin })}`)
+ } finally { gateA.resolve({ ok: false }); await ui.cleanup() }
+}
+for (const restore of [false, true]) for (const outcome of ['success', 'conflict', 'unknown']) await runR7ReactThirdValue({ restore, outcome })
+// R7 #5: unrelated A rejection must not suppress independent B's successor draft C.
+async function runR7ReactUnrelated({ bOutcome, action }) {
+ const s = new FakeSettings({ routes, models: ['a'], cli: '/old', base: { codexBin: '/base' }, user: { models: ['a'], codexBin: '/old' } })
+ const gateA = Promise.withResolvers(), entered = Promise.withResolvers()
+ s.hook = { async mutate(self, ns, ops, rev) {
+  if (ops[0]?.op === 'unset') { entered.resolve(); return gateA.promise }
+  if (ops[0]?.value === '/B') return bOutcome === 'success' ? self.doMutate(ns, ops, rev) : { ok: false, error: { code: 'settings/rejected' } }
+  return self.doMutate(ns, ops, rev)
+ } }
+ const ui = await mount({ settings: s, readCatalog: async () => view, settle: 30 })
+ const input = () => ui.query('input')
+ const ops = () => s.ops.map(row => row.ops[0].op === 'unset' ? 'unset' : row.ops[0].value)
+ const pull = async () => { const before = s.describes; await act(async () => { ui.emit('settings/document-updated', NS, s.revision); await new Promise(resolve => setTimeout(resolve, 20)) }); if (s.describes <= before) throw Error('no pull') }
+ try {
+  await ui.click(ui.query('[data-dsh-cx-cli-restore]')); await entered.promise
+  s.user.codexBin = '/base'; s.external({ codexBin: '/base' }); await pull()
+  await ui.type(input(), '/B'); await ui.key(input(), 'Enter')
+  await ui.type(input(), '/C')
+  gateA.resolve({ ok: false, error: { code: 'settings/conflict' } }); await ui.tick(100)
+  if (action === 'blur') await ui.blur(input()); else await ui.key(input(), 'Enter')
+  await ui.tick(80)
+  const final = { input: input().value, alert: ui.query('[data-dsh-cx-alert]')?.textContent ?? '', pending: ui.text().includes('写入中…') }
+  const shouldWriteC = bOutcome === 'success' || action === 'Enter'
+  const expectedOps = shouldWriteC ? ['unset', '/B', '/C'] : ['unset', '/B']
+  const expectedHost = shouldWriteC ? '/C' : '/base'
+  const ok = JSON.stringify(ops()) === JSON.stringify(expectedOps) && s.value.codexBin === expectedHost
+   && final.input === '/C' && !final.pending && (shouldWriteC ? final.alert === '' : final.alert !== '')
+  if (ok) passed += 1; else failed += 1
+  console.log(`${ok ? 'PASS' : 'FAIL'}  R7 React unrelated A-reject B-${bOutcome} C-${action}  ${JSON.stringify({ ops: ops(), expectedOps, final, actual: s.value.codexBin, expectedHost })}`)
+ } finally { gateA.resolve({ ok: false }); await ui.cleanup() }
+}
+for (const bOutcome of ['success', 'rejected']) for (const action of ['blur', 'Enter']) await runR7ReactUnrelated({ bOutcome, action })
+// Step 4 adjacent regressions in the real embedded client.
+async function runR7ReactOwnEvent(mode) {
+ const s = new FakeSettings({ routes, models: ['a'], cli: '/old', base: { codexBin: '/base' }, user: { models: ['a'], codexBin: '/old' } })
+ const gateA = Promise.withResolvers(), entered = Promise.withResolvers()
+ s.hook = { async mutate(self, ns, ops, rev) {
+  if (ops[0]?.value === '/A') { entered.resolve(); return gateA.promise }
+  return self.doMutate(ns, ops, rev)
+ } }
+ const ui = await mount({ settings: s, readCatalog: async () => view, settle: 30 })
+ const input = () => ui.query('input')
+ const ops = () => s.ops.map(row => row.ops[0].op === 'unset' ? 'unset' : row.ops[0].value)
+ const pull = async () => { const before = s.describes; await act(async () => { ui.emit('settings/document-updated', NS, s.revision); await new Promise(resolve => setTimeout(resolve, 20)) }); if (s.describes <= before) throw Error('no pull') }
+ try {
+  await ui.type(input(), '/A'); await ui.key(input(), 'Enter'); await entered.promise
+  s.value.codexBin = '/A'; s.user.codexBin = '/A'; s.revision = 2; await pull()
+  const mid = { input: input().value, alert: ui.query('[data-dsh-cx-alert]')?.textContent ?? '', pending: ui.text().includes('写入中…') }
+  let ok, final
+  if (mode === 'own') {
+   gateA.resolve({ ok: true, value: s.entry() }); await ui.tick(80)
+   final = { input: input().value, alert: ui.query('[data-dsh-cx-alert]')?.textContent ?? '', pending: ui.text().includes('写入中…') }
+   ok = mid.alert === '' && mid.input === '/A' && mid.pending && JSON.stringify(ops()) === JSON.stringify(['/A']) && s.value.codexBin === '/A' && final.alert === '' && final.input === '/A' && !final.pending
+  } else {
+   await ui.type(input(), '/B'); gateA.resolve({ ok: false, error: { code: 'settings/conflict' } }); await ui.tick(80)
+   await ui.key(input(), 'Enter'); await ui.tick(80)
+   final = { input: input().value, alert: ui.query('[data-dsh-cx-alert]')?.textContent ?? '', pending: ui.text().includes('写入中…') }
+   ok = mid.alert === '' && mid.input === '/A' && JSON.stringify(ops()) === JSON.stringify(['/A', '/B']) && s.value.codexBin === '/B' && final.input === '/B' && final.alert === '' && !final.pending
+  }
+  if (ok) passed += 1; else failed += 1
+  console.log(`${ok ? 'PASS' : 'FAIL'}  R7 React own matching event ${mode}  ${JSON.stringify({ ops: ops(), mid, final, actual: s.value.codexBin })}`)
+ } finally { gateA.resolve({ ok: false }); await ui.cleanup() }
+}
+await runR7ReactOwnEvent('own')
+await runR7ReactOwnEvent('new-B-after-event')
+async function runR7ReactReedit() {
+ const s = new FakeSettings({ routes, models: ['a'], cli: '/old', base: { codexBin: '/base' }, user: { models: ['a'], codexBin: '/old' } })
+ const gateA = Promise.withResolvers(), entered = Promise.withResolvers()
+ s.hook = { async mutate(self, ns, ops, rev) {
+  if (ops[0]?.op === 'unset') { entered.resolve(); return gateA.promise }
+  return self.doMutate(ns, ops, rev)
+ } }
+ const ui = await mount({ settings: s, readCatalog: async () => view, settle: 30 })
+ const input = () => ui.query('input')
+ const ops = () => s.ops.map(row => row.ops[0].op === 'unset' ? 'unset' : row.ops[0].value)
+ const pull = async () => { const before = s.describes; await act(async () => { ui.emit('settings/document-updated', NS, s.revision); await new Promise(resolve => setTimeout(resolve, 20)) }); if (s.describes <= before) throw Error('no pull') }
+ try {
+  await ui.click(ui.query('[data-dsh-cx-cli-restore]')); await entered.promise
+  s.user.codexBin = '/base'; s.external({ codexBin: '/base' }); await pull()
+  await ui.type(input(), '/B')
+  delete s.user.codexBin; delete s.user.models; s.value.codexBin = '/base'; s.value.models = ['a']; s.revision += 1; await pull()
+  gateA.resolve({ ok: false, error: { code: 'settings/conflict' } }); await ui.tick(80)
+  await ui.type(input(), '/B2'); await ui.key(input(), 'Enter'); await ui.tick(100)
+  const final = { input: input().value, alert: ui.query('[data-dsh-cx-alert]')?.textContent ?? '', pending: ui.text().includes('写入中…') }
+  const ok = JSON.stringify(ops()) === JSON.stringify(['unset', '/B2']) && s.value.codexBin === '/B2'
+   && final.input === '/B2' && final.alert === '' && !final.pending
+  if (ok) passed += 1; else failed += 1
+  console.log(`${ok ? 'PASS' : 'FAIL'}  R7 React re-edit after source invalidation  ${JSON.stringify({ ops: ops(), final, actual: s.value.codexBin })}`)
+ } finally { gateA.resolve({ ok: false }); await ui.cleanup() }
+}
+await runR7ReactReedit()
+// Step 5 #9: stale retry entry points must hide in React and never dispatch
+// the original target when the displayed draft has changed.
+async function runR7ReactRetry(mode) {
+ const s = new FakeSettings({ routes, models: ['a'], cli: '/old', base: { codexBin: '/base' }, user: { models: ['a'], codexBin: '/old' } })
+ let rejectOnce = true
+ s.hook = { mutate(self, ns, ops, rev) {
+  if (rejectOnce) { rejectOnce = false; return { ok: false, error: { code: 'settings/rejected' } } }
+  if (mode === 'restore-retry-same' && ops[0].op === 'unset' && self.base?.codexBin !== undefined) {
+   self.value.codexBin = self.base.codexBin; delete self.user.codexBin; self.revision += 1; return { ok: true, value: self.entry() }
+  }
+  return self.doMutate(ns, ops, rev)
+ } }
+ const ui = await mount({ settings: s, readCatalog: async () => view, settle: 30 })
+ const input = () => ui.query('input')
+ const ops = () => s.ops.map(row => row.ops[0].op === 'unset' ? 'unset' : row.ops[0].value)
+ const alert = () => ui.query('[data-dsh-cx-alert]')?.textContent ?? ''
+ try {
+  if (mode.startsWith('restore')) await ui.click(ui.query('[data-dsh-cx-cli-restore]'))
+  else if (mode === 'empty-target-retry-same') { await ui.type(input(), ''); await ui.key(input(), 'Enter') }
+  else { await ui.type(input(), '/A'); await ui.key(input(), 'Enter') }
+  await ui.tick(80)
+  const afterReject = { alert: alert(), retries: ui.buttonsByText('重试').length }
+  let ok, detail
+  if (['set-retry-same', 'restore-retry-same', 'empty-target-retry-same'].includes(mode)) {
+   const retry = ui.buttonsByText('重试')[0]
+   if (retry !== undefined) await ui.click(retry)
+   await ui.tick(80)
+   const expectedOps = mode === 'set-retry-same' ? ['/A', '/A'] : mode === 'restore-retry-same' ? ['unset', 'unset'] : ['', '']
+   const expectedFinal = mode === 'set-retry-same' ? '/A' : mode === 'restore-retry-same' ? '/base' : ''
+   ok = retry !== undefined && afterReject.retries === 1 && JSON.stringify(ops()) === JSON.stringify(expectedOps) && s.value.codexBin === expectedFinal && alert() === ''
+   detail = { afterReject, ops: ops(), final: s.value.codexBin, alert: alert() }
+  } else {
+   const draft = mode === 'set-empty' || mode === 'restore-empty' ? '' : mode === 'restore-whitespace' ? '   ' : '/B'
+   await ui.type(input(), draft)
+   const retryHidden = ui.buttonsByText('重试').length === 0
+   const staleOnly = mode === 'set-empty' || mode === 'restore-empty' || mode === 'restore-whitespace'
+   if (!staleOnly) { await ui.key(input(), 'Enter'); await ui.tick(80) }
+   const expectedOps = mode === 'restore-new-draft' ? ['unset', '/B'] : mode === 'set-new-draft' ? ['/A', '/B'] : mode.startsWith('restore') ? ['unset'] : ['/A']
+   const expectedFinal = mode === 'restore-new-draft' ? '/B' : mode.startsWith('restore') ? '/old' : mode === 'set-empty' ? '/old' : '/B'
+   ok = afterReject.alert.includes('写入被拒绝') && retryHidden && JSON.stringify(ops()) === JSON.stringify(expectedOps) && s.value.codexBin === expectedFinal
+    && (staleOnly ? alert() !== '' && input().value === draft : alert() === '')
+   detail = { afterReject, retryHidden, ops: ops(), final: s.value.codexBin, alert: alert(), input: input().value }
+  }
+  if (ok) passed += 1; else failed += 1
+  console.log(`${ok ? 'PASS' : 'FAIL'}  R7 React retry contract ${mode}  ${JSON.stringify(detail)}`)
+ } finally { await ui.cleanup() }
+}
+for (const mode of ['set-retry-same', 'set-new-draft', 'set-empty', 'restore-retry-same', 'restore-new-draft', 'restore-empty', 'restore-whitespace', 'empty-target-retry-same']) await runR7ReactRetry(mode)
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)
 console.log(`TOTAL ${passed + failed} PASSED ${passed} FAILED ${failed}`)
 process.exitCode = failed ? 1 : 0

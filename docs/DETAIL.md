@@ -393,6 +393,25 @@ read-only states. The Profile switch, CLI input and model group carry per-instan
   snapshot, different external CLI value or rebuilt connection/controller is not covered by
   this preservation, and an old receipt cannot overwrite it. Event-before-ACK and
   ACK-before-event both report explicit conflict with one `unset` per attempt.
+- **CLI draft baseline, invalidated intent receipts and retry (R7).** The controller
+  compares the complete CLI state key (effective presence/value, explicit user key
+  presence/value, origin and base presence/value), so a same-text source change from
+  explicit to genuinely inherited is still a field change. In the covered pending
+  CLI-write scenario, an uncommitted independent draft formed before that change
+  keeps its text but becomes invalidated: neither
+  ordinary blur nor an immediate Enter overwrites the newer source; the user must
+  edit again, which recaptures the current baseline. The committed current intent's
+  own matching `document-updated` event is not treated as an external edit. When an
+  external third CLI value invalidates the displayed pending intent, the active intent
+  becomes cancelled and its late success, explicit conflict, unknown receipt or
+  conflict-retry result cannot cancel, clear or bind to a newly formed intent. A
+  predecessor rejection only affects drafts/descendants that genuinely depend on it;
+  an unrelated independent draft C after surviving B still commits on blur or Enter.
+  Manual retry still replays the exact original intent. For a restore-inheritance
+  target (`null`), it is available only while no draft exists; any draft—including an
+  empty or whitespace string—is a different target and hides/refuses retry. A string
+  target matches the trimmed displayed draft, including an explicit `''` target. A
+  stale retry callback is refused by the controller as well as hidden by the UI.
 - **8R-C cutover gate.** Real isolated Chrome (same-context tabs and independent contexts) and mixed-version tests are required before closing 06b/02; see `docs/CUTOVER-RUNBOOK.md`. Until browser evidence is executed, the controlled-cutover gate remains open.
 - **8R-A owner-only read-only catalogue Remote.** `codexCliCatalog.read` returns `{protocolVersion:1,snapshot}` from the current in-memory `CatalogSnapshot` only: it never spawns/refreshes/reads files and exposes no path, child, cursor, stderr or unknown fields. Authorization positively checks the actual call invocation (`this.ctx.invocation`), owner principal, service/namespace/method and empty arguments before any catalog getter; missing invocation, guests, malformed/extra arguments and cancellation are refused with zero snapshot reads. Duplicate active instances per context are rejected; disposed instances refuse reads. Service construction is independent of Agent routes/storage and of Typert availability; Gateway/resource policies remain host-owned.
 - **Pagination and V/E/C separation (Step 7 kernel).** Catalogue refresh keeps the fixed 20-page hard limit (30 s shared budget): only an explicit `nextCursor:null` on or before page 20 closes complete; a further cursor on page 20 leaves `partial` and page 21 is never requested; missing/blank/non-string/repeated cursors, bad rows, conflicts and legacy `models`-only pages never grant complete evidence. Empty middle pages with explicit cursors are followed. Pure helpers in the settings kernel separate V (complete visible rows, keyed by wire `model`), E (settings `[]` = all, explicit lists including historical ghost ids; invalid values never collapse to all) and C=V∩E; complete empty/all-hidden snapshots do not authorize range conversion. Enable/disable proofs bind action, target id, baseline, instance, routes, source epoch, snapshot generation and freshness, and are revalidated on first write, conflict retry and manual retry. The production 8R-B settings page is integrated bidirectionally with the live owner catalogue Remote as described above; the earlier 8S uniformly read-only stage is historical.

@@ -332,7 +332,22 @@ function valueOf(snapshot, field) {
     return snapshot.value.codexBin ?? null;
 }
 function cliStateKey(snapshot) {
-    return JSON.stringify([valueOf(snapshot, 'cli'), snapshot.userCodexBin, snapshot.cliOrigin, snapshot.baseCodexBin]);
+    const effectivePresent = Object.hasOwn(snapshot.value, 'codexBin');
+    const encodeOptional = (value) => value === undefined ? { present: false } : { present: true, value };
+    return JSON.stringify({
+        effective: { present: effectivePresent, value: snapshot.value.codexBin ?? null },
+        user: encodeOptional(snapshot.userCodexBin),
+        origin: snapshot.cliOrigin ?? null,
+        base: encodeOptional(snapshot.baseCodexBin),
+    });
+}
+const EXPLICIT_WRITE_REJECTIONS = new Set(['settings/rejected', 'settings/conflict', 'settings/forbidden', 'settings/missing-namespace', 'settings/invalid-revision']);
+const EXPLICIT_CLI_REJECTIONS = new Set(['conflict', ...EXPLICIT_WRITE_REJECTIONS]);
+const DEFINITE_WRITE_REJECTIONS = new Set(['settings/forbidden', 'settings/missing-namespace', 'settings/invalid-revision']);
+function mapExplicitRejection(code) {
+    if (code !== undefined && EXPLICIT_WRITE_REJECTIONS.has(code))
+        return code === 'settings/conflict' ? 'conflict' : code;
+    return 'uncertain';
 }
 function cliRestoreKind(snapshot) {
     const effective = valueOf(snapshot, 'cli');
@@ -410,8 +425,10 @@ class SettingsController {
     cliDraftValue;
     cliBase;
     cliDraftPredecessor;
+    cliDraftIntent;
     cliEventEvidence;
     cliNeedsReconfirm = false;
+    cliDraftInvalidated = false;
     cliDraftCommitted = false;
     authEpoch = 0;
     now;
@@ -484,8 +501,8 @@ class SettingsController {
                 this.clearError(field);
         }
         for (const field of Object.keys(this.optimistic)) {
-            const remote = valueOf(snapshot, field);
-            const oldValue = valueOf(old, field);
+            const remote = field === 'cli' ? cliStateKey(snapshot) : valueOf(snapshot, field);
+            const oldValue = field === 'cli' ? cliStateKey(old) : valueOf(old, field);
             const active = this.activeIntent?.field === field ? this.activeIntent : undefined;
             const target = this.optimistic[field];
             if (same(field, oldValue, remote)) {
@@ -508,6 +525,8 @@ class SettingsController {
             }
             else {
                 if (field === 'cli') {
+                    if (this.activeIntent?.field === 'cli' && this.activeIntent.status === 'pending')
+                        this.activeIntent.status = 'cancelled';
                     for (const queued of this.queue)
                         if (queued.field === 'cli')
                             queued.status = 'cancelled';
@@ -519,6 +538,13 @@ class SettingsController {
                 this.cancelDependents(field);
                 this.setError(field, 'external-edit');
             }
+        }
+        if (this.cliDraftValue !== undefined && cliChanged && this.pending.cli === true && this.cliDraftCommitted !== true
+            && this.cliBase !== undefined && !same('cli', cliStateKey(snapshot), this.cliBase)
+            && (this.cliDraftPredecessor === null || this.cliDraftPredecessor === undefined)) {
+            this.cliDraftInvalidated = true;
+            this.cliNeedsReconfirm = true;
+            this.setError('cli', 'external-edit');
         }
         if (this.cliDraftValue !== undefined && !this.pending.cli && cliChanged) {
             this.clearCliDraft();
@@ -704,14 +730,24 @@ class SettingsController {
             this.cliDraftPredecessor = this.newCliDraftPredecessor();
             this.cliDraftCommitted = false;
             this.cliNeedsReconfirm = false;
+            this.cliDraftInvalidated = false;
+            this.cliDraftIntent = undefined;
         }
         else if (this.cliDraftValue !== text && this.cliDraftCommitted) {
+            this.cliBase = this.snapshot === undefined ? undefined : cliStateKey(this.snapshot);
             this.cliDraftPredecessor = this.newCliDraftPredecessor();
             this.cliDraftCommitted = false;
             this.cliNeedsReconfirm = false;
+            this.cliDraftInvalidated = false;
+            this.cliDraftIntent = undefined;
         }
-        else if (this.cliDraftValue !== text && this.cliNeedsReconfirm) {
+        else if (this.cliDraftValue !== text && (this.cliNeedsReconfirm || this.cliDraftInvalidated)) {
+            this.cliBase = this.snapshot === undefined ? undefined : cliStateKey(this.snapshot);
+            this.cliDraftPredecessor = this.newCliDraftPredecessor();
+            this.cliDraftCommitted = false;
+            this.cliDraftIntent = undefined;
             this.cliNeedsReconfirm = false;
+            this.cliDraftInvalidated = false;
         }
         this.cliDraftValue = text;
         this.notify();
@@ -719,7 +755,7 @@ class SettingsController {
     commitCli(explicit = true) {
         if (this.cliDraftValue === undefined || this.snapshot === undefined)
             return;
-        if (this.cliNeedsReconfirm && !explicit)
+        if (this.cliDraftInvalidated || (this.cliNeedsReconfirm && !explicit))
             return;
         const target = this.cliDraftValue.trim();
         if (this.pending.cli !== true && this.cliBase !== undefined && !same('cli', cliStateKey(this.snapshot), this.cliBase)
@@ -746,6 +782,13 @@ class SettingsController {
         const record = this.retryTargets[field];
         if (record === undefined || !this.snapshot?.writable || (field === 'cli' ? !same('cli', record.baseline, cliStateKey(this.snapshot)) : !same(field, record.baseline, valueOf(this.snapshot, field))))
             return;
+        if (field === 'cli' && this.cliDraftValue !== undefined) {
+            if (record.target === null)
+                return;
+            const draftTarget = this.cliDraftValue.trim();
+            if (!same('cli', record.target, draftTarget))
+                return;
+        }
         this.enqueue(field, record.target, record.baseline, record.proof);
     }
     clearFieldError(field) {
@@ -954,7 +997,10 @@ class SettingsController {
             this.cliEventEvidence = undefined;
         if (field === 'cli' && this.cliDraftValue !== undefined)
             this.cliDraftCommitted = true;
-        this.queue.push({ field, sequence: ++this.nextSequence, generation, baseGeneration, target: clone(target), baseline: clone(baseline), status: 'pending', ...(predecessor === undefined ? {} : { predecessor }), ...(savedProof === undefined ? {} : { proof: savedProof }) });
+        const intent = { field, sequence: ++this.nextSequence, generation, baseGeneration, target: clone(target), baseline: clone(baseline), status: 'pending', ...(predecessor === undefined ? {} : { predecessor }), ...(savedProof === undefined ? {} : { proof: savedProof }) };
+        if (field === 'cli' && this.cliDraftValue !== undefined)
+            this.cliDraftIntent = intent;
+        this.queue.push(intent);
         this.kick();
         this.notify();
     }
@@ -1012,7 +1058,7 @@ class SettingsController {
             catch {
                 reply = { ok: false };
             }
-            if (this.disposed || this.epochValue !== epoch || authEpoch !== this.authEpoch)
+            if (this.disposed || this.epochValue !== epoch || authEpoch !== this.authEpoch || (intent.field === 'cli' && intent.status !== 'pending'))
                 return;
             if (!reply.ok || !this.admit(reply.value)) {
                 this.reject(field, intent, 'describe-failed');
@@ -1050,7 +1096,7 @@ class SettingsController {
                     catch {
                         live = 'models-context-changed';
                     }
-                    if (this.disposed || this.epochValue !== epoch || authEpoch !== this.authEpoch)
+                    if (this.disposed || this.epochValue !== epoch || authEpoch !== this.authEpoch || (intent.field === 'cli' && intent.status !== 'pending'))
                         return;
                     if (live !== true) {
                         this.reject(field, intent, typeof live === 'string' ? live : 'models-context-changed');
@@ -1061,8 +1107,7 @@ class SettingsController {
             const base = field === 'cli' ? cliStateKey(reply.value) : valueOf(reply.value, field);
             const writeChangedState = (snapshot) => !same(field, base, field === 'cli' ? cliStateKey(snapshot) : valueOf(snapshot, field));
             const baselineMatches = same(field, intent.baseline, base);
-            const explicitWriteReject = (failureCode) => failureCode === 'settings/rejected' || failureCode === 'settings/conflict'
-                || failureCode === 'settings/forbidden' || failureCode === 'settings/missing-namespace' || failureCode === 'settings/invalid-revision';
+            const explicitWriteReject = (failureCode) => failureCode !== undefined && EXPLICIT_WRITE_REJECTIONS.has(failureCode);
             if (!baselineMatches && !targetMatches(reply.value, field, target)) {
                 this.reject(field, intent, 'external-edit');
                 return;
@@ -1075,7 +1120,7 @@ class SettingsController {
             catch {
                 result = { ok: false, error: { code: 'transport/unknown' } };
             }
-            if (this.disposed || this.epochValue !== epoch || authEpoch !== this.authEpoch)
+            if (this.disposed || this.epochValue !== epoch || authEpoch !== this.authEpoch || (intent.field === 'cli' && intent.status !== 'pending'))
                 return;
             if (result.ok) {
                 const ackMatches = targetMatches(result.value, field, target, true);
@@ -1106,7 +1151,7 @@ class SettingsController {
                 this.reject(field, intent, 'settings/rejected', result.error?.message);
                 return;
             }
-            const definiteReject = code === 'settings/missing-namespace' || code === 'settings/invalid-revision' || code === 'settings/forbidden';
+            const definiteReject = code !== undefined && DEFINITE_WRITE_REJECTIONS.has(code);
             if (definiteReject) {
                 this.reject(field, intent, code);
                 return;
@@ -1119,7 +1164,7 @@ class SettingsController {
                 catch {
                     check = { ok: false };
                 }
-                if (this.disposed || this.epochValue !== epoch || authEpoch !== this.authEpoch)
+                if (this.disposed || this.epochValue !== epoch || authEpoch !== this.authEpoch || (intent.field === 'cli' && intent.status !== 'pending'))
                     return;
                 if (!check.ok || !this.admit(check.value)) {
                     this.reject(field, intent, 'uncertain');
@@ -1170,7 +1215,7 @@ class SettingsController {
                         catch {
                             live = 'models-context-changed';
                         }
-                        if (this.disposed || this.epochValue !== epoch || authEpoch !== this.authEpoch)
+                        if (this.disposed || this.epochValue !== epoch || authEpoch !== this.authEpoch || (intent.field === 'cli' && intent.status !== 'pending'))
                             return;
                         if (live !== true) {
                             this.reject(field, intent, typeof live === 'string' ? live : 'models-context-changed');
@@ -1185,7 +1230,7 @@ class SettingsController {
                 catch {
                     retried = { ok: false, error: { code: 'transport/unknown' } };
                 }
-                if (this.disposed || this.epochValue !== epoch || authEpoch !== this.authEpoch)
+                if (this.disposed || this.epochValue !== epoch || authEpoch !== this.authEpoch || (intent.field === 'cli' && intent.status !== 'pending'))
                     return;
                 if (retried.ok) {
                     const ackMatches = targetMatches(retried.value, field, target, true);
@@ -1209,7 +1254,7 @@ class SettingsController {
                 catch {
                     finalCheck = { ok: false };
                 }
-                if (this.disposed || this.epochValue !== epoch || authEpoch !== this.authEpoch)
+                if (this.disposed || this.epochValue !== epoch || authEpoch !== this.authEpoch || (intent.field === 'cli' && intent.status !== 'pending'))
                     return;
                 const retryCode = retried.ok ? 'uncertain' : (retried.error?.code ?? 'uncertain');
                 if (finalCheck.ok && this.admit(finalCheck.value)) {
@@ -1229,8 +1274,7 @@ class SettingsController {
                         return;
                     }
                 }
-                this.reject(field, intent, retryCode === 'settings/conflict' ? 'conflict'
-                    : retryCode === 'settings/rejected' || retryCode === 'settings/forbidden' || retryCode === 'settings/missing-namespace' || retryCode === 'settings/invalid-revision' ? retryCode : 'uncertain');
+                this.reject(field, intent, mapExplicitRejection(retryCode));
                 return;
             }
             const failure = result;
@@ -1245,7 +1289,9 @@ class SettingsController {
         this.cliDraftValue = undefined;
         this.cliBase = undefined;
         this.cliDraftPredecessor = undefined;
+        this.cliDraftIntent = undefined;
         this.cliNeedsReconfirm = false;
+        this.cliDraftInvalidated = false;
         this.cliDraftCommitted = false;
         this.cliEventEvidence = undefined;
     }
@@ -1281,10 +1327,11 @@ class SettingsController {
         return result;
     }
     failCliIntent(intent, code) {
-        const explicit = code === 'conflict' || code === 'settings/conflict' || code === 'settings/rejected'
-            || code === 'settings/forbidden' || code === 'settings/missing-namespace' || code === 'settings/invalid-revision';
+        const explicit = EXPLICIT_CLI_REJECTIONS.has(code);
         const previousError = this.errors.cli?.code;
         intent.status = 'rejected';
+        if (this.cliEventEvidence === intent)
+            this.cliEventEvidence = undefined;
         const dependents = this.collectCliDependents(intent);
         const dependentOnStaleBaseline = dependents.some(dependent => dependent.field === 'cli'
             && this.snapshot !== undefined && !same('cli', dependent.baseline, cliStateKey(this.snapshot)));
@@ -1294,6 +1341,10 @@ class SettingsController {
             if (index >= 0)
                 this.queue.splice(index, 1);
         }
+        const invalidated = new Set([intent, ...dependents]);
+        const draftDependsOnInvalidated = this.cliDraftValue !== undefined
+            && ((this.cliDraftPredecessor !== undefined && this.cliDraftPredecessor !== null && invalidated.has(this.cliDraftPredecessor))
+                || (this.cliDraftIntent !== undefined && invalidated.has(this.cliDraftIntent)));
         const surviving = this.queue.some(queued => queued.field === 'cli' && queued.status === 'pending');
         if (!surviving) {
             this.failedUpTo.cli = Math.max(this.failedUpTo.cli ?? 0, this.generation.cli ?? 0);
@@ -1303,12 +1354,14 @@ class SettingsController {
         }
         this.setError('cli', explicit && (previousError === 'external-edit' || (code === 'conflict' && dependentOnStaleBaseline)) ? 'external-edit' : code);
         if (explicit) {
-            this.cliDraftPredecessor = undefined;
-            this.cliDraftCommitted = false;
-            this.cliNeedsReconfirm = this.cliDraftValue !== undefined;
-            this.cliBase = this.snapshot === undefined ? undefined : cliStateKey(this.snapshot);
+            if (draftDependsOnInvalidated) {
+                this.cliDraftPredecessor = undefined;
+                this.cliDraftCommitted = false;
+                this.cliNeedsReconfirm = true;
+                this.cliBase = this.snapshot === undefined ? undefined : cliStateKey(this.snapshot);
+            }
         }
-        else
+        else if (draftDependsOnInvalidated)
             this.clearCliDraft();
     }
     settleConverged(field, intent) {
@@ -3410,7 +3463,11 @@ exports.CatalogViewGate = CatalogViewGate;
       const errorBox = field => {
         const error = state.errors[field]
         if (error === undefined) return null
-        const canRetry = state.retry[field] !== undefined && writable && field !== 'models'
+        const retryTarget = state.retry.cli
+        const retryDraft = state.cliDraft === undefined ? undefined : state.cliDraft.trim()
+        const cliRetryCurrent = retryTarget === undefined ? true
+          : retryTarget === null ? state.cliDraft === undefined : retryDraft === undefined || retryDraft === retryTarget
+        const canRetry = state.retry[field] !== undefined && writable && field !== 'models' && (field !== 'cli' || cliRetryCurrent)
         return h('div', { 'data-field-error': field, style: { marginTop: 6, color: T.error, fontSize: 12, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
           h('span', null, v023ErrorText(t, error)),
           canRetry ? h('button', { type: 'button', className: 'dsh-cx023-control dsh-cx023-button', onClick: () => controller.retry(field) }, t('retry')) : null)

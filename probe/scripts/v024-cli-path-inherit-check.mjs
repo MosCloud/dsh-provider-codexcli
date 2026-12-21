@@ -147,8 +147,8 @@ try {
         async describe() { const d = await reader.describe(); const view = Array.isArray(d) ? { writable: true, namespaces: d } : (d?.namespaces ? d : { writable: true, namespaces: d?.value?.namespaces ?? [] }); return { ok: true, value: view } },
         async mutate(ns, ops, rev) {
           conflictMutates += 1
-          mutations.push({ ns, opsLength: ops.length, op: ops[0]?.op, path: Array.isArray(ops[0]?.path) ? [...ops[0].path] : [], expectedRevision: rev })
           const current = await row()
+          mutations.push({ ns, opsLength: ops.length, op: ops[0]?.op, path: Array.isArray(ops[0]?.path) ? [...ops[0].path] : [], expectedRevision: rev, preRevision: current.revision })
           const concurrent = retry && conflictMutates === 1
             ? [{ op: 'set', path: ['models'], value: ['b'] }]
             : [{ op: 'set', path: ['codexBin'], value: bin }]
@@ -216,7 +216,7 @@ try {
           && deliveryState.pendingAfter === (delivery === 'event-before-ACK')
       const mutationOpsOk = mutations.length === conflictMutates && mutations.every(item => item.ns === id
         && item.opsLength === 1 && item.op === 'unset' && JSON.stringify(item.path) === JSON.stringify(['codexBin'])
-        && Number.isInteger(item.expectedRevision) && item.expectedRevision > 0)
+        && Number.isInteger(item.expectedRevision) && item.expectedRevision === item.preRevision)
       const codesOk = codes.length === conflictMutates && codes.every(code => code === 'settings/conflict')
       const finalControllerOk = conflictState.snapshot?.revision === finalRev
         && conflictState.snapshot?.writable === true

@@ -117,6 +117,113 @@ if(ok) passed+=1; else { failed+=1; process.exitCode=1 }
 console.log(`${ok?'PASS':'FAIL'}  R6 real ${mode}  ${JSON.stringify({operations,actual:pathName(final.value.codexBin),expectedOps:expected,sibling:final.user?.models,err:state.errors.cli?.code})}`)
 off();ctl.dispose()
 }
+// R7 real rc.4 matrix: same-value source change, third-value stale receipt, unrelated predecessor.
+{
+  const pathX = join(T, 'X.mjs'); writeFileSync(pathX, readFileSync(bin)); chmodSync(pathX, 0o755)
+  const pathC = join(T, 'C.mjs'); writeFileSync(pathC, readFileSync(bin)); chmodSync(pathC, 0o755)
+  const resetState = async () => { const r = await row(); await reader.mutate(id, [{ op: 'set', path: ['models'], value: ['a'] }, ...opsSet(typed)], r.revision) }
+  const deliver = async (ctl, host, events) => { const rev = events.at(-1); const pulled = await host.describe(); if (!pulled.ok || rev !== pulled.value.revision) throw Error(`absent event ${rev}`); ctl.acceptExternal(pulled.value) }
+  const faceOf = (operations, onFirst) => ({
+    async describe() { const d = await reader.describe(); return { ok: true, value: Array.isArray(d) ? { writable: true, namespaces: d } : d } },
+    async mutate(ns, ops, rev) {
+      const name = ops[0].op === 'unset' ? 'unset' : ops[0].value === pathC ? 'C' : ops[0].value === pathX ? 'X' : pathName(ops[0].value)
+      operations.push(name)
+      const custom = await onFirst(name, ns, ops, rev, operations.length)
+      if (custom !== undefined) return custom
+      try { const entry = await reader.mutate(ns, ops, rev); return { ok: true, value: entry } } catch (error) { return { ok: false, error: { code: error.code, message: error.message } } }
+    },
+  })
+  const runCase = async (label, setup) => {
+    await resetState()
+    const events = []
+    const off = ctx.on('settings/document-updated', (ns, rev) => { if (ns === id) events.push(rev) })
+    const operations = []
+    const entered = Promise.withResolvers(), release = Promise.withResolvers()
+    let host, ctl, firstHandler
+    const face = faceOf(operations, async (name, ns, ops, rev, count) => {
+      if (count === 1) { entered.resolve(); await release.promise; return firstHandler(ns, ops, rev) }
+      return undefined
+    })
+    host = createSettingsHost(face, id); ctl = new SettingsController(host, { ns: id })
+    try {
+      await setup({ ctl, host, events, operations, entered, release, deliver, setFirst: handler => { firstHandler = handler } })
+      await ctl.whenIdle(); await new Promise(resolve => setTimeout(resolve, 30))
+      return { ctl, host, events, operations, final: await row(), state: ctl.getState() }
+    } finally { off(); ctl.dispose() }
+  }
+  for (const mode of ['source-change', 'models-only', 'after-second']) {
+    const { operations, final, state } = await runCase(mode, async ({ ctl, host, events, entered, release, deliver, setFirst }) => {
+      setFirst(async (ns, ops, rev) => { try { const entry = await reader.mutate(ns, ops, rev); return { ok: true, value: entry } } catch (error) { return { ok: false, error: { code: error.code, message: error.message } } } })
+      await ctl.start(); ctl.restoreCliInherited(); await entered.promise
+      await reader.mutate(id, opsSet(bin), (await row()).revision); await deliver(ctl, host, events)
+      if (mode === 'after-second') {
+        await reader.mutate(id, [{ op: 'unset', path: ['models'] }, { op: 'unset', path: ['codexBin'] }], (await row()).revision); await deliver(ctl, host, events)
+        ctl.editCli(pathB); ctl.commitCli()
+      } else {
+        ctl.editCli(pathB)
+        if (mode === 'models-only') await reader.mutate(id, [{ op: 'set', path: ['models'], value: ['b'] }], (await row()).revision)
+        else await reader.mutate(id, [{ op: 'unset', path: ['models'] }, { op: 'unset', path: ['codexBin'] }], (await row()).revision)
+        await deliver(ctl, host, events); ctl.commitCli()
+      }
+      release.resolve()
+    })
+    const ok = mode === 'source-change'
+      ? JSON.stringify(operations) === JSON.stringify(['unset']) && final.value?.codexBin === bin && (final.user === undefined || !Object.hasOwn(final.user, 'codexBin')) && state.errors.cli !== undefined && state.pending.cli !== true && state.cliDraft === pathB
+      : JSON.stringify(operations) === JSON.stringify(['unset', 'B']) && final.value?.codexBin === pathB && state.errors.cli === undefined && state.pending.cli !== true
+    if (ok) passed += 1; else { failed += 1; process.exitCode = 1 }
+    console.log(`${ok ? 'PASS' : 'FAIL'}  R7 real same-value source ${mode}  ${JSON.stringify({ operations, actual: pathName(final.value?.codexBin), userBin: final.user?.codexBin, err: state.errors.cli?.code, draft: pathName(state.cliDraft), pending: state.pending.cli })}`)
+  }
+  for (const restore of [false, true]) for (const outcome of ['success', 'conflict', 'unknown']) {
+    let ackEntry
+    const { operations, final, state } = await runCase(`third-${restore}-${outcome}`, async ({ ctl, host, events, entered, release, deliver, setFirst }) => {
+      setFirst(async (ns, ops, rev) => outcome === 'success' ? { ok: true, value: ackEntry }
+        : { ok: false, error: { code: outcome === 'conflict' ? 'settings/conflict' : 'gateway/internal' } })
+      await ctl.start()
+      if (restore) ctl.restoreCliInherited(); else { ctl.editCli(alt); ctl.commitCli() }
+      await entered.promise
+      if (outcome === 'success') {
+        // Perform the real A write first and hold its actual successful ACK entry.
+        const beforeThird = await row()
+        ackEntry = await reader.mutate(id, restore ? [{ op: 'unset', path: ['codexBin'] }] : opsSet(alt), beforeThird.revision)
+      }
+      await reader.mutate(id, opsSet(pathX), (await row()).revision); await deliver(ctl, host, events)
+      ctl.editCli(pathB); ctl.commitCli(); release.resolve()
+    })
+    const expected = [restore ? 'unset' : 'A', 'B']
+    const ok = JSON.stringify(operations) === JSON.stringify(expected) && final.value?.codexBin === pathB && state.errors.cli === undefined && state.pending.cli !== true && state.cliDraft === undefined
+    if (ok) passed += 1; else { failed += 1; process.exitCode = 1 }
+    console.log(`${ok ? 'PASS' : 'FAIL'}  R7 real third-value ${restore ? 'restore' : 'set'} old-${outcome} keeps new B  ${JSON.stringify({ operations, expected, actual: pathName(final.value?.codexBin), err: state.errors.cli?.code, draft: pathName(state.cliDraft), pending: state.pending.cli })}`)
+  }
+  for (const bOutcome of ['success', 'rejected']) for (const action of ['blur', 'Enter']) {
+    await resetState()
+    const events = []
+    const off = ctx.on('settings/document-updated', (ns, rev) => { if (ns === id) events.push(rev) })
+    const operations = []
+    const entered = Promise.withResolvers(), release = Promise.withResolvers()
+    const face = faceOf(operations, async (name, ns, ops, rev, count) => {
+      if (count === 1) { entered.resolve(); await release.promise; return { ok: false, error: { code: 'settings/conflict' } } }
+      if (name === 'B' && bOutcome === 'rejected') return { ok: false, error: { code: 'settings/rejected' } }
+      return undefined
+    })
+    const host = createSettingsHost(face, id); const ctl = new SettingsController(host, { ns: id })
+    try {
+      await ctl.start(); ctl.restoreCliInherited(); await entered.promise
+      await reader.mutate(id, opsSet(bin), (await row()).revision); await deliver(ctl, host, events)
+      ctl.editCli(pathB); ctl.commitCli(); ctl.editCli(pathC)
+      release.resolve(); await ctl.whenIdle(); await new Promise(resolve => setTimeout(resolve, 30))
+      ctl.commitCli(action === 'Enter'); await new Promise(resolve => setTimeout(resolve, 80)); await ctl.whenIdle()
+      const final = await row(); const state = ctl.getState()
+      const shouldWriteC = bOutcome === 'success' || action === 'Enter'
+      const expected = shouldWriteC ? ['unset', 'B', 'C'] : ['unset', 'B']
+      const expectedFinal = shouldWriteC ? pathC : bin
+      const ok = JSON.stringify(operations) === JSON.stringify(expected) && final.value?.codexBin === expectedFinal
+        && state.pending.cli !== true
+        && (shouldWriteC ? state.errors.cli === undefined && state.cliDraft === undefined : state.errors.cli !== undefined && state.cliDraft === pathC)
+      if (ok) passed += 1; else { failed += 1; process.exitCode = 1 }
+      console.log(`${ok ? 'PASS' : 'FAIL'}  R7 real unrelated A-reject B-${bOutcome} C-${action}  ${JSON.stringify({ operations, expected, actual: pathName(final.value?.codexBin), err: state.errors.cli?.code, draft: pathName(state.cliDraft), pending: state.pending.cli })}`)
+    } finally { off(); ctl.dispose() }
+  }
+}
 } finally { try { await ctx.fiber.dispose() } catch {} ; rmSync(T, { recursive: true, force: true }) }
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)
 console.log(`TOTAL ${passed + failed} PASSED ${passed} FAILED ${failed}`)

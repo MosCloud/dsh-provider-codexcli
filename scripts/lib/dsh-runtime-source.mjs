@@ -1,8 +1,9 @@
 /** D1b: prove DSH launcher, entry, install root and host modules come from one runtime source. */
 import { execFileSync, spawnSync } from 'node:child_process'
 import { accessSync, constants, existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import ts from 'typescript'
 import { readAsarFile } from './asar.mjs'
 
 const DESKTOP_DIRECT_IMPORT = '@deepseek-ai/dsh/lib/bin.js'
@@ -114,7 +115,9 @@ function selectAsarRuntimeTarget(value, wildcard, packageName) {
   if (typeof value === 'string') {
     if ((value.match(/\*/g)?.length ?? 0) > (wildcard === undefined ? 0 : 1)) unprovable('target has an unprovable wildcard shape')
     const mapped = wildcard === undefined ? value : value.replaceAll('*', wildcard)
-    if (!mapped.startsWith('./') || mapped.includes('\\') || /[?#%]/.test(mapped) || mapped.split('/').includes('..')) unprovable('target is not a provable package-relative runtime path')
+    if (!mapped.startsWith('./') || mapped.includes('\\') || /[?#%]/.test(mapped)) unprovable('target is not a provable package-relative runtime path')
+    const segments = mapped.slice(2).split('/')
+    if (segments.some(segment => segment === '' || segment === '.' || segment === '..' || segment.toLowerCase() === 'node_modules')) unprovable('target contains an invalid package-relative path segment')
     return mapped
   }
   if (Array.isArray(value)) unprovable('uses an unprovable fallback array')
@@ -132,9 +135,14 @@ function selectAsarRuntimeTarget(value, wildcard, packageName) {
 function resolveAsarRuntimeTarget(manifest, subpath, packageName) {
   const exp = manifest.exports
   if (exp === undefined) return [subpath]
-  if (exp === null || typeof exp !== 'object' || Array.isArray(exp) || !Object.keys(exp).some(key => key.startsWith('.'))) {
+  if (exp === null || typeof exp !== 'object' || Array.isArray(exp)) {
     throw new DshSourceError(`host package ${packageName} does not expose direct import ${subpath} through a provable runtime export`, 'unprovable-entry')
   }
+  const exportKeys = Object.keys(exp)
+  const hasSubpathKeys = exportKeys.some(key => key.startsWith('.'))
+  const hasConditionKeys = exportKeys.some(key => !key.startsWith('.'))
+  if (hasSubpathKeys && hasConditionKeys) throw new DshSourceError(`host package ${packageName} exports mixes subpath and condition keys`, 'unprovable-entry')
+  if (!hasSubpathKeys) throw new DshSourceError(`host package ${packageName} does not expose direct import ${subpath} through a provable runtime export`, 'unprovable-entry')
   if (Object.hasOwn(exp, subpath)) return [selectAsarRuntimeTarget(exp[subpath], undefined, packageName)]
   const matches = []
   for (const key of Object.keys(exp)) {
@@ -151,7 +159,7 @@ function resolveAsarRuntimeTarget(manifest, subpath, packageName) {
   return [selectAsarRuntimeTarget(best.value, best.wildcard, packageName)]
 }
 function resolvePhysicalDirectDependency(entry, realRoot) {
-  const unprovable = detail => { throw new DshSourceError(`Desktop direct import ${DESKTOP_DIRECT_IMPORT} ${detail}`, 'unprovable-entry') }
+  const unprovable = detail => { throw new DshSourceError(`known direct import ${DESKTOP_DIRECT_IMPORT} ${detail}`, 'unprovable-entry') }
   let child
   try {
     const env = {
@@ -173,20 +181,70 @@ function resolvePhysicalDirectDependency(entry, realRoot) {
   let targetPath
   try { targetPath = fileURLToPath(payload.url) } catch { unprovable('resolved to an unprovable file URL') }
   let realTarget
-  try { realTarget = realpathSync(targetPath) } catch { throw new DshSourceError(`Desktop direct import ${DESKTOP_DIRECT_IMPORT} target is missing or unreadable: ${targetPath}`, 'missing-modules') }
-  if (!withinPath(realRoot, realTarget)) throw new DshSourceError(`Desktop direct import ${DESKTOP_DIRECT_IMPORT} resolves outside its proved package: ${realTarget}`, 'mixed-source')
+  try { realTarget = realpathSync(targetPath) } catch { throw new DshSourceError(`known direct import ${DESKTOP_DIRECT_IMPORT} target is missing or unreadable: ${targetPath}`, 'missing-modules') }
+  if (!withinPath(realRoot, realTarget)) throw new DshSourceError(`known direct import ${DESKTOP_DIRECT_IMPORT} resolves outside its proved package: ${realTarget}`, 'mixed-source')
   let targetStat; try { targetStat = statSync(realTarget) } catch { targetStat = undefined }
-  if (!targetStat?.isFile()) throw new DshSourceError(`Desktop direct import ${DESKTOP_DIRECT_IMPORT} target is not a regular file: ${realTarget}`, 'missing-modules')
-  try { accessSync(realTarget, constants.R_OK) } catch { throw new DshSourceError(`Desktop direct import ${DESKTOP_DIRECT_IMPORT} target is not readable: ${realTarget}`, 'missing-modules') }
+  if (!targetStat?.isFile()) throw new DshSourceError(`known direct import ${DESKTOP_DIRECT_IMPORT} target is not a regular file: ${realTarget}`, 'missing-modules')
+  try { accessSync(realTarget, constants.R_OK) } catch { throw new DshSourceError(`known direct import ${DESKTOP_DIRECT_IMPORT} target is not readable: ${realTarget}`, 'missing-modules') }
   return realTarget
 }
 /**
- * Desktop cli.js statically imports @deepseek-ai/dsh/lib/bin.js. Node resolves that
- * package first from a nearer node_modules under the actual Desktop entry directory;
- * prove the actually selected package root, manifest and mapped entry stay in the
- * launcher-proven installation before --version may run.
+ * Non-template explicit JavaScript entries are parsed (no execution) so a known
+ * direct import cannot bypass source proof merely because the entry was invoked
+ * directly instead of through the Desktop shell template. Dynamic import string
+ * literals and no-substitution templates are included; require() of the known
+ * target is not proven by the ESM resolver and is refused before execution.
  */
-function proveDesktopDirectDependency(entry, installRoot, expectedDshVersion) {
+function analyzeExplicitEntry(entry) {
+  const raw = virtualRead(entry)
+  if (raw === undefined) return { jsLike: false }
+  const text = String(raw)
+  const extension = extname(entry).toLowerCase()
+  const newline = text.indexOf('\n')
+  const firstLine = text.startsWith('#!') ? text.slice(2, newline < 0 ? text.length : newline) : ''
+  const jsLike = extension === '.js' || extension === '.mjs' || extension === '.cjs' || /\bnode(?:js)?\b/.test(firstLine)
+  if (!jsLike) return { jsLike: false }
+  const sourceFile = ts.createSourceFile(entry, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
+  if ((sourceFile.parseDiagnostics?.length ?? 0) > 0) return { jsLike: true, unprovable: 'explicit JavaScript entry cannot be parsed' }
+  let known = false
+  let requireKnown = false
+  const consider = (specifier, kind) => {
+    if (specifier !== DESKTOP_DIRECT_IMPORT) return
+    if (kind === 'require') requireKnown = true
+    else known = true
+  }
+  const unwrap = node => {
+    let current = node
+    while (current !== undefined && ts.isParenthesizedExpression(current)) current = current.expression
+    return current
+  }
+  const visit = node => {
+    if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node))
+      && node.moduleSpecifier !== undefined && ts.isStringLiteralLike(node.moduleSpecifier)) {
+      consider(node.moduleSpecifier.text, 'esm')
+    }
+    if (ts.isCallExpression(node)) {
+      const argument = unwrap(node.arguments[0])
+      const callee = unwrap(node.expression)
+      if (argument !== undefined && ts.isStringLiteralLike(argument)) {
+        if (callee !== undefined && callee.kind === ts.SyntaxKind.ImportKeyword) consider(argument.text, 'esm')
+        else if (callee !== undefined && ts.isIdentifier(callee) && callee.text === 'require') consider(argument.text, 'require')
+      }
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(sourceFile)
+  if (requireKnown) return { jsLike: true, unprovable: `known direct import ${DESKTOP_DIRECT_IMPORT} is loaded through require(), which the ESM source proof does not cover` }
+  return { jsLike: true, known }
+}
+/**
+ * Desktop cli.js and other explicit JS entries may statically import
+ * @deepseek-ai/dsh/lib/bin.js. Node resolves that package first from a nearer
+ * node_modules under the actual entry directory; prove the actually selected
+ * package root, manifest and mapped entry stay in the launcher-proven installation
+ * before --version may run.
+ */
+function proveKnownDirectDependency(entry, installRoot, expectedDshVersion) {
   const importer = entry
   let directory = dirname(importer)
   let packageRoot
@@ -198,24 +256,24 @@ function proveDesktopDirectDependency(entry, installRoot, expectedDshVersion) {
     if (parent === directory || !withinPath(installRoot, parent)) break
     directory = parent
   }
-  if (packageRoot === undefined) throw new DshSourceError('Desktop direct import @deepseek-ai/dsh/lib/bin.js has no package under the proved install root', 'missing-modules')
+  if (packageRoot === undefined) throw new DshSourceError('known direct import @deepseek-ai/dsh/lib/bin.js has no package under the proved install root', 'missing-modules')
   let realRoot
-  try { realRoot = realOrVirtual(packageRoot) } catch { throw new DshSourceError('Desktop direct import dsh package root is missing or unreadable', 'missing-modules') }
+  try { realRoot = realOrVirtual(packageRoot) } catch { throw new DshSourceError('known direct import dsh package root is missing or unreadable', 'missing-modules') }
   let realInstall
   try { realInstall = realOrVirtual(installRoot) } catch { throw new DshSourceError('proved install root is missing or unreadable', 'missing-modules') }
-  if (!withinPath(realInstall, realRoot)) throw new DshSourceError(`Desktop direct import @deepseek-ai/dsh resolves outside the proved install root: ${realRoot}`, 'mixed-source')
+  if (!withinPath(realInstall, realRoot)) throw new DshSourceError(`known direct import @deepseek-ai/dsh resolves outside the proved install root: ${realRoot}`, 'mixed-source')
   const manifestPath = join(packageRoot, 'package.json')
   let manifestReal
-  try { manifestReal = realOrVirtual(manifestPath) } catch { throw new DshSourceError('Desktop direct import dsh package manifest is missing or unreadable', 'missing-modules') }
-  if (!withinPath(realRoot, manifestReal)) throw new DshSourceError(`Desktop direct import dsh manifest resolves outside its physical package: ${manifestReal}`, 'mixed-source')
+  try { manifestReal = realOrVirtual(manifestPath) } catch { throw new DshSourceError('known direct import dsh package manifest is missing or unreadable', 'missing-modules') }
+  if (!withinPath(realRoot, manifestReal)) throw new DshSourceError(`known direct import dsh manifest resolves outside its physical package: ${manifestReal}`, 'mixed-source')
   const rawManifest = virtualRead(manifestPath)
   let manifest
   try { manifest = rawManifest === undefined ? undefined : JSON.parse(String(rawManifest)) } catch { manifest = undefined }
-  if (manifest === null || typeof manifest !== 'object' || Array.isArray(manifest) || typeof manifest.version !== 'string') throw new DshSourceError('Desktop direct import dsh package manifest is missing or corrupt', 'missing-modules')
-  if (manifest.version !== expectedDshVersion) throw new DshSourceError(`Desktop direct import dsh package version ${manifest.version} differs from verified dsh version ${expectedDshVersion}`, 'mixed-version')
+  if (manifest === null || typeof manifest !== 'object' || Array.isArray(manifest) || typeof manifest.version !== 'string') throw new DshSourceError('known direct import dsh package manifest is missing or corrupt', 'missing-modules')
+  if (manifest.version !== expectedDshVersion) throw new DshSourceError(`known direct import dsh package version ${manifest.version} differs from verified dsh version ${expectedDshVersion}`, 'mixed-version')
   if (asarSplit(realRoot) !== undefined) {
     const targets = resolveAsarRuntimeTarget(manifest, './lib/bin.js', 'dsh')
-    if (targets.length === 0) throw new DshSourceError('Desktop direct import dsh/lib/bin.js has no provable runtime target', 'unprovable-entry')
+    if (targets.length === 0) throw new DshSourceError('known direct import dsh/lib/bin.js has no provable runtime target', 'unprovable-entry')
     for (const target of targets) proveRuntimeEntry('dsh', realRoot, target)
     return { packageRoot: realRoot, manifest, targets }
   }
@@ -542,7 +600,12 @@ export function resolveDshRuntimeSource({ bin, installDir, expectedVersion } = {
     proveHostRuntimeEntries(name, info.manifest, modulesRoot)
     hostInfos[name] = info
   }
-  if (desktopCli === true) proveDesktopDirectDependency(entry, installRoot, hostInfos.dsh.version)
+  if (desktopCli === true) proveKnownDirectDependency(entry, installRoot, hostInfos.dsh.version)
+  else {
+    const analysis = analyzeExplicitEntry(entry)
+    if (analysis.unprovable !== undefined) throw new DshSourceError(`explicit entry ${entry}: ${analysis.unprovable}`, 'unprovable-entry')
+    if (analysis.known === true) proveKnownDirectDependency(entry, installRoot, hostInfos.dsh.version)
+  }
   if (explicitRoot !== undefined && installRoot !== explicitRoot) throw new DshSourceError(`launcher actual entry ${entry} belongs to install root ${installRoot}, not declared ${explicitRoot}`, 'mixed-source')
   const dshInfo = hostInfos.dsh; const llmInfo = hostInfos['dsh-llm']; const dshVersion = dshInfo.version; const modulesVersion = llmInfo.version
   const version = readVersion(candidateBin)
