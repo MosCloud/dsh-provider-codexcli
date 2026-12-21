@@ -181,6 +181,25 @@
     都是真实竞态；catalogue 探针要覆盖延迟 fresh probe、失败后超 2 秒再读、预算耗尽后零启动/
     零 unhandledRejection、in-flight invalidate。
   - 用 `checkboxes[0]` 或布局位置定位模型控件 → 新开关插入后会选错；用 role + aria-label/id 定位。
+- Cordis/Remote 授权与上下文作用域的坑（2026-12-21 子 Agent 活动摘要实战）：
+  - **根 Context 通过 ≠ 真实插件 Context 通过。** 在探针里 `new Context()` 后直接构造
+    `AgentActivityRemote(authCtx, ...)`，或直接访问 `ctx.remoteAccess`，会绕过插件子上下文的
+    inject 约束；真实 `src/index.ts` 的 `apply(ctx)` 没有声明 `remoteAccess` inject，直接读取
+    `ctx.remoteAccess` 会在属性 getter 立即抛出 `cannot get property "remoteAccess" without inject`。
+    `ctx.remoteAccess ?? ctx.get('remoteAccess')` 的右侧兜底不会执行，因为 `??` 先求值左侧。
+    Remote 方法读取授权服务应使用安全的 `ctx.get('remoteAccess')`（若改为显式 `static inject`，
+    必须同步所有最小宿主与无 gateway 探针的契约，不能只改生产代码）。
+  - **症状与定位顺序。** 子 Agent 正常回答且宿主 `codex_cli_agent_activity.json` 已有 completed
+    记录，但 UI 显示“Codex 执行步骤不可用”时，先确认是客户端/Remote 读取失败而不是执行失败；
+    桌面端可用 DevTools 在子会话 DOM 的 `AgentStepsTail` fiber 取 `memoizedProps.readActivity`
+    直接调用并打印 `error.message`。`gateway/internal` 可能是宿主插件上下文的属性访问异常，
+    不要直接归因于网络、Gateway 或权限策略；`remote-access/denied` 才是策略拒绝。
+  - **必须保留真实插件作用域回归。** `v020-agent-activity-check.mjs` 在真实 Cordis 子插件
+    `apply(scope => new AgentActivityRemote(scope, ...))` 内构造服务，并用真实 Gateway 验证
+    owner 可读、绑定当前 session 的 guest 可读、未绑定 session 仍 `remote-access/denied`。
+    只在根 Context 构造 service、或客户端 `v020-agent-ui-check` 只 mock `readActivity`，会让
+    “客户端 mount 正常 + 宿主 service 存在 + 存储有记录”三段分别全绿，却漏掉真实授权接缝。
+    涉及 Cordis service / Remote / 插件作用域的修复，至少保留一条不 mock 该接缝的集成回归。
 - 代码/包体守卫的坑：
   - `check-lib-current` 在提交前会因未提交的新 `lib/` 失败，这是预期的开发中状态；正式验收
     必须在干净提交上跑，不能宣称未提交状态“完整 verify 通过”。
