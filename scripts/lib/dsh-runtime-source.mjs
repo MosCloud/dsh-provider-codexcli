@@ -227,7 +227,7 @@ function analyzeExplicitEntry(entry) {
     }
     if (ts.isElementAccessExpression(callee)) {
       const object = unwrap(callee.expression)
-      const key = callee.argumentExpression
+      const key = unwrap(callee.argumentExpression)
       return object !== undefined && ts.isIdentifier(object) && object.text === 'module'
         && key !== undefined && ts.isStringLiteralLike(key) && key.text === 'require'
     }

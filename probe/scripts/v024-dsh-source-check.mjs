@@ -579,6 +579,7 @@ ELECTRON_RUN_AS_NODE=1 exec "$executable" --expose-internals "$entry" "$@"
             ['parenthesized require callee', `#!/usr/bin/env node\nconst { runCli } = (require)('@deepseek-ai/dsh/lib/bin.js')\nrunCli()\n`, explicitRequireEntry],
             ['module.require member call', `#!/usr/bin/env node\nconst { runCli } = module.require('@deepseek-ai/dsh/lib/bin.js')\nrunCli()\n`, explicitRequireEntry],
             ['module computed require member call', `#!/usr/bin/env node\nconst { runCli } = module['require']('@deepseek-ai/dsh/lib/bin.js')\nrunCli()\n`, explicitRequireEntry],
+            ['module parenthesized computed require member call', `#!/usr/bin/env node\nconst { runCli } = module[('require')]('@deepseek-ai/dsh/lib/bin.js')\nrunCli()\n`, explicitRequireEntry],
             ['parenthesized module.require member call', `#!/usr/bin/env node\nconst { runCli } = (module.require)('@deepseek-ai/dsh/lib/bin.js')\nrunCli()\n`, explicitRequireEntry],
           ]
           for (const [label, source, path] of variants) {
@@ -603,6 +604,10 @@ ELECTRON_RUN_AS_NODE=1 exec "$executable" --expose-internals "$entry" "$@"
           clearOf(na, nb)
           const ordinaryRequire = explicitStatus(explicitRequireEntry)
           check(ordinaryRequire.status === 'accepted' && ranOf(na, nb).length === 0, 'R7 ordinary module.require of an unrelated module is not rejected', JSON.stringify({ status: ordinaryRequire.status, ran: ranOf(na, nb) }))
+          writeExplicit(explicitRequireEntry, `#!/usr/bin/env node\nmodule[('require')]('node:fs')\nconsole.log(${JSON.stringify(ver)})\n`)
+          clearOf(na, nb)
+          const ordinaryComputedRequire = explicitStatus(explicitRequireEntry)
+          check(ordinaryComputedRequire.status === 'accepted' && ranOf(na, nb).length === 0, 'R7 ordinary module[(\'require\')] of an unrelated module is not rejected', JSON.stringify({ status: ordinaryComputedRequire.status, ran: ranOf(na, nb) }))
           rmSync(join(nearDir, 'dsh'))
         }
       }
