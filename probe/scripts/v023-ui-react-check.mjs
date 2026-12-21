@@ -1947,6 +1947,35 @@ await test('B5 document-updated is state evidence, not unset ACK: event/ACK orde
         { ops: settings.ops.length, draft: m.query('input')?.value, alert: m.query('[data-dsh-cx-alert]')?.textContent })
     } finally { releaseAck?.(); await m.cleanup() }
   }
+  {
+    let releaseAck
+    const heldAck = new Promise(resolve => { releaseAck = resolve })
+    const settings = makeSettings()
+    let m
+    settings.hook = { mutate: async (self) => {
+      self.value.codexBin = '/base'; self.user = { ...self.user, codexBin: '/base' }; self.revision += 1
+      m.emit('settings/document-updated', NS, self.revision); await heldAck
+      return { ok: false, error: { code: 'settings/conflict' } }
+    } }
+    m = await mount({ settings, readCatalog: async () => mk(), settle: 50 })
+    try {
+      await m.click(m.query('[data-dsh-cx-cli-restore]')); await m.tick(80)
+      await m.type(m.query('input'), '')
+      check(m.query('input')?.value === '' && m.text().includes('写入中…'),
+        'B5 restore pending accepts newer empty CLI draft before ACK', { draft: m.query('input')?.value, pending: m.text().includes('写入中…') })
+      releaseAck(); await m.tick(100)
+      const alert = m.query('[data-dsh-cx-alert]')?.textContent ?? ''
+      check(settings.ops.length === 1 && settings.value.codexBin === '/base' && settings.user.codexBin === '/base'
+        && m.query('input')?.value === '' && alert.includes('设置版本冲突') && !alert.includes('写入结果与预期不符')
+        && m.query('[data-dsh-cx-cli-status]')?.getAttribute('data-dsh-cx-cli-status') === 'base-value'
+        && !m.text().includes('写入中…'),
+        'B5 restore conflict after event-first keeps newer empty CLI draft, conflict hint and pending cleanup',
+        { ops: settings.ops.length, draft: m.query('input')?.value, alert, status: m.query('[data-dsh-cx-cli-status]')?.getAttribute('data-dsh-cx-cli-status') })
+      await m.tick(60)
+      check(settings.ops.length === 1 && m.query('input')?.value === '',
+        'B5 restore conflict with newer empty CLI draft performs no duplicate write')
+    } finally { releaseAck?.(); await m.cleanup() }
+  }
 })
 await test('B7 TTL expiry keeps read-only display and neutral note while real failure clears it', async () => {
   const mk = (ids = ['a', 'b'], gen = 1) => ({ protocolVersion: 1, snapshot: { instanceId: 'i-b7', sourceEpoch: 1, snapshotGeneration: gen, routes: [{ provider: 'codex-cli-work', mode: 'chat' }], status: 'ready', complete: true, fresh: true, visibleRows: ids.map(id => ({ id, name: id.toUpperCase(), efforts: ['low'], defaultEffort: 'low' })) } })

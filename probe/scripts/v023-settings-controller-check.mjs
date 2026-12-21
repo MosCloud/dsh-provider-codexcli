@@ -651,6 +651,29 @@ const proofValidator = (snapshot, target, baseline, proof, state) => {
       'B5 restore settle keeps newer empty CLI draft', { draft: ctl.getState().cliDraft, err: ctl.getState().errors })
     ctl.dispose()
   }
+  for (const retry of [false, true]) {
+    const host = cliEvidenceHost(baseState('/other', '/other', '/base', 'explicit'))
+    const ctl = new SettingsController(host, { ns: host.ns, getCatalog: () => ['a'] })
+    await ctl.start(); ctl.restoreCliInherited(); await waitFor(() => host.pending.length === 1)
+    if (retry) {
+      host.bump()
+      host.pending[0].resolve({ ok: false, error: { code: 'settings/conflict' } })
+      await waitFor(() => host.pending.length === 2)
+    }
+    ctl.editCli('')
+    host.external(baseValueState); ctl.acceptExternal(host.snapshot())
+    const mid = ctl.getState()
+    host.pending.at(-1).resolve({ ok: false, error: { code: 'settings/conflict' } })
+    await waitFor(() => !ctl.getState().busy)
+    const out = ctl.getState()
+    check(mid.pending.cli === true && mid.cliDraft === '' && mid.optimistic.cli === null
+      && out.errors.cli?.code === 'conflict' && out.cliDraft === '' && out.pending.cli !== true
+      && out.optimistic.cli === undefined && host.calls.length === (retry ? 2 : 1)
+      && cliRestoreKind(out.snapshot) === 'base-value',
+      `B5 ${retry ? 'retry' : 'first'} restore conflict keeps newer empty CLI draft without extra write`,
+      { calls: host.calls.length, err: out.errors, draft: out.cliDraft, midDraft: mid.cliDraft, pending: out.pending, snap: out.snapshot })
+    ctl.dispose()
+  }
   {
     // A newer committed CLI intent is not overwritten by the old restore's late receipt.
     const host = cliEvidenceHost(baseState('/other', '/other', '/base', 'explicit'))

@@ -377,7 +377,8 @@ read-only states. The Profile switch, CLI input and model group carry per-instan
   restore target) and the readback is an explicit `base-value`, the controller only updates
   the visible snapshot and keeps the intent pending/generation so the ACK, conflict retry or
   final readback decides whether it settles or reports conflict. It must not silently
-  cancel the intent or clear a newer CLI draft/error; a newer CLI intent, revoked/read-only
+  cancel the intent or clear a newer CLI draft/error (including an empty draft typed
+  while a restore receipt is pending); a newer CLI intent, revoked/read-only
   snapshot, different external CLI value or rebuilt connection/controller is not covered by
   this preservation, and an old receipt cannot overwrite it. Event-before-ACK and
   ACK-before-event both report explicit conflict with one `unset` per attempt.

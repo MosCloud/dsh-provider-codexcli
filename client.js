@@ -1204,7 +1204,7 @@ class SettingsController {
             && !targetMatches(this.snapshot, field, intent.target, true)) {
             this.retryTargets[field] = { target: clone(intent.target), baseline: clone(intent.baseline), ...(intent.proof === undefined ? {} : { proof: clone(intent.proof) }) };
         }
-        if (field === 'cli' && this.cliDraftValue !== undefined && this.cliDraftValue.trim() === (intent.target ?? '')) {
+        if (field === 'cli' && this.cliDraftValue !== undefined && intent.target !== null && this.cliDraftValue.trim() === String(intent.target)) {
             this.cliDraftValue = undefined;
             this.cliBase = undefined;
         }
