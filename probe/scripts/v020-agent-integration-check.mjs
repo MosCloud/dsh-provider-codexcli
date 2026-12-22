@@ -150,11 +150,13 @@ function sessionSummaries(home) {
     const selections = events.filter(event => event.type === 'model/selection').map(event => event.data)
     const settled = events.filter(event => event.type === 'user/message' && event.data?.source?.kind === 'subagent-settled')
       .map(event => event.data)
-    return { id: sessionId, preset, turns, selections, settled }
+    const answers = events.filter(event => event.type === 'assistant/message')
+      .map(event => event.data.message.content.filter(block => block.type === 'text').map(block => block.text).join(''))
+    return { id: sessionId, preset, turns, selections, settled, answers }
   })
 }
 
-// 1. Positive: parent tool -> real DSH child preset -> built codex-cli-agent route
+// 1. Positive: parent tool -> real DSH child preset -> built unified route
 // -> fake Codex app-server -> final answer -> parent notice -> follow-up same thread.
 {
   const home = setupHome()
@@ -197,26 +199,26 @@ function sessionSummaries(home) {
   check(codex.some(entry => entry.method === 'model/list') && starts.length === 1 && starts[0].dynamicTools === undefined
     && starts[0].ephemeral === false && starts[0].cwd === realpathSync(home.work)
     && starts[0].approvalPolicy === 'never' && ['read-only', 'workspace-write', 'danger-full-access'].includes(starts[0].sandbox),
-    'child uses built codex-cli-agent route against fake app-server without DSH dynamic tools', JSON.stringify(starts))
+    'child uses built unified route against fake app-server without DSH dynamic tools', JSON.stringify(starts))
   const catalog = lines(catalogTrace)[0]
-  check(catalog?.providers?.includes('codex-cli-work') && catalog?.providers?.includes('codex-cli-agent')
-    && catalog?.configurable?.includes('codex-cli-work') && catalog?.configurable?.includes('codex-cli-agent')
-    && Array.isArray(catalog?.agentModels) && catalog.agentModels.length === 0
-    && Array.isArray(catalog?.workModels) && catalog.workModels.includes('codex-cli-work/gpt-6.3-astra'),
-  'real DSH registry hides Agent from public model listing while Work lists models and Agent stays configurable',
-  JSON.stringify(catalog))
+  check(catalog?.providers?.includes('codex-cli') && catalog.configurable.includes('codex-cli')
+    && !catalog.providers.some(id => ['codex-cli-work', 'codex-cli-agent'].includes(id))
+    && catalog.models.includes('codex-cli/gpt-6.3-astra'),
+  'real DSH registry lists one built-in provider for both main and delegated sessions', JSON.stringify(catalog))
   check(turns.length === 2 && turns[0].threadId === turns[1].threadId && turns[0].answer === 'CHILD_OK'
     && turns[1].answer === 'CHILD_FOLLOWUP_OK' && turns.every(turn => turn.containsDepthNotice === false),
     'child follow-up reuses the same managed Codex thread', JSON.stringify(turns))
   const sessions = sessionSummaries(home.home)
   const child = sessions.find(entry => entry.preset === 'codex-agent')
   check(child !== undefined && child.turns.length === 2 && child.turns[0] === 1 && child.turns[1] === 2
-    && child.selections.some(selection => selection.provider === 'codex-cli-agent' && selection.model === 'gpt-6.3-astra'),
+    && child.selections.some(selection => selection.provider === 'codex-cli' && selection.model === 'gpt-6.3-astra'),
     'DSH child session recorded codex-agent preset and two real turns', JSON.stringify(sessions))
   const parentSession = sessions.find(entry => entry.settled.length === 2)
   const noticeText = entry => entry.content.map(block => block.text).join('\n')
   check(parentSession !== undefined && child !== undefined
-    && noticeText(parentSession.settled[0]).includes('CHILD_OK') && noticeText(parentSession.settled[1]).includes('CHILD_FOLLOWUP_OK')
+    && JSON.stringify(child.answers) === JSON.stringify(['CHILD_OK', 'CHILD_FOLLOWUP_OK'])
+    && parentSession.settled.every((notice, i) => noticeText(notice).includes(child.answers[i])
+      && !noticeText(notice).includes(child.answers[1 - i]))
     && parentSession.settled.every(entry => !noticeText(entry).includes('PROGRESS_SENTINEL_DO_NOT_LEAK'))
     && parentSession.settled.every(entry => entry.source.senderSessionId === child.id),
     'parent received both settlement notices from the same child session', JSON.stringify(parentSession?.settled?.map(entry => entry.source)))
@@ -224,22 +226,26 @@ function sessionSummaries(home) {
   const activityRaw = existsSync(activityFile) ? readFileSync(activityFile, 'utf8') : ''
   const activityTurns = activityRaw === '' ? [] : Object.values(JSON.parse(activityRaw).tables.turns)
     .filter(record => record.sessionId === child?.id)
-  check(activityTurns.length === 2 && activityTurns.every(record => record.state === 'completed'
+    .sort((a, b) => a.turn - b.turn)
+  check(activityTurns.length === 2 && activityTurns.every((record, i) => record.state === 'completed'
+    && record.turn === i + 1 && record.codexThreadId === turns[i]?.threadId && record.codexTurnId === turns[i]?.turnId
     && record.steps.length === 2 && record.steps[0].kind === 'command' && record.steps[1].kind === 'fileChange'
+    && record.steps[0].id === 'fake-command-1' && record.steps[1].id === 'fake-file-1'
+    && record.steps.every(step => step.state === 'completed')
     && record.steps[0].label === 'echo' && record.steps[1].label === '1 file changed')
-    && activityTurns.every(record => record.turn === 1 || record.turn === 2)
     && !activityRaw.includes('secret') && !activityRaw.includes('TOKEN') && !activityRaw.includes('SECRET_DIFF'),
-  'DSH turn 1/2 activity persisted under storageDomain with bounded safe summaries', JSON.stringify(activityTurns))
+  'DSH turns 1/2 persist the corresponding CLI turn and bounded step summaries', JSON.stringify(activityTurns))
   check(!codex.some(entry => entry.method === 'thread/delete' || entry.method === 'thread/archive'),
     'route creates no delete/archive requests')
   if (process.env.KEEP_HOME !== '1') rmSync(home.home, { recursive: true, force: true })
   else console.log('kept home', home.home)
 }
 
-// 1b. Real DSH upgrade path: a profile saved with only the old chat route and
-// no routeDefaultsVersion must load the new agent route immediately and persist
-// the versioned migration while preserving the user's chat customization.
-{
+// 1b. Only exact factory snapshots qualify for automatic upgrade.
+for (const [version, explicitMode] of [[1, false], [2, false], [3, true], [3, false]]) {
+  const fixture = version === 3 && !explicitMode ? 'v3 via legacy Chat' : `v${version}`
+  const chat = version === 3 ? 'codex-cli-work' : 'codex-cli-chat'
+  const label = version === 3 ? 'Work' : 'Chat'
   const home = setupHome()
   const parentTrace = join(home.home, 'parent.jsonl')
   const codexTrace = join(home.home, 'codex.jsonl')
@@ -253,12 +259,15 @@ function sessionSummaries(home) {
   writeFileSync(legacyFile, stringify([{
     id: 'llm-codex-cli',
     config: {
+      ...(version === 1 ? {} : { routeDefaultsVersion: version }),
       routes: {
-        'codex-cli-chat': {
-          displayName: 'My Codex CLI Chat',
-          tools: false,
-          serviceTier: 'default',
+        [chat]: {
+          displayName: 'OpenAI (Codex CLI) · ' + label, tools: false, serviceTier: 'default',
+          ...(explicitMode ? { mode: 'chat' } : {}),
         },
+        ...(version === 1 ? {} : {
+          'codex-cli-agent': { displayName: 'OpenAI (Codex CLI) · Agent', mode: 'agent', tools: false, serviceTier: 'default' },
+        }),
       },
       codexBin: fakeCodexBin,
       cwd: null,
@@ -273,91 +282,38 @@ function sessionSummaries(home) {
     overlay: { ...home, file: overlayFile }, includeRepoPatch: false, inlineOverlay: true,
   })
   if (result.status !== 0) console.log('legacy migration stderr:', result.stderr.slice(-2500))
-  const out = result.stdout.trim().split('\n').filter(Boolean).map(line => { try { return JSON.parse(line) } catch { return undefined } }).filter(Boolean)
+  const events = stdout => stdout.trim().split('\n').filter(Boolean).map(line => { try { return JSON.parse(line) } catch { return undefined } }).filter(Boolean)
+  const out = events(result.stdout)
   const final = out.findLast(event => event.type === 'final')
   const calls = out.filter(event => event.type === 'tool_call').map(event => event.tool)
   const persisted = existsSync(legacyFile) ? parse(readFileSync(legacyFile, 'utf8')) : undefined
   const row = Array.isArray(persisted) ? persisted.find(entry => entry?.id === 'llm-codex-cli') : undefined
   const config = row?.config
   check(result.status === 0 && calls.includes('subagent_codex_local') && calls.includes('send_message') && final?.text === 'PARENT_DONE',
-    'legacy chat-only profile runs delegated agent immediately without manual edit or restart', JSON.stringify({ status: result.status, calls, final: final?.text }))
-  check(config?.routes?.['codex-cli-work']?.displayName === 'My Codex CLI Chat'
-    && config?.routes?.['codex-cli-agent']?.displayName === 'OpenAI (Codex CLI) · Agent'
-    && config?.routes?.['codex-cli-agent']?.mode === 'agent'
-    && config?.routes?.['codex-cli-agent']?.tools === false
-    && !Object.hasOwn(config?.routes ?? {}, 'codex-cli-chat')
-    && config?.routeDefaultsVersion === 3,
-  'real settings migration renames legacy Chat to Work, adds Agent and marker 3 while preserving customization', JSON.stringify({ routes: config?.routes, version: config?.routeDefaultsVersion }))
+    `${fixture} factory profile delegates before restarting`, JSON.stringify({ status: result.status, calls, final: final?.text }))
+  check(Object.keys(config?.routes ?? {}).join() === 'codex-cli'
+    && config.routes['codex-cli'].displayName === 'OpenAI (Codex CLI)'
+    && config.routes['codex-cli'].mode === 'chat' && config.routes['codex-cli'].tools === false
+    && config.routeDefaultsVersion === 4,
+  `${fixture} factory snapshot upgrades to v4`, JSON.stringify(config))
+  const afterMigration = readFileSync(legacyFile, 'utf8')
   const second = runHeadless({
     parentTrace, codexTrace, task: 'v020 already migrated profile task',
     overlay: { ...home, file: overlayFile }, includeRepoPatch: false, inlineOverlay: true,
   })
   const secondPersisted = existsSync(legacyFile) ? parse(readFileSync(legacyFile, 'utf8')) : undefined
   const secondRow = Array.isArray(secondPersisted) ? secondPersisted.find(entry => entry?.id === 'llm-codex-cli') : undefined
-  check(second.status === 0 && secondRow?.config?.routeDefaultsVersion === 3
-    && Object.keys(secondRow?.config?.routes ?? {}).length === 2,
-  'second restart sees the persisted marker and stays idempotent', JSON.stringify({ status: second.status, version: secondRow?.config?.routeDefaultsVersion, routes: Object.keys(secondRow?.config?.routes ?? {}) }))
+  const restarted = events(second.stdout)
+  check(second.status === 0 && restarted.some(e => e.type === 'tool_call' && e.tool === 'subagent_codex_local')
+    && restarted.findLast(e => e.type === 'final')?.text === 'PARENT_DONE'
+    && secondRow?.config?.routeDefaultsVersion === 4
+    && readFileSync(legacyFile, 'utf8') === afterMigration,
+  `${fixture} restart delegates and leaves the v4 file unchanged`, JSON.stringify({ status: second.status, version: secondRow?.config?.routeDefaultsVersion, routes: Object.keys(secondRow?.config?.routes ?? {}) }))
   if (process.env.KEEP_HOME !== '1') rmSync(home.home, { recursive: true, force: true })
   else console.log('kept migration home', home.home)
 }
 
-// 1b-v2. Explicit v2 profile with both routes and a custom Chat label: v3 is a
-// rename, not a fresh default addition, and delegation keeps working.
-{
-  const home = setupHome()
-  enablePluginBundle(home.profile)
-  const parentTrace = join(home.home, 'parent.jsonl')
-  const codexTrace = join(home.home, 'codex.jsonl')
-  const overlayFile = join(home.home, 'overlay.yml')
-  writeFileSync(overlayFile, stringify([
-    { id: 'agent-default-model', config: { provider: 'v020fake', model: 'parent' } },
-    { insert: [{ id: 'v020-fake-parent-llm', name: parentPlugin }] },
-  ]))
-  const profileFile = join(home.profile, 'cordis.patch.yml')
-  writeFileSync(profileFile, stringify([{
-    id: 'llm-codex-cli',
-    config: {
-      routes: {
-        'codex-cli-chat': { displayName: 'My v2 Work Label', tools: false, serviceTier: 'default' },
-        'codex-cli-agent': {
-          displayName: 'OpenAI (Codex CLI) · Agent',
-          mode: 'agent',
-          tools: false,
-          serviceTier: 'default',
-        },
-      },
-      routeDefaultsVersion: 2,
-      codexBin: fakeCodexBin,
-      threadSection: '',
-      modelCacheTtlMinutes: 60,
-      idleRecycleMinutes: 60,
-      maxThreads: 32,
-    },
-  }]))
-  const result = runHeadless({
-    parentTrace, codexTrace, task: 'v020 explicit v2 profile migration task',
-    overlay: { ...home, file: overlayFile }, includeRepoPatch: false, inlineOverlay: true,
-  })
-  const out = result.stdout.trim().split('\n').filter(Boolean).map(line => { try { return JSON.parse(line) } catch { return undefined } }).filter(Boolean)
-  const final = out.findLast(event => event.type === 'final')
-  const calls = out.filter(event => event.type === 'tool_call').map(event => event.tool)
-  const persisted = existsSync(profileFile) ? parse(readFileSync(profileFile, 'utf8')) : undefined
-  const row = Array.isArray(persisted) ? persisted.find(entry => entry?.id === 'llm-codex-cli') : undefined
-  const config = row?.config
-  check(result.status === 0 && calls.includes('subagent_codex_local') && calls.includes('send_message') && final?.text === 'PARENT_DONE'
-    && config?.routeDefaultsVersion === 3
-    && config?.routes?.['codex-cli-work']?.displayName === 'My v2 Work Label'
-    && config?.routes?.['codex-cli-agent']?.mode === 'agent'
-    && !Object.hasOwn(config?.routes ?? {}, 'codex-cli-chat'),
-  'explicit v2 profile renames Chat to Work, preserves custom label and delegates immediately',
-  JSON.stringify({ status: result.status, calls, final: final?.text, routes: config?.routes, version: config?.routeDefaultsVersion }))
-  if (process.env.KEEP_HOME !== '1') rmSync(home.home, { recursive: true, force: true })
-  else console.log('kept v2 migration home', home.home)
-}
-
-// 1c. Profiles whose raw config omits `routes` replace the bundle config block
-// with schema defaults; they must initialize the complete built-in table, not
-// only the newly introduced agent route.
+// 1c. Missing routes inherit the factory table without creating an override.
 {
   const home = setupHome()
   enablePluginBundle(home.profile)
@@ -383,54 +339,48 @@ function sessionSummaries(home) {
   const persisted = existsSync(profileFile) ? parse(readFileSync(profileFile, 'utf8')) : undefined
   const row = Array.isArray(persisted) ? persisted.find(entry => entry?.id === 'llm-codex-cli') : undefined
   check(result.status === 0 && calls.includes('subagent_codex_local') && final?.text === 'PARENT_DONE'
-    && row?.config?.routes?.['codex-cli-work']?.displayName === 'OpenAI (Codex CLI) · Work'
-    && row?.config?.routes?.['codex-cli-agent']?.mode === 'agent'
-    && row?.config?.routeDefaultsVersion === 3,
-  'profile omitting routes initializes and persists complete Work+Agent defaults', JSON.stringify({ status: result.status, calls, final: final?.text, routes: row?.config?.routes, version: row?.config?.routeDefaultsVersion }))
+    && row?.config?.codexBin === fakeCodexBin && !Object.hasOwn(row.config, 'routes')
+    && !Object.hasOwn(row.config, 'routeDefaultsVersion'),
+  'omitted routes inherit the unified provider without creating a user override', JSON.stringify({ status: result.status, calls, final: final?.text, routes: row?.config?.routes, version: row?.config?.routeDefaultsVersion }))
   if (process.env.KEEP_HOME !== '1') rmSync(home.home, { recursive: true, force: true })
   else console.log('kept omitted-routes home', home.home)
 }
 
-// 1d. Omitting routes while disabling the agent default must leave a usable
-// chat route (not an empty registry) and persist that explicit opt-out.
-{
+// 1d. A v3 custom provider named like the new builtin must not acquire the stock tool.
+for (const conflict of [true, false]) {
   const home = setupHome()
   enablePluginBundle(home.profile)
   const parentTrace = join(home.home, 'parent.jsonl')
   const codexTrace = join(home.home, 'codex.jsonl')
-  const overlayFile = join(home.home, 'overlay.yml')
-  writeFileSync(overlayFile, stringify([
-    { id: 'agent-default-model', config: { provider: 'codex-cli-work', model: 'gpt-6.3-astra' } },
+  const catalogTrace = join(home.home, 'catalog.jsonl')
+  const file = join(home.profile, 'cordis.patch.yml')
+  const routes = conflict ? { 'codex-cli': { displayName: 'User route', mode: 'chat', tools: false, serviceTier: 'default' } } : {}
+  writeFileSync(file, stringify([
+    { id: 'agent-default-model', config: { provider: 'v020fake', model: 'parent' } },
+    { insert: [{ id: 'v020-fake-parent-llm', name: parentPlugin }] },
+    { id: 'llm-codex-cli', config: { codexBin: fakeCodexBin, routes, routeDefaultsVersion: 3 } },
   ]))
-  const profileFile = join(home.profile, 'cordis.patch.yml')
-  writeFileSync(profileFile, stringify([{
-    id: 'llm-codex-cli',
-    config: {
-      codexBin: fakeCodexBin,
-      threadSection: '',
-      disabledDefaultRoutes: ['codex-cli-agent'],
-    },
-  }]))
+  const before = readFileSync(file, 'utf8')
   const result = runHeadless({
-    parentTrace, codexTrace, task: 'v020 omitted routes chat-only opt-out task',
-    overlay: { ...home, file: overlayFile }, includeRepoPatch: false, inlineOverlay: true,
+    parentTrace, codexTrace, task: 'v030 no built-in route', overlay: { ...home, file },
+    extraEnv: { V020_PARENT_MODE: 'check-absence', ...(conflict ? { V020_MODEL_CATALOG_TRACE: catalogTrace } : {}) },
+    includeRepoPatch: false, inlineOverlay: true,
   })
-  const out = result.stdout.trim().split('\n').filter(Boolean).map(line => { try { return JSON.parse(line) } catch { return undefined } }).filter(Boolean)
-  const final = out.findLast(event => event.type === 'final')
-  const chatTrace = lines(codexTrace)
-  const chatTurns = chatTrace.filter(entry => entry.kind === 'turn-start')
-  const primaryChatThread = chatTrace.some(entry => entry.kind === 'thread-start' && entry.ephemeral === false)
-  const persisted = existsSync(profileFile) ? parse(readFileSync(profileFile, 'utf8')) : undefined
-  const row = Array.isArray(persisted) ? persisted.find(entry => entry?.id === 'llm-codex-cli') : undefined
-  check(result.status === 0 && final?.text === 'CHILD_OK'
-    && primaryChatThread && chatTurns.length >= 1 && chatTurns.every(turn => turn.answer === 'CHILD_OK')
-    && Object.keys(row?.config?.routes ?? {}).join(',') === 'codex-cli-work'
-    && row?.config?.routes?.['codex-cli-work']?.displayName === 'OpenAI (Codex CLI) · Work'
-    && row?.config?.routeDefaultsVersion === 3
-    && row?.config?.disabledDefaultRoutes?.includes('codex-cli-agent'),
-  'omitted routes + disabled agent initializes Work only and reaches real Work adapter + fake Codex', JSON.stringify({ status: result.status, final: final?.text, chatTurns, routes: row?.config?.routes, disabled: row?.config?.disabledDefaultRoutes, version: row?.config?.routeDefaultsVersion }))
-  if (process.env.KEEP_HOME !== '1') rmSync(home.home, { recursive: true, force: true })
-  else console.log('kept disabled-agent home', home.home)
+  const parent = lines(parentTrace).find(entry => !entry.purpose)
+  check(result.status === 0 && result.stdout.includes('NO_FIXED_TOOL') && parent && !parent.tools.includes('subagent_codex_local')
+    && !sessionSummaries(home.home).some(entry => entry.preset === 'codex-agent')
+    && !lines(codexTrace).some(entry => ['thread-start', 'turn-start'].includes(entry.kind)),
+  (conflict ? 'same-name custom provider' : 'zero routes') + ': no fixed tool, child or inference', JSON.stringify(parent))
+  if (conflict) check(readFileSync(file, 'utf8') === before && lines(catalogTrace)[0]?.models.includes('codex-cli/gpt-6.3-astra'),
+    'custom provider keeps its original settings and model catalogue', JSON.stringify(lines(catalogTrace)))
+  rmSync(home.home, { recursive: true, force: true })
+}
+
+// Some headless hosts serialize only the tool's text, without the structured error.
+function rejectedModel(event, message) {
+  if (!event) return false
+  return event.error?.code !== undefined ? event.error.code === 'MODEL_UNSUPPORTED'
+    : event.result?.includes('codex-cli: model "gpt-6.3-astra" ' + message)
 }
 
 // 2. Missing model: strict agent resolution rejects before a child can start a turn.
@@ -439,47 +389,25 @@ function sessionSummaries(home) {
   const parentTrace = join(home.home, 'parent.jsonl')
   const codexTrace = join(home.home, 'codex.jsonl')
   const overlayFile = join(home.home, 'overlay.yml')
-  const invalidTool = structuredClone(bundleRow('tool-subagent-codex-local').config)
-  invalidTool.agentOptions.model = 'not-in-catalog'
   const overlayYaml = stringify([
     { id: 'llm-codex-cli', config: routeConfig(fakeCodexBin) },
     { id: 'agent-default-model', config: { provider: 'v020fake', model: 'parent' } },
-    { id: 'tool-subagent-codex-local', config: invalidTool },
     { insert: [{ id: 'v020-fake-parent-llm', name: parentPlugin }] },
   ])
   writeFileSync(overlayFile, overlayYaml)
   const result = runHeadless({
-    parentTrace, codexTrace, task: 'v020 invalid model task',
+    parentTrace, codexTrace, task: 'v020 invalid model task', extraEnv: { V020_MISSING: '1' },
     overlay: { ...home, home: home.home, codexHome: home.codexHome, work: home.work, file: overlayFile },
   })
   const out = result.stdout.trim().split('\n').filter(Boolean).map(line => { try { return JSON.parse(line) } catch { return undefined } }).filter(Boolean)
   const toolError = out.find(event => event.type === 'tool_result' && event.status === 'error')
   const codex = lines(codexTrace)
   const sessions = sessionSummaries(home.home)
-  check(result.status === 0 && toolError?.error?.code === 'MODEL_UNSUPPORTED'
+  check(result.status === 0 && rejectedModel(toolError, 'is not in the Codex catalog')
     && !codex.some(entry => entry.kind === 'thread-start' || entry.kind === 'turn-start'),
-  'missing agent model is rejected before thread/start or turn/start', JSON.stringify({ status: result.status, error: toolError?.error, codex }))
+  'missing agent model is rejected before thread/start or turn/start', JSON.stringify({ status: result.status, results: out.filter(e => e.type.startsWith('tool')), codex }))
   check(!sessions.some(entry => entry.preset === 'codex-agent'),
     'missing agent model creates no child session', JSON.stringify(sessions))
-  rmSync(home.home, { recursive: true, force: true })
-}
-
-// 2b. Zero-route profile keeps fixed subagent tool visible; real call yields NO_ADAPTER and no turn/start.
-{
-  const home = setupHome(); const parentTrace = join(home.home, 'parent.jsonl'); const codexTrace = join(home.home, 'codex.jsonl'); const overlayFile = join(home.home, 'overlay.yml')
-  const zeroConfig = { ...routeConfig(fakeCodexBin), routes: {}, routeDefaultsVersion: 3, disabledDefaultRoutes: ['codex-cli-work', 'codex-cli-agent'] }
-  writeFileSync(overlayFile, stringify([
-    { id: 'llm-codex-cli', config: zeroConfig },
-    { id: 'agent-default-model', config: { provider: 'v020fake', model: 'parent' } },
-    { insert: [{ id: 'v020-fake-parent-llm', name: parentPlugin }] },
-  ]))
-  const result = runHeadless({ parentTrace, codexTrace, task: 'v020 zero-route tool task', overlay: { ...home, home: home.home, codexHome: home.codexHome, work: home.work, file: overlayFile } })
-  const out = result.stdout.trim().split('\n').filter(Boolean).map(line => { try { return JSON.parse(line) } catch { return undefined } }).filter(Boolean)
-  const call = out.find(event => event.type === 'tool_call' && event.tool === 'subagent_codex_local')
-  const toolError = out.find(event => event.type === 'tool_result' && event.status === 'error')
-  const codex = lines(codexTrace).filter(entry => entry.kind === 'thread-start' || entry.kind === 'turn-start')
-  check(result.status === 0 && call !== undefined && toolError?.error?.code === 'NO_ADAPTER' && codex.length === 0,
-    'zero-route fixed tool stays visible; call returns NO_ADAPTER with zero ordinary turn/start', JSON.stringify({ status: result.status, called: call !== undefined, error: toolError?.error, codexTurns: codex }))
   rmSync(home.home, { recursive: true, force: true })
 }
 
@@ -503,10 +431,10 @@ function sessionSummaries(home) {
   const toolError = out.find(event => event.type === 'tool_result' && event.status === 'error')
   const codex = lines(codexTrace)
   const sessions = sessionSummaries(home.home)
-  check(result.status === 0 && toolError?.error?.code === 'MODEL_UNSUPPORTED'
+  check(result.status === 0 && rejectedModel(toolError, 'is switched off for this route')
     && !codex.some(entry => entry.kind === 'thread-start' || entry.kind === 'turn-start')
     && !sessions.some(entry => entry.preset === 'codex-agent'),
-  'disabled agent model is rejected before child/thread/turn creation', JSON.stringify({ status: result.status, error: toolError?.error, codex, sessions }))
+  'disabled agent model is rejected before child/thread/turn creation', JSON.stringify({ status: result.status, results: out.filter(e => e.type.startsWith('tool')), codex, sessions }))
   rmSync(home.home, { recursive: true, force: true })
 }
 
@@ -566,7 +494,7 @@ function sessionSummaries(home) {
 }
 
 // 6. Missing-registry negative: bundled rows wait for the preset service while the
-// renamed codex-cli-work route still completes a headless task.
+// unified codex-cli route still completes a headless task.
 {
   const home = setupHome()
   const parentTrace = join(home.home, 'parent.jsonl')
@@ -575,7 +503,7 @@ function sessionSummaries(home) {
   const overlayYaml = stringify([
     { id: 'agent-preset-registry', disabled: true },
     { id: 'llm-codex-cli', config: routeConfig(fakeCodexBin) },
-    { id: 'agent-default-model', config: { provider: 'codex-cli-work', model: 'gpt-6.3-astra' } },
+    { id: 'agent-default-model', config: { provider: 'codex-cli', model: 'gpt-6.3-astra' } },
   ])
   writeFileSync(overlayFile, overlayYaml)
   const result = runHeadless({
@@ -604,7 +532,7 @@ function sessionSummaries(home) {
   ]))
   const profileFile = join(home.profile, 'cordis.patch.yml')
   writeFileSync(profileFile, stringify([{ id: 'llm-codex-cli', config: {
-    routes: { 'codex-cli-chat': { displayName: 'Overlay Shield Chat', tools: false, serviceTier: 'default' } },
+    routes: { 'codex-cli-chat': { displayName: 'OpenAI (Codex CLI) · Chat', tools: false, serviceTier: 'default' } },
     codexBin: fakeCodexBin, cwd: null, modelCacheTtlMinutes: 60, idleRecycleMinutes: 60, maxThreads: 32, threadSection: '',
   } }]))
   const before = readFileSync(profileFile)

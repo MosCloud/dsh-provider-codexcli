@@ -30,7 +30,9 @@ function awaitCancellable(promise: Promise<void>, signals: readonly (AbortSignal
   })
 }
 
-/** One session-scoped read method; Gateway enforces the session resource grant. */
+interface TurnRequest extends AgentActivityReadRequest { readonly turn: number }
+
+/** Keep the old session reader for installed clients. The live client reads one key. */
 export class AgentActivityRemote extends TypertRemoteService {
   constructor(
     ctx: Context,
@@ -45,6 +47,17 @@ export class AgentActivityRemote extends TypertRemoteService {
     },
   })
   async read(request: AgentActivityReadRequest, signal?: AbortSignal): Promise<AgentActivityView> {
+    return this.authorized(request, signal)
+  }
+
+  @Remote({ resources: { session: (request: TurnRequest) => request.sessionId as SessionId } })
+  async readTurn(request: TurnRequest, signal?: AbortSignal): Promise<AgentActivityView> {
+    const turn = request?.turn
+    if (!Number.isSafeInteger(turn) || turn < 0) throw new TypeError('codex-cli: invalid activity turn')
+    return this.authorized(request, signal, turn)
+  }
+
+  private async authorized(request: AgentActivityReadRequest, signal?: AbortSignal, turn?: number): Promise<AgentActivityView> {
     signal?.throwIfAborted()
     if (typeof request?.sessionId !== 'string' || request.sessionId.length === 0) {
       throw new TypeError('codex-cli: activity read requires a sessionId')
@@ -66,9 +79,10 @@ export class AgentActivityRemote extends TypertRemoteService {
       // inject, and Cordis rejects direct property access on an uninjected ctx.
       const access = ctx.get?.('remoteAccess') as { allows?: (resource: { kind: 'session'; id: SessionId }) => boolean } | undefined
       if (access === undefined || typeof access.allows !== 'function' || access.allows({ kind: 'session', id: sessionId as SessionId }) !== true) {
-        throw new RemoteError('remote-access/denied', 'remote access: codexCliAgentActivity/read: access denied (policy-failed)', { action: 'codexCliAgentActivity/read', reason: 'policy-failed' })
+        const action = AGENT_ACTIVITY_SERVICE + (turn === undefined ? '/read' : '/readTurn')
+        throw new RemoteError('remote-access/denied', 'remote access: ' + action + ': access denied (policy-failed)', { action, reason: 'policy-failed' })
       }
     }
-    return store.readSession(sessionId)
+    return turn === undefined ? store.readSession(sessionId) : store.readTurn(sessionId, turn)
   }
 }

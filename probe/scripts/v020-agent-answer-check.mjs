@@ -134,7 +134,7 @@ const noAnswerEvents = events => deliveredShape(events).length === 0
 function adapterFor(server, mode, hooks = {}) {
   const runtime = {
     cwd: () => '/tmp', idleRecycleMs: () => 600_000, maxThreads: () => 8, enabledModels: () => [],
-    sessionSurface: () => ({ mode: 'read-only', cwd: '/tmp' }), sessionRole: () => 'subagent',
+    sessionSurface: () => ({ mode: 'read-only', cwd: '/tmp' }), sessionRole: () => mode === 'agent' ? 'subagent' : 'ordinary',
     ensureServer: async () => server, serverStopNotice: () => undefined,
     ...hooks,
   }
@@ -281,7 +281,8 @@ for (const [label, plan] of [
   const chatSeen = []
   const chatSink = { startTurn: x => chatSeen.push(x), step: x => chatSeen.push(x), finishTurn: x => chatSeen.push(x) }
   await run(t => [completed(t, msg('m', 'CHAT', 'final_answer')), done(t)], 'chat', { sessionTurn: () => 1, activity: chatSink })
-  check(chatSeen.length === 0, 'chat mode never calls the activity sink')
+  check(chatSeen.length === 2 && chatSeen[0].turn === 1 && chatSeen[1].state === 'completed',
+    'ordinary turns start and close activity even without steps')
   const throwing = { startTurn() { throw new Error('sink start') }, step() { throw new Error('sink step') }, finishTurn() { throw new Error('sink finish') } }
   const resilient = await run(t => [
     started(t, runningCommand), completed(t, doneCommand), completed(t, msg('m', 'STILL_OK', 'final_answer')), done(t),
@@ -504,7 +505,7 @@ for (const mode of ['chat', 'agent']) {
     ], mode, hooks)
     check(r.error?.code === 'MALFORMED_RESPONSE' && noAnswerEvents(r.events)
       && r.reason === undefined && r.bindings['child-session'] === undefined
-      && (mode === 'chat' ? finishes.length === 0 : finishes.length === 1 && finishes[0] === 'failed'),
+      && (finishes.length === 1 && finishes[0] === 'failed'),
       `B8 ${mode} full terminal conflict fails explicitly without answer/finish/binding${mode === 'agent' ? '/completed activity' : ''}`,
       JSON.stringify({ error: r.error?.code, message: r.error?.message, text: r.text, reason: r.reason, shape: deliveredShape(r.events), binding: r.bindings['child-session'], finishes }))
   }

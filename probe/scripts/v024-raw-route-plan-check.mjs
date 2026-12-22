@@ -1,5 +1,7 @@
 #!/usr/bin/env node
-import { applyRawRouteOps, planRawRouteMigration } from '../../lib/route-migration.js'
+import { applyRawRouteOps, planRawRouteMigration as plan } from '../../lib/route-migration.js'
+// Preserve the v3 snapshot tests; v030-unified-check exercises the current table.
+const planRawRouteMigration = evidence => plan(evidence, 3)
 let failed = 0
 const check = (ok, label, detail = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}${detail === '' ? '' : `  ${detail}`}`); if (!ok) failed += 1 }
 const work = { displayName: 'Work', mode: 'chat', tools: false, serviceTier: 'default' }

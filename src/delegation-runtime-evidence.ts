@@ -15,7 +15,7 @@ export interface RuntimeEntryView {
 export interface ToolObservation { readonly name: string; readonly present: boolean; readonly origin?: unknown }
 export interface SpawnProviderObservation { readonly provider: string; readonly present: boolean }
 export interface PresetObservation { readonly requestedId: string; readonly resolvedId?: string; readonly broken?: boolean | string; readonly error?: string }
-export interface AgentRouteObservation { readonly registered: readonly { readonly provider: string; readonly mode: 'chat' | 'agent' }[]; readonly rejected?: readonly unknown[] }
+export interface AgentRouteObservation { readonly registered: readonly { readonly provider: string; readonly mode: 'chat' | 'agent'; readonly builtin?: true }[]; readonly rejected?: readonly unknown[] }
 export interface DelegationRuntimeEvidenceInput {
   readonly entries: readonly RuntimeEntryView[]
   readonly tool: ToolObservation
@@ -23,7 +23,7 @@ export interface DelegationRuntimeEvidenceInput {
   readonly preset: PresetObservation
   readonly route: AgentRouteObservation | undefined
   readonly catalogEvidence?: { readonly instanceId: string; readonly sourceEpoch: number; readonly snapshotGeneration: number }
-  readonly catalogRegistration?: readonly { readonly provider: string; readonly mode: 'chat' | 'agent' }[]
+  readonly catalogRegistration?: readonly { readonly provider: string; readonly mode: 'chat' | 'agent'; readonly builtin?: true }[]
   readonly beforeToken?: { readonly uid?: string | number | null; readonly fiberGeneration?: string; readonly catalogEvidence?: unknown }
 }
 type Failure = { readonly ok: false; readonly reason: string; readonly configured?: boolean; readonly active?: boolean; readonly registrationVerified: false }
@@ -53,7 +53,7 @@ export function inspectDelegationRuntimeEvidence(input: DelegationRuntimeEvidenc
   // Dynamic expression values must be rejected for fixed business fields.
   const dynamic = (o: unknown) => { if (!isRec(o)) return false; const c = isRec(o['config']) ? o['config'] : o; const a = isRec(c['agentOptions']) ? c['agentOptions'] : c; return ['model', 'reasoningEffort'].some(k => Object.hasOwn(a, k) && typeof a[k] !== 'string') }
   if (dynamic(entry.rawConfig) || dynamic(entry.effectiveConfig)) return configuredFail('dynamic-effective-config-unprovable')
-  if (eff.name !== '@deepseek-ai/dsh-tool-subagent' || eff.provider !== 'spawn' || eff.toolName !== 'subagent_codex_local' || eff.agentPreset !== 'codex-agent' || eff.modelSelection !== false || eff.modelDiscovery !== false || eff.agentProvider !== 'codex-cli-agent') return configuredFail('configured-fixed-row-contract-mismatch')
+  if (eff.name !== '@deepseek-ai/dsh-tool-subagent' || eff.provider !== 'spawn' || eff.toolName !== 'subagent_codex_local' || eff.agentPreset !== 'codex-agent' || eff.modelSelection !== false || eff.modelDiscovery !== false || eff.agentProvider !== 'codex-cli') return configuredFail('configured-fixed-row-contract-mismatch')
   const configured = true
   if (entry.lifecycle !== 'ACTIVE') return configuredFail(`fiber-${entry.lifecycle}-not-active`, { configured })
   if (entry.transitioning === true) return configuredFail('fiber-transition-in-progress', { configured })
@@ -67,7 +67,7 @@ export function inspectDelegationRuntimeEvidence(input: DelegationRuntimeEvidenc
   const route = input.route
   if (route === undefined || !Array.isArray(route.registered)) return configuredFail('route-state-missing', { configured, active })
   if (route.rejected !== undefined && !Array.isArray(route.rejected)) return configuredFail('route-state-invalid', { configured, active })
-  if (!route.registered.some(r => r?.provider === 'codex-cli-agent' && r?.mode === 'agent')) return configuredFail('agent-route-not-registered', { configured, active })
+  if (!route.registered.some(r => r?.provider === 'codex-cli' && r?.mode === 'chat' && r.builtin === true)) return configuredFail('agent-route-not-registered', { configured, active })
   if (input.beforeToken !== undefined) {
     if (input.beforeToken.uid !== undefined && input.beforeToken.uid !== entry.uid) return configuredFail('entry-identity-changed-discard', { configured, active })
     if (input.beforeToken.fiberGeneration !== undefined && input.beforeToken.fiberGeneration !== entry.fiberGeneration) return configuredFail('fiber-generation-changed-discard', { configured, active })

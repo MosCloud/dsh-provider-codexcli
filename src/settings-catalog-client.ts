@@ -15,7 +15,8 @@ export interface RemoteCatalogSnapshot {
   readonly failure?: CatalogRemoteFailure
 }
 export interface RemoteRouteState {
-  readonly registered: readonly { readonly provider: string; readonly displayName: string; readonly mode: 'chat' | 'agent' }[]
+  readonly dedicatedRegistered?: boolean
+  readonly registered: readonly { readonly provider: string; readonly displayName: string; readonly mode: 'chat' | 'agent'; readonly builtin?: true }[]
   readonly rejected: readonly { readonly provider: string; readonly reason: 'reserved-agent-mode' | 'legacy-route-conflict' }[]
 }
 export interface RemoteCatalogView { readonly protocolVersion: 1; readonly snapshot: RemoteCatalogSnapshot; readonly routeState?: RemoteRouteState }
@@ -65,11 +66,12 @@ export function parseRemoteCatalogView(raw: unknown): RemoteCatalogView | undefi
   if (rawRouteState !== undefined) {
     const state = record(rawRouteState)
     if (state === undefined || !Array.isArray(state['registered']) || !Array.isArray(state['rejected'])) return undefined
-    const registered: { provider: string; displayName: string; mode: 'chat' | 'agent' }[] = []
+    const registered: { provider: string; displayName: string; mode: 'chat' | 'agent'; builtin?: true }[] = []
     for (const item of state['registered']) {
       const row = record(item)
       if (row === undefined || !cleanText(row['provider']) || typeof row['displayName'] !== 'string' || row['displayName'].trim().length === 0 || (row['mode'] !== 'chat' && row['mode'] !== 'agent') || registered.some(r => r.provider === row['provider'])) return undefined
-      registered.push({ provider: row['provider'], displayName: row['displayName'], mode: row['mode'] })
+      if (row['builtin'] !== undefined && (row['builtin'] !== true || row['provider'] !== 'codex-cli' || row['mode'] !== 'chat')) return undefined
+      registered.push({ provider: row['provider'], displayName: row['displayName'], mode: row['mode'], ...(row['builtin'] ? { builtin: true } : {}) })
     }
     const rejected: { provider: string; reason: 'reserved-agent-mode' | 'legacy-route-conflict' }[] = []
     const reasons = new Set(['reserved-agent-mode', 'legacy-route-conflict'])
@@ -80,7 +82,9 @@ export function parseRemoteCatalogView(raw: unknown): RemoteCatalogView | undefi
     }
     if (registered.some(r => rejected.some(x => x.provider === r.provider))) return undefined
     if (registered.length !== routes.length || registered.some(r => !routes.some(x => x.provider === r.provider && x.mode === r.mode))) return undefined
-    routeState = { registered, rejected }
+    const dedicatedRegistered = state['dedicatedRegistered']
+    if (dedicatedRegistered !== undefined && typeof dedicatedRegistered !== 'boolean') return undefined
+    routeState = { registered, rejected, ...(dedicatedRegistered === undefined ? {} : { dedicatedRegistered }) }
   }
   return {
     protocolVersion: 1,

@@ -9,6 +9,7 @@ import ts from 'typescript'
 export const DECLARED_CONTRACT = Object.freeze({
   exports: Object.freeze({
     '.': './lib/index.js',
+    './delegation': './lib/delegation.js',
     './locale/*.json': './locale/*.json',
     './icon': './icon.svg',
     './client': './client.js',

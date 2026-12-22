@@ -10,21 +10,49 @@ screen, no API key.
 
 ## Three things to know before installing
 
-**`codex-cli-work` is a model, not an agent.** It has no harness tools. It does have Codex's own
-command tool, which runs under Codex's sandbox at whatever file policy the conversation is
-set to. If you want a model that drives DSH's tools, use a provider route; this one answers,
-and runs commands when the task needs it.
+**Main and child sessions share one model list.** The 0.3.0 personal build ships
+`OpenAI (Codex CLI)` (`codex-cli`). Select a model directly. In a child session the
+adapter retains the delegated role, regardless of how the child was created.
+Both roles can use Codex-native tools, not DSH tools.
 
-The default bundle also provides `codex-cli-agent` for a parent DSH Agent to delegate a
-local Codex CLI child through `subagent_codex_local`. It **does not appear in the ordinary
-model picker, search or `/model`, and publishes no models to the public catalog**; fixed
-delegation still starts it with the configured strict model. The child runs under the
-`codex-agent` tool-free preset and uses Codex-native tools without receiving DSH tools;
-the parent model must itself support DSH tool calls. The child appears in DSH's Subagents
-panel, and completed turns show a collapsible bounded `commandExecution` / `fileChange`
-summary at the turn tail.
+In a main session or a continuable child, use the bottom-right picker to change
+the model or reasoning effort. `/model` selects a model. The picker shows the
+current choice; changing it does not alter an in-flight request. A child's
+choice leaves its parent, siblings and global default alone. For main sessions,
+DSH 0.3.0-rc.4 also tries to save the choice as the default for new sessions.
 
-**Its work happens outside the harness.** Whatever it runs is executed by Codex's own system
+A parent that supports DSH tools can delegate using `subagent_codex_local`.
+The bundled tool uses the `codex-agent` preset. New tasks default to `gpt-6.3-astra`
+and the model’s own effort (Auto), not the parent’s level. Where permitted, pass
+`model` and/or `reasoning_effort` for one task. Model alone means Auto.
+Dedicated delegation rejects new tasks if the model is disabled or the effort is
+unsupported. Ordinary delegation uses its own selection rules. Existing sessions
+keep their selection. If the selected model is disabled, the next request is
+rejected rather than switched to another model. Re-enable it or select an available model.
+
+In **Settings → Codex CLI → Codex delegation**, the Owner can choose the model and
+effort and click **Save pair**. Once marked **Active**, the pair applies to new
+`subagent_codex_local` and `/codex-cli` tasks without restarting. On a conflict or
+uncertain save, click **Reload** before editing again. If saved but not confirmed
+active, restart DSH and check again. Save a different available pair before
+disabling the dedicated default. The last available model is protected separately.
+
+**From an OpenAI (Codex CLI) main session, you can submit a task without switching models:**
+
+```text
+/codex-cli Review the current branch
+/codex-cli --effort auto --label "Test review" -- Check coverage of failure paths
+/delegate --provider PROVIDER_ID --model MODEL_ID -- Review the proposed design
+```
+
+The first two use the dedicated tool. For the third, substitute another authorized
+provider and model; native local delegation and model selection must be enabled.
+These are user commands subject to DSH tool policy, not autonomous model calls.
+The title (by default the first task line) accompanies results in the parent context.
+**Accepted does not mean completed.** After a disconnect, check the children before
+resubmitting. See [commands and approvals](docs/DETAIL.md#dispatching-from-a-codex-main-session).
+
+**Codex-native tools run outside the harness.** They execute in Codex's own system
 sandbox. It does not pass through harness approvals, and DSH's log records the answer rather
 than what ran. What the model reads travels to the model provider with the conversation.
 
@@ -41,8 +69,8 @@ read and write any file this process can, `~/.codex/auth.json` included.
 
 ### Choose the installation path and know the dependencies
 
-- **Bundle (recommended, full installation):** enable the packaged bundle through the DSH plugin manager. It supplies Work, Agent, presets and fixed tools without hand-written patch entries or a manual checkout symlink.
-- **Manual path (Work only):** use the profile `node_modules` symlink and the hand-written patch below. This suits deployments enabling only `codex-cli-work` without Agent, activity summaries or fixed delegation.
+- **Bundle (recommended):** enable it in the DSH plugin manager to install the provider, child preset and fixed tool.
+- **Manual (provider only):** use the profile `node_modules` symlink and the patch below. This does not install the preset or the fixed tool.
 
 Self-check/development dependencies: Node.js and npm (build, TypeScript, offline probes); `zstd` (some session/Agent integration probes decompress logs); `sqlite3` (some real-CLI probes read thread databases); and an installed, logged-in Codex CLI with account entitlement (only real turns need it). Locate DSH with `DSH_BIN` or `DSH_INSTALL_DIR`; probes fail clearly when a required tool or host integration is missing. Native Windows and Linux host support is **NOT RUN (unverified)**; offline Node gates can run on a platform but do not establish native-platform support.
 
@@ -66,7 +94,7 @@ npm ci --include=peer --no-audit --no-fund --registry=https://registry.npmmirror
 
 If you still use an older lockfile whose `resolved` entries point at `registry.npmmirror.com`, add `--replace-registry-host=registry.npmmirror.com` once to map those mirror hosts to the current default registry. Do not change global npm configuration for this.
 
-**Manual Work-only path:**
+**Manual provider installation:**
 
 1. Make the checkout reachable from the profile:
 
@@ -82,20 +110,20 @@ If you still use an older lockfile whose `resolved` entries point at `registry.n
        - id: llm-codex-cli
          name: dsh-provider-codexcli
          config:
-           routeDefaultsVersion: 3
-           disabledDefaultRoutes:
-             - codex-cli-agent
+           routeDefaultsVersion: 4
            routes:
-             codex-cli-work:
-               displayName: OpenAI (Codex CLI) · Work
+             codex-cli:
+               displayName: OpenAI (Codex CLI)
+               mode: chat
+               tools: false
+               serviceTier: default
    ```
 
-In v0.2.2 a profile without `routes` first initializes the canonical Work + Agent table and then applies `disabledDefaultRoutes`; the example uses marker 3 and disables Agent to run only `codex-cli-work`, with no activity storage/Remote. Explicit empty `routes: {}` stays empty (legacy v1/v2 rules remain) and can load.
-
-**The Bundle path** needs neither that manual link nor the patch: enable the packaged bundle in the DSH plugin manager and it supplies Work + Agent, presets and fixed tools. Do not also add the manual patch. The real leak risk is two entries sharing one adapter/runtime state, not the raw count of an ID in a file: a legal `insert` + `override` can show two occurrences of the same ID, two IDs can collide on one provider, and two inserts do not automatically register two providers. Diagnose installation from raw YAML layers, the effective provider table, tool rows and presets — not a `grep` count, not an empty Agent public catalogue, and not whether the CLI merely started.
+**Do not install both ways.** The bundle needs neither the manual link nor the patch.
+Check the actual provider, preset and tool registrations rather than counting IDs in YAML.
 
 Open the plugin's settings: it should show the **Codex CLI** page in the Flat Ledger layout.
-The route configuration area lists the Work/Agent rows present in the profile and marks
+The route configuration area lists the routes present in the profile and marks
 them as configured; that means the settings snapshot contains the entry, **not that the
 route is registered or healthy at runtime**. When a trusted live owner catalogue view is
 available (complete `ready` evidence and a writable snapshot), the Models area shows the real
@@ -118,9 +146,7 @@ Mixed-version risk remains open until controlled cutover.
 
 ## Settings the panel shows
 
-`codexBin`, the model switches and the **third-party profile prompt injection** switch. Clearing the CLI field (or whitespace) commits explicit `codexBin=""` (use PATH); below the input, the current state offers “Restore base value” or “Try restoring inheritance”, which sends `unset codexBin` and differs from an explicit empty string. rc.4 resolves `unset` to the current base value and deletes the override only when the whole plugin config equals the base: with sibling overrides (for example an explicit `models` list) the Host keeps an explicit `codexBin` (or explicit `null`) equal to the current base. The page shows four states: inherited (uses the upper-layer setting and follows path changes automatically; no restore action without a draft), matches the upper-layer path but will not follow changes (action “Try restoring inheritance”), custom path (action “Restore base value”), and source temporarily unknown (never claims inheritance; keeps available restore action). Success is shown only after actual readback; when an explicit base value remains it says “The base path was restored, but this path is still stored explicitly and won't follow later upper-layer changes.” An unsaved draft offers “Cancel edit”, which discards it locally without writing; clicking restore also suppresses that blur commit and sends only `unset`, never first saving the draft being abandoned. The working directory, catalogue cache, idle re-attach window and thread-pool ceiling live in the configuration file, because a reader would not want to change them.
-working directory, catalogue cache, idle re-attach window and thread-pool ceiling live in
-the configuration file, because a reader would not want to change them.
+In addition to the separately saved delegation pair, the panel offers `codexBin`, the model switches and the **third-party profile prompt injection** switch. Clearing the CLI field (or whitespace) commits explicit `codexBin=""` (use PATH); below the input, the current state offers “Restore base value” or “Try restoring inheritance”, which sends `unset codexBin` and differs from an explicit empty string. rc.4 resolves `unset` to the current base value and deletes the override only when the whole plugin config equals the base: with sibling overrides (for example an explicit `models` list) the Host keeps an explicit `codexBin` (or explicit `null`) equal to the current base. The page shows four states: inherited (uses the upper-layer setting and follows path changes automatically; no restore action without a draft), matches the upper-layer path but will not follow changes (action “Try restoring inheritance”), custom path (action “Restore base value”), and source temporarily unknown (never claims inheritance; keeps available restore action). Success is shown only after actual readback; when an explicit base value remains it says “The base path was restored, but this path is still stored explicitly and won't follow later upper-layer changes.” An unsaved draft offers “Cancel edit”, which discards it locally without writing; clicking restore also suppresses that blur commit and sends only `unset`, never first saving the draft being abandoned. The working directory, catalogue cache, idle re-attach window and thread-pool ceiling live in the configuration file, because a reader would not want to change them.
 
 **Current model editing (06c/8R-B) conditions.**
 
@@ -135,13 +161,13 @@ Old pages can still call generic mutate; controlled cutover remains an open rele
 
 Existing new or legacy browser markers are read-only history: only when the effective settings are an explicit `[]` (All) and the recorded prior scope is non-empty does the page show a notice naming the current All scope and the recorded `[ids]`. The notice says this is history and cannot prove All was a mistake; it does not automatically restore, lock model display, or delete/overwrite a marker. Only an explicit “Restore to `[ids]`” click submits: it binds the seen revision, connection/session generation, token, marker content and target list, then re-reads and re-checks inside the exclusive write lane. If settings are still writable explicit `[]` and the marker is unchanged it writes `set models` once, never `refreshToken`. Conflict, unknown acknowledgement, disconnect or any change cancels that confirmation and only re-reads; it never retries against a newer revision. Marker cleanup is not automatic even after success; a non-empty scope hides the hint. Unset/inherited or unknown-origin `[]`, corrupt/completed tombstone, token mismatch or an empty recorded prior scope offer no restore action. `[]` without a marker is never assumed to be an incident.
 
-An old page can still call generic mutate/lift, so mixed-version risk remains open. Controlled cutover remains the 8R-C2 release gate (currently OPEN/BLOCKED). Model read-only conditions are listed above and do not depend on Web Locks or browser storage.
+An old page can still call generic mutate/lift, so mixed-version risk remains open. This still blocks public release (33B / 8R-C2). The personal build supports a single user switching versions with DSH stopped, not mixed clients. Model read-only conditions are listed above and do not depend on Web Locks or browser storage.
 
 The page supports light/dark themes, keyboard and screen readers (native button `role=switch`,
 persistent polite/assertive live regions), long list collapse (over 12 shows 8; toggling does
 not collapse it again), and 720/430 px narrow layouts.
 
-The page header shows the current plugin version (for example `v0.2.3`), identifying the
+The page header shows the current plugin version (for example `v0.3.0`), identifying the
 loaded client build rather than the DSH or Codex CLI version. The value is synced from
 `package.json` into the client by `npm run build`.
 
@@ -184,40 +210,48 @@ restore/resume or pre-retirement readback actually verifies and finds a mismatch
 
 Valid persisted bindings no longer expire on idle age (09a policy A): restart verifies and attempts to reuse existing threads, while old inactive history stays inert and is never auto-revived; metadata grows with session count and explicit cleanup is a separate future feature.
 
-`codex-cli-agent` accepts only DSH subagent sessions for ordinary requests (ordinary and
-sessionless requests are rejected before RPC); auxiliary purposes remain ephemeral. The
-agent model must be present and enabled in the Codex catalog; `gpt-6.3-astra` is the
-explicit configurable default. Agent mode aggregates agentMessages by item ID and delivers
-one determined final answer only after successful terminal completion (prefer
-`final_answer`, else the last non-commentary; commentary-only is an error). DSH automatic
-retry is declared as zero on every route (Work and Agent) so native tool side effects are not
-replayed; a post-dispatch failure asks the reader to check changes before retrying, while an
-explicit retry remains a new user operation and CLI in-turn retry frames are unaffected.
-Cancellation is best-effort and does not roll back executed changes. The `codex-cli-work` route (formerly `codex-cli-chat`) uses strict 17B progress isolation: agentMessage itemId/phase/completed evidence is buffered and one selected final body is published only after a successful terminal (first text may arrive only at turn completion), recognized commentary never enters the answer, an explicit empty completed snapshot never revives deltas, and failed/cancelled turns deliver no partial answer or binding; a lone delta-only legacy item without a completed record remains a post-terminal compatibility exception. Because Agent publishes no
-public model catalog, a continuable child can no longer pick a different model from the
-selector menu; its current model label may appear as a prompt to choose. Fixed delegation,
-follow-up, stop and activity summaries do not depend on that menu.
+The built-in provider requires an exact, enabled model and supported reasoning effort.
+Refresh an unverifiable catalogue; the plugin will not pick a different model.
+Both roles deliver one answer only after a successful terminal turn, excluding commentary.
+Children prefer a completed `final_answer`, otherwise the last completed non-commentary
+answer. Ordinary sessions retain compatibility with one legacy delta-only item.
+Failure or cancellation never publishes a partial answer. Provider retries are disabled:
+cancellation does not roll back actions. Check the workspace before retrying manually.
 
 Native steps persist only bounded safe summaries (executable name, file-change count,
 state/time and omitted count; no full arguments, output, patches, paths or reasoning) in
 the plugin's own `storageDomain`, never DSH session events, with per-turn limits of 50
 steps / 256 characters / 64 KiB. A session-resource-authorized read-only Remote serves the
-client, which renders a collapsible `conversation.chat.turnTail` for completed child turns.
-Store/read failures degrade display only and never affect the final answer, binding or
-session recovery. Profiles without a preset registry keep `codex-cli-work` usable while
-the optional agent rows wait for the registry.
-The v0.2.2 v3 migration renames the legacy `codex-cli-chat` route to `codex-cli-work`
-(rather than adding a new route): the old default label becomes Work, custom labels and
-fields are preserved, disabled entries using the old id are remapped, and the marker is
-written back; a second start is idempotent. Routes the user removed are not resurrected,
-and dual-key conflicts or an explicit conflict on the reserved Agent id are reported or
-refused without overwriting settings. This development release does not migrate historical
-OpenAI primary/subagent sessions, old model selections or reasoning levels;
-`!!js`-dynamic route maps or disabled lists that cannot be converted losslessly warn and
-skip persistence. To remain Work-only, set `disabledDefaultRoutes: [codex-cli-agent]` in
-the profile. An explicit route with the same id always wins over its built-in default.
-This opt-out controls route registration only; it does not automatically unload a separately
-loaded delegation-tool row.
+client. Main and child sessions each show elapsed time and safe step labels above the
+input, with concurrent steps on separate lines. Progress follows the latest execution
+if you steer a running turn. At turn close, the live display disappears and the last
+execution retains one collapsible summary if it had steps. This is not
+token streaming. Store/read failures affect neither delivery nor binding or recovery.
+The provider remains usable without the preset service.
+
+**Upgrading.** Missing `routes` inherits the bundle; an explicit empty map stays empty.
+Exact v1 Chat, v2 Chat + Agent and v3 Work + Agent factory tables merge into v4
+`codex-cli`, preserving unrelated custom rows. This includes stock Work rows
+without `mode` produced by older Chat upgrades. Expressions in unrelated fields
+such as `cwd` prevent automatic writes but do not disable verified built-ins.
+Dynamic routing, partial tables or opt-outs, customized or colliding IDs and
+conflicts are not forcibly merged.
+
+1. Let running tasks finish, stop DSH instances sharing the profile and close old
+   clients. Back up the old plugin and profile configuration, including
+   `codex-cli-delegation.json` if present, custom routes and tool overrides. An old Owner page could reconnect and still write
+   shared settings; refreshing one page is not a cutover guarantee.
+2. Give a conflicting custom provider a distinct ID, review the v4 example above,
+   update the plugin and restart. Review disabled or customized legacy tools;
+   confirm the factory selection before removing any overrides.
+3. Check the registered route, shared model range and dedicated pair in Settings.
+   Correct any mismatch before dispatching.
+   Migration does not rewrite sessions, bindings or global selections. Reselect
+   the model and effort in DSH if an old ID is missing, and check delegation allowlists.
+
+**Rollback:** stop the new instance and restore the matching old plugin and
+pre-upgrade configuration together. Do not rely on a reverse migration from v4.
+Keep sessions, bindings and Codex threads. Check accepted tasks before resubmitting.
 
 Normal chat projects DSH-injected context by structure: unavailable DSH tool, CUA, PTC and
 skill-catalog instructions are omitted, while real tasks, subagent identity/reporting duties,

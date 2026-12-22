@@ -78,7 +78,7 @@ const ctx = {
       mountedContributions.push(value)
       if (value?.descriptors?.some(d => d?.namespace === 'codexCliAgentActivity')) {
         ctx.remote.codexCliAgentActivity = {
-          read: async (request, signal) => {
+          readTurn: async (request, signal) => {
             remoteCalls.push({ request, hasSignal: signal !== undefined })
             return remoteRead(request, signal)
           },
@@ -104,10 +104,10 @@ const catalogContribution = catalogContributions[0]
 const descriptor = activityContribution?.descriptors?.[0]
 const catalogDescriptor = catalogContribution?.descriptors?.[0]
 check(activityContributions.length === 1 && activityContribution?.descriptors?.length === 1
-  && descriptor?.namespace === 'codexCliAgentActivity' && descriptor?.method === 'read' && descriptor?.invocation?.kind === 'direct'
+  && descriptor?.namespace === 'codexCliAgentActivity' && descriptor?.method === 'readTurn' && descriptor?.invocation?.kind === 'direct'
   && descriptor?.cancellation?.parameter === 'signal' && descriptor?.parameters?.length === 1 && descriptor?.parameters?.[0]?.wire === 'request'
   && descriptor?.parameters?.[0]?.codec?.mode === 'strict' && descriptor?.result?.mode === 'strict',
-'client mounts one strict, cancellable session-read descriptor', JSON.stringify({ package: activityContribution?.package, descriptor }))
+'client mounts one strict, cancellable single-turn descriptor', JSON.stringify({ package: activityContribution?.package, descriptor }))
 check(catalogContributions.length === 1 && catalogContribution?.descriptors?.length === 1
   && catalogDescriptor?.namespace === 'codexCliCatalog' && catalogDescriptor?.method === 'read' && catalogDescriptor?.invocation?.kind === 'direct'
   && catalogDescriptor?.cancellation?.parameter === 'signal' && Array.isArray(catalogDescriptor?.parameters) && catalogDescriptor.parameters.length === 0
@@ -157,7 +157,7 @@ function findType(node, type, out = []) {
   return out
 }
 const inject = tail.options.inject()
-const t = inject.t
+const t = key => key === 'activityFiles' ? '{n} file changed' : inject.t(key)
 const props = (sessionId, turn, extra = {}) => {
   const { origin = 'subagent', ...rest } = extra
   return {
@@ -174,7 +174,7 @@ remoteRead = async () => ({ ok: false, error: { code: 'gateway/internal', messag
   runner.render(props('s-unavailable', { turn: 1, status: 'closed' }))
   await flush()
   const tree = runner.render(props('s-unavailable', { turn: 1, status: 'closed' }))
-  check(texts(tree).join(' ').includes('agentStepsUnavailable'), 'failed host read degrades to an unavailable message')
+  check(tree === null, 'failed historical read leaves the native answer alone')
   runner.dispose()
 }
 
@@ -236,9 +236,10 @@ remoteRead = async () => ({ ok: false, error: {} })
   let requested = false
   remoteRead = async () => { requested = true; return { ok: true, value: { available: true, turns: [] } } }
   const runner = new Runner(tail.component)
-  const tree = runner.render(props('ordinary-chat', { turn: 1, status: 'closed' }, { origin: 'ordinary' }))
+  const main = props('ordinary-chat', { turn: 1, status: 'closed' }, { origin: 'ordinary' })
+  runner.render(main)
   await flush()
-  check(tree === null && requested === false, 'ordinary chat turns never call the agent activity RPC')
+  check(runner.render(main) === null && requested && remoteCalls.at(-1).request.turn === 1, 'ordinary chat also requests just its own turn; no record means no summary')
   runner.dispose()
 }
 
@@ -265,13 +266,15 @@ remoteRead = async () => ({ ok: false, error: {} })
   const aOpen = runner.render(props('s-A', { turn: 1, status: 'closed' }))
   check(texts(aOpen).join(' ').includes('A_COMMAND'), 'session A displays its own activity')
   const stale = runner.render(props('s-B', { turn: 1, status: 'closed' }))
-  check(stale === null, 'switching Session hides the previous session summary while loading')
+  check(findType(stale, 'button').length === 0 && !texts(stale).join('').includes('A_COMMAND'), 'switching Session hides the previous session summary while loading')
   await flush()
   resolvers.get('s-B')()
   await flush()
   const bTree = runner.render(props('s-B', { turn: 1, status: 'closed' }))
   const bText = texts(bTree).join(' ')
-  check(bText.includes('B_COMMAND') && !bText.includes('A_COMMAND'), 'session B shows only its own loaded activity')
+  check(!bText.includes('A_COMMAND') && findType(bTree,'button')[0]?.props['aria-expanded'] === false, 'session B starts collapsed')
+  findType(bTree,'button')[0].props.onClick()
+  check(texts(runner.render(props('s-B', { turn: 1, status: 'closed' }))).join(' ').includes('B_COMMAND'), 'session B shows only its own loaded activity')
   runner.dispose()
 }
 
@@ -300,57 +303,62 @@ remoteRead = async () => ({ ok: false, error: {} })
   check(afterNewTurn === 2, 'a newer completed turn refreshes the session activity once', JSON.stringify({ calls: afterNewTurn }))
 }
 
-// A running snapshot cached while reading an earlier turn must not suppress the
-// newly completed turn's refresh.
-{
+// A live sample can also see a completed execution before a steer in the same turn.
+for (const state of ['running', 'completed']) {
   let calls = 0
-  remoteRead = async (request) => {
-    calls += 1
-    const turn1 = { ...SECRET_RECORD, sessionId: 's-running-cache', turn: 1, state: 'completed', steps: [
-      { id: 'one', kind: 'command', label: 'FIRST', state: 'completed', startedAt: 1, completedAt: 2 },
-    ], omittedSteps: 0 }
-    const turn2 = calls === 1
-      ? { ...SECRET_RECORD, sessionId: 's-running-cache', turn: 2, state: 'running', steps: [], completedAt: undefined, omittedSteps: 0 }
-      : { ...SECRET_RECORD, sessionId: 's-running-cache', turn: 2, state: 'completed', steps: [
-        { id: 'two', kind: 'command', label: 'SECOND', state: 'completed', startedAt: 3, completedAt: 4 },
-      ], omittedSteps: 0 }
-    return { ok: true, value: { available: true, turns: [turn1, turn2] } }
+  remoteRead = async request => {
+    calls++
+    const row = { ...SECRET_RECORD, ...request, state: calls === 1 ? state : 'completed' }
+    return { ok: true, value: { available: true, turns: [row] } }
   }
-  const first = new Runner(tail.component)
-  first.render(props('s-running-cache', { turn: 1, status: 'closed' }))
+  const key = { sessionId: 's-cache-' + state, turn: 2 }
+  await inject.readActivity(key, new AbortController().signal, true)
+  const runner = new Runner(tail.component)
+  const input = props(key.sessionId, { turn: key.turn, status: 'closed' })
+  runner.render(input)
   await flush()
-  const firstTree = first.render(props('s-running-cache', { turn: 1, status: 'closed' }))
-  check(texts(firstTree).join(' ').includes('1 · turnStateCompleted') && calls === 1,
-    'first completed turn reads a snapshot that still contains a running next turn')
-  const second = new Runner(tail.component)
-  second.render(props('s-running-cache', { turn: 2, status: 'closed' }))
-  await flush()
-  const secondTree = second.render(props('s-running-cache', { turn: 2, status: 'closed' }))
-  check(calls === 2 && secondTree !== null && texts(secondTree).join(' ').includes('1 · turnStateCompleted'),
-    'completed next turn ignores cached running record and refreshes once', JSON.stringify({ calls, text: texts(secondTree).join(' ') }))
-  first.dispose(); second.dispose()
+  check(calls === 2 && texts(runner.render(input)).join(' ').includes('turnStateCompleted'),
+    'closed turn refreshes once after a live ' + state + ' snapshot')
+  runner.dispose()
 }
 
-// Concurrent ascending turn tails share one full-session read.
+// Different turn keys in one Session serialize; a different Session is independent.
+{
+  const starts = []
+  const release = []
+  remoteRead = request => new Promise(resolve => {
+    starts.push(request.sessionId + ':' + request.turn)
+    release.push(() => resolve({ ok: true, value: { available: true, turns: [] } }))
+  })
+  const read = (sessionId, turn) => inject.readActivity({ sessionId, turn }, new AbortController().signal)
+  const work = Promise.all([read('serial', 1), read('serial', 2), read('other', 1)])
+  await flush()
+  check(starts.join(',') === 'serial:1,other:1', 'one in-flight read per session, independent sessions do not block')
+  release[0](); release[1]()
+  await flush()
+  check(starts.length === 3 && starts[2] === 'serial:2', 'second key starts after first read settles')
+  release[2]()
+  await work
+}
+
+// Concurrent consumers of one turn share one single-turn read.
 {
   let calls = 0
   let release
   remoteRead = () => {
     calls += 1
     return new Promise(resolve => { release = () => resolve({
-      ok: true, value: { available: true, turns: Array.from({ length: 12 }, (_, i) => ({
-        ...SECRET_RECORD, sessionId: 's-concurrent', turn: i + 1,
-      })) },
+      ok: true, value: { available: true, turns: [{ ...SECRET_RECORD, sessionId: 's-concurrent', turn: 1 }] },
     }) })
   }
   const runners = Array.from({ length: 12 }, () => new Runner(tail.component))
-  runners.forEach((runner, i) => runner.render(props('s-concurrent', { turn: i + 1, status: 'closed' })))
+  runners.forEach(runner => runner.render(props('s-concurrent', { turn: 1, status: 'closed' })))
   await flush()
   release()
   await flush()
-  check(calls === 1, '12 concurrent ascending turn tails issue one session read', JSON.stringify({ calls }))
-  const rendered = runners.map((runner, i) => runner.render(props('s-concurrent', { turn: i + 1, status: 'closed' })))
-  check(rendered.every(tree => tree !== null), 'all concurrent turn tails receive the shared result')
+  check(calls === 1, '12 concurrent same-key consumers issue one turn read', JSON.stringify({ calls }))
+  const rendered = runners.map(runner => runner.render(props('s-concurrent', { turn: 1, status: 'closed' })))
+  check(rendered.every(tree => findType(tree, 'button').length === 1), 'all concurrent turn tails receive the shared result')
   runners.forEach(runner => runner.dispose())
 }
 
@@ -393,8 +401,8 @@ remoteRead = async () => ({ ok: false, error: {} })
   check(signalSeen.signal.aborted === true, 'unmount aborts the pending activity read')
 }
 
-check(remoteCalls.length > 0 && remoteCalls.every(call => call.hasSignal === true),
-  'all client reads pass a cancellation signal')
+check(remoteCalls.length > 0 && remoteCalls.every(call => call.hasSignal === true && Number.isSafeInteger(call.request.turn)),
+  'all client reads specify a turn and pass a cancellation signal')
 
 // Real Cordis + real Client Gateway: dynamically mounted namespace must be read
 // through ctx.inject, and the actual client method issues /api RPC with args.
@@ -435,14 +443,15 @@ check(remoteCalls.length > 0 && remoteCalls.every(call => call.hasSignal === tru
   const realInject = realTail?.options.inject?.()
   const realRead = realInject?.readActivity
     ? await Promise.race([
-      realInject.readActivity({ sessionId: 'real-session' }, new AbortController().signal),
+      realInject.readActivity({ sessionId: 'real-session', turn: 1 }, new AbortController().signal),
       new Promise(resolve => setTimeout(() => resolve({ ok: false, error: { message: 'timeout' } }), 500)),
     ])
     : undefined
   check(realRead?.ok === true && realRead.value?.turns?.[0]?.sessionId === 'real-session',
     'real Cordis client reads through the injected dynamically-mounted namespace', JSON.stringify(realRead))
   check(rpcCalls.length === 1 && rpcCalls[0].path === '/api'
-    && rpcCalls[0].endpoint === 'codexCliAgentActivity/read'
+    && rpcCalls[0].endpoint === 'codexCliAgentActivity/readTurn'
+    && rpcCalls[0].payload?.args?.request?.turn === 1
     && rpcCalls[0].payload?.args?.request?.sessionId === 'real-session' && rpcCalls[0].hasSignal === true,
   'mounted client method sends the expected scoped /api request', JSON.stringify(rpcCalls))
   await realCtx.dispose?.()

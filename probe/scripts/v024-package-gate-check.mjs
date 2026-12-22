@@ -57,6 +57,8 @@ try {
     ['tampered client PLUGIN_VERSION', 'client-version-mismatch', f => f.set('client.js', f.get('client.js').toString().replace(`PLUGIN_VERSION = '${version}'`, "PLUGIN_VERSION = '9.9.9'"))],
     ['package version drift', 'version-mismatch', f => { const p = JSON.parse(f.get('package.json')); p.version = '9.9.9'; f.set('package.json', JSON.stringify(p)) }],
     ['wrong exports target', 'exports-target', f => { const p = JSON.parse(f.get('package.json')); p.exports['./client'] = './lib/index.js'; f.set('package.json', JSON.stringify(p)) }],
+    ['missing dedicated tool export', 'exports-keys', f => { const p = JSON.parse(f.get('package.json')); delete p.exports['./delegation']; f.set('package.json', JSON.stringify(p)) }],
+    ['wrong dedicated tool export', 'exports-target', f => { const p = JSON.parse(f.get('package.json')); p.exports['./delegation'] = './lib/index.js'; f.set('package.json', JSON.stringify(p)) }],
     ['wrong patch target', 'patch-target', f => { const p = JSON.parse(f.get('package.json')); p.dsh.bundle.patch = './icon.svg'; f.set('package.json', JSON.stringify(p)) }],
     ['removed maintenance command', 'removed-command', f => { const p = JSON.parse(f.get('package.json')); p.scripts['purge-probe-threads'] = 'node x'; f.set('package.json', JSON.stringify(p)) }],
     ['entry static import broken', 'relative-import-missing', f => f.set('lib/index.js', "import './missing-helper.js'\n" + f.get('lib/index.js').toString())],

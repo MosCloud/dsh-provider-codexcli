@@ -153,7 +153,7 @@ const arms = [
   { id: 'custom-chat-disconnect', mode: 'disconnect', expectedTurns: 1, expectedActions: 1, expectedStatus: 1, expectedFinal: '', expectedCode: 'TRANSPORT', hint: true,
     configExtra: { routes: { 'my-custom-chat': { displayName: 'My custom chat', mode: 'chat', tools: false, serviceTier: 'default' } } }, provider: 'my-custom-chat' },
   { id: 'omitted-mode-disconnect', mode: 'disconnect', expectedTurns: 1, expectedActions: 1, expectedStatus: 1, expectedFinal: '', expectedCode: 'TRANSPORT', hint: true,
-    configExtra: { routes: { 'codex-cli-work': { displayName: 'Work only', tools: false, serviceTier: 'default' } } } },
+    provider: 'codex-cli-work', configExtra: { routes: { 'codex-cli-work': { displayName: 'Work only', tools: false, serviceTier: 'default' } } } },
 ]
 for (const arm of arms) {
   const home = setupHome()
@@ -162,7 +162,7 @@ for (const arm of arms) {
   const overlayFile = join(home.home, 'overlay.yml')
   writeFileSync(overlayFile, stringify([
     { id: 'llm-codex-cli', config: routeConfig(fakeCodexBin, arm.configExtra ?? {}) },
-    { id: 'agent-default-model', config: { provider: arm.provider ?? 'codex-cli-work', model: 'gpt-6.3-astra' } },
+    { id: 'agent-default-model', config: { provider: arm.provider ?? 'codex-cli', model: 'gpt-6.3-astra' } },
   ]))
   const result = runHeadless({
     overlay: { ...home, home: home.home, codexHome: home.codexHome, work: home.work, file: overlayFile, codexTrace },

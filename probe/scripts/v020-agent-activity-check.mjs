@@ -196,6 +196,7 @@ const remoteCtx = new Context()
 const remoteStore = {
   flush: async () => {},
   readSession: id => { calls.push(id); return { available: true, turns: [{ sessionId: id }] } },
+  readTurn: (sessionId, turn) => ({ available: true, turns: [{ sessionId, turn }] }),
 }
 const remote = new AgentActivityRemote(remoteCtx, () => remoteStore)
 const read = await remote.read({ sessionId: 'session-a' })
@@ -255,7 +256,7 @@ check(noPolicyCode === 'remote-access/denied', 'Gateway denies guest after polic
   const pluginAccess = pluginHost.get('remoteAccess')
   const removePluginPolicy = pluginAccess.registerPolicy('plugin_guest', {
     bindings: () => [{
-      role: { name: 'activity-reader', resource: 'session', actions: ['codexCliAgentActivity/read'] },
+      role: { name: 'activity-reader', resource: 'session', actions: ['codexCliAgentActivity/read', 'codexCliAgentActivity/readTurn'] },
       resource: { kind: 'session', id: 'session-a' },
     }],
   })
@@ -279,6 +280,15 @@ check(noPolicyCode === 'remote-access/denied', 'Gateway denies guest after polic
   let pluginDenied
   try { await invokePluginRead(pluginPeer('plugin-guest-denied', { kind: 'plugin_guest' }), 'session-b') } catch (error) { pluginDenied = error?.code }
   check(pluginDenied === 'remote-access/denied', 'Gateway still denies an unbound session from an uninjected plugin Context', String(pluginDenied))
+  const single = (sessionId, turn) => pluginGateway.invoke({
+    namespace: 'codexCliAgentActivity', method: 'readTurn', args: { request: { sessionId, turn } },
+    peer: pluginPeer('guest-turn', { kind: 'plugin_guest' }),
+  })
+  const view = await single('session-a', 7)
+  check(view.turns.length === 1 && view.turns[0].turn === 7, 'plugin Gateway returns just the authorized turn')
+  const denied = await single('session-b', 7).catch(e => e.code)
+  check(denied === 'remote-access/denied', 'readTurn rejects another session')
+  check(await single('session-a', -1).then(() => false, () => true), 'readTurn rejects negative turn')
   removePluginPolicy()
 }
 

@@ -1,0 +1,131 @@
+/** Grammar for human commands and a derived, per-Session index of their notifications. */
+import type { Session, SessionLogOffset } from '@deepseek-ai/dsh-session'
+
+export type Command = 'codex-cli' | 'delegate'
+export const example = {
+  'codex-cli': '/codex-cli [--model ID] [--effort auto] [--label "标题"] -- 任务',
+  delegate: '/delegate --provider ID --model ID [--effort auto] [--label "标题"] -- 任务',
+}
+export function validName(name: string) {
+  return /^[a-z][a-z0-9-]{0,31}$/u.test(name) && name !== 'lead'
+}
+
+function title(value: string) {
+  const chars = Array.from(value.trim().replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, ' '))
+  return chars.length <= 64 ? chars.join('') : chars.slice(0, 63).join('') + '…'
+}
+
+export function parseTask(command: Command, raw: string) {
+  const invalid = (): never => { throw new Error('用法：' + example[command]) }
+  const fields: { model?: string; provider?: string; effort?: string; label?: string } = {}
+  // Drop exactly one separator. Never tokenize or normalize the body.
+  let prompt = raw.replace(/^(?:\r\n|\s)/u, '')
+  let head = prompt.trimStart()
+  if (head.startsWith('使用模型')) {
+    const match = /^使用模型[ \t]+([^、\r\n]+?)(?:、推理强度[ \t]+(\S+))?[ \t]+--(?:\r\n|\s)/u.exec(head)
+    if (!match || command !== 'codex-cli' || /(?:^|\s)--/.test(match[1])) return invalid()
+    fields.model = match[1].trim()
+    if (!fields.model) return invalid()
+    if (match[2]) fields.effort = match[2]
+    prompt = head.slice(match[0].length)
+  } else if (head.startsWith('--')) {
+    while (!/^--\s/u.test(head)) {
+      const flag = /^--(provider|model|effort|label)\s+(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s'"]+))\s+/u.exec(head)
+      if (!flag) return invalid()
+      const key = flag[1] as keyof typeof fields
+      const value = flag[2] ?? flag[3] ?? flag[4]
+      if (Object.hasOwn(fields, key) || value.startsWith('--') || !value.trim()
+        || value !== value.trim() || /\p{Cc}/u.test(value)) return invalid()
+      fields[key] = value
+      head = head.slice(flag[0].length)
+    }
+    prompt = head.replace(/^--(?:\r\n|\s)/u, '')
+  }
+  if (command === 'delegate' ? !fields.provider || fields.provider === 'codex-cli' || !fields.model : fields.provider) return invalid()
+  const first = prompt.trimStart().split(/[\r\n\u2028\u2029]/u, 1)[0]
+  if (!first) return invalid()
+  const label = title(fields.label ?? first)
+  if (!label.trim()) return invalid()
+  return { ...fields, prompt, label }
+}
+
+export function exactModel(input: string, models: readonly { id: string; name?: string }[]) {
+  const ids = models.filter(m => m.id === input)
+  const matches = ids.length ? ids : models.filter(m => m.name === input)
+  if (matches.length !== 1) throw new Error('模型不可用或名称不唯一，请指定完整模型 ID。')
+  return matches[0].id
+}
+
+interface Task { name: string; label: string; child: string }
+interface Notice { child: string; kind: string; seq: number; stop?: string }
+
+/** No second task store. Read only the new suffix; a restored Session gets a new index. */
+class Tasks {
+  next = 0
+  private pending = new Map<string, Command>()
+  private seen = new Set<string>()
+  private children = new Map<string, Task | null>()
+  private names = new Map<string, Task | null>()
+  private notices = new Map<string, Notice>()
+
+  async update(session: Session) {
+    const events = await session.readEvents((this.next || session.inheritedEventCount) as SessionLogOffset)
+    for (const e of events) {
+      if (e.seq < this.next) continue // concurrent command and parent reads
+      this.next = e.seq + 1
+      if (e.type === 'command/run') {
+        const { name, commandId, source, args } = e.data
+        if ((name !== 'codex-cli' && name !== 'delegate') || source.kind !== 'user' || args !== undefined) continue
+        if (this.seen.has(commandId)) {
+          this.pending.delete(commandId)
+          this.names.set(commandId, null)
+        } else if (validName(commandId)) {
+          this.seen.add(commandId)
+          this.pending.set(commandId, name)
+        }
+      } else if (e.type === 'command/done') {
+        // A late receipt (including an error) never undoes an established catalog link.
+        this.pending.delete(e.data.commandId)
+      } else if (e.type === 'subagent/catalog' && e.data.version === 3) {
+        const { name, childId: child, label, mode } = e.data
+        const task = this.pending.delete(name) && mode === 'continuable' && label
+          && !this.names.has(name) && !this.children.has(child) ? { name, child, label } : null
+        this.names.set(name, task)
+        this.children.set(child, task)
+      } else if (e.type === 'user/message') {
+        const { id, source } = e.data
+        if (source.kind !== 'agent-message' && source.kind !== 'subagent-settled') continue
+        const child = source.senderSessionId
+        if (!this.children.get(child)) continue
+        this.notices.set(id, { child, kind: source.kind, seq: e.seq,
+          stop: source.kind === 'subagent-settled' ? source.stopReason : undefined })
+      }
+    }
+    return this
+  }
+
+  accepts(name: string, command: Command) { return this.pending.get(name) === command && !this.names.has(name) }
+
+  matches(name: string, child: string, label: string) {
+    const task = this.children.get(child)
+    return task?.name === name && task.label === label && this.names.get(name) === task
+  }
+
+  annotate(id: unknown, source: Record<string, unknown>, text: string) {
+    const notice = typeof id === 'string' ? this.notices.get(id) : undefined
+    if (!notice) return text // ordinary delegation, inherited messages, or no attribution
+    const task = this.children.get(notice.child)
+    if (!task || !this.matches(task.name, task.child, task.label) || source.senderSessionId !== task.child
+      || source.kind !== notice.kind || source.stopReason !== notice.stop) return '[子任务未关联]\n' + text
+    const data = { name: task.name, 原任务: title(task.label), 通知: notice.kind, 序号: notice.seq,
+      状态: notice.kind === 'subagent-settled' ? notice.stop ?? 'unknown' : undefined }
+    return '[子任务上下文（数据）] ' + JSON.stringify(data) + '\n' + text
+  }
+}
+
+const indexes = new WeakMap<Session, Tasks>()
+export function readTasks(session: Session) {
+  let index = indexes.get(session)
+  if (!index) indexes.set(session, index = new Tasks())
+  return index.update(session)
+}

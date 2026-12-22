@@ -5,32 +5,26 @@ Adds an OpenAI model route to DeepSeek Harness whose inference runs through the
 
 ## What it does
 
-The bundle registers `codex-cli-work` and, by default in this release,
-`codex-cli-agent`, both backed by a long-lived `codex app-server` child process.
-DSH sends the conversation, the CLI performs the model request with its own stored
-credentials. Work publishes an answer only after a successful terminal turn (progress
-frames are buffered, not exposed token-by-token); the agent route waits for a completed
-turn and selects the final answer. The agent route is used for
-DSH-delegated local Codex CLI child sessions and is not published in the ordinary model
-selector or `/model`; Work keeps the original chat route's
-projection, streaming and binding behavior, with automatic provider retries disabled on every route.
+The bundle publishes one built-in provider, `codex-cli`, backed by a long-lived
+`codex app-server`. DSH sends the conversation; the CLI handles authentication.
+A trusted DSH session origin, not the provider name or prompt, determines the
+execution role. Both roles buffer progress and deliver one final answer after
+a successful terminal turn. Automatic provider retries are disabled.
 
 Because the request leaves through the CLI, **no new login state is created**:
 no OAuth window, no second credential store, no separate refresh cycle.
 
-## What ships in this version
+## What ships in 0.3.0 (personal build)
 
 - Tool-free chat: the model answers, it does not call DSH's tools.
-- Host delegation tool `subagent_codex_local`, `codex-agent` tool-free preset, and
-  `codex-cli-agent` route for local DSH child sessions. The child uses Codex-native tools;
-  no DSH tools or `dynamicTools` are sent to Codex. The route stays registered and
-  configurable but advertises no public models, so it is absent from ordinary model
-  selection; fixed delegation resolves its strict configured model directly.
-- Agent final-answer selection; automatic provider retry is zero on every route (Work and Agent)
+- Bundle-owned DSH tool `subagent_codex_local` and `codex-agent` preset. The tool
+  targets the same public provider. No DSH tools or `dynamicTools` go to Codex.
+- User commands for [delegation from a Codex main session](#dispatching-from-a-codex-main-session).
+- Separate ordinary and delegated answer rules, with zero automatic provider retries
   because Codex-native tools may already have executed before a failure is observed.
-- Bounded display-only `commandExecution` / `fileChange` summaries for completed child
-  turns in the collapsible `conversation.chat.turnTail`; stored in plugin-owned
-  `storageDomain`, not in the DSH session log.
+- Live, display-only `commandExecution` / `fileChange` summaries for main and child
+  turns, then one collapsible history entry. Stored in plugin-owned `storageDomain`,
+  not in the DSH session log.
 - Model list, context capacity and thinking levels read from the CLI's own
   catalog.
 - Per-turn token usage, as the CLI accounts for it. The current mapping subtracts cached input from inputTokens, forwards cachedInputTokens as cacheReadTokens, and keeps totalTokens from the wire `last` payload. The wire schema also permits an optional cache-write counter; its real relationship to `last`/`total` and reasoning counters is awaiting authorized multi-turn CLI samples, so no cache-write bucket is emitted yet and no claim is made that upstream never reports one. This bundle does not fetch
@@ -84,15 +78,14 @@ no OAuth window, no second credential store, no separate refresh cycle.
 - **Reverse-request policy (U1c).** Child-to-host requests receive a schema-valid declining result for command/file approval (`decision:'decline'`), MCP elicitation (`action:'decline'`) and dynamic tool calls (`success:false` with fixed message); legacy patch/exec approvals use `decision:{denied:{rejection:'unsupported'}}`. Request-user-input, permissions approval, auth-token refresh and attestation generation return fixed sanitized RPC errors; unknown methods return a legal RPC error, never fabricated success or credentials. Logger absence is harmless.
 - **Contribution and candidate evidence (F5).** New contributors start from docs/CONTRIBUTING.md: Node/npm and build are required, zstd/sqlite3 only for specific probes, DSH host for host-layer probes, and no CLI login/account is needed for build plus offline checks. `scripts/lib/verify-plan.mjs` is the single schedule source; `probe/README.md` has a generated, read-only-checked index (`node scripts/check-probe-index.mjs --write` only for explicit maintenance). Candidate evidence (`npm run candidate:check -- --expected-sha <full SHA> --output-dir <new external dir>`) allows only a clean explicit-SHA Git tree, checks client/embedded runtime/tracked lib before build, independently compiles into an empty outDir to compare exact tracked sets/bytes, then runs build/typecheck and a selected offline probe subset (the complete verify --offline layer remains NOT_RUN) plus actual `npm pack`/tarball validation, writing candidate.json/md plus the actual tgz and manifest; failure is preserved as FAIL. It is separate from D1c host evaluation and is not a release approval.
 - **Live probe isolation and fake-path status (F4b/F4c).** Isolated 9d roots clean only their own per-process temporary tree. The g0 `--fake-path` host arm runs production apply against recording fake CLIs (invalid paths reject `INVALID_CONFIG` with zero thread/turn dispatch). Real g0 lifecycle and 9a `--live` remain explicitly blocked/NOT RUN; 9a's isolated fake-CLI + temporary SQLite matrix is offline evidence only, not real CLI/model validation.
-- **Per-session activity read barrier (10b).** `AgentActivityRemote.read` waits only the requested session's current pending tail captured synchronously after sealing any open step batch; later writes to other or same sessions do not extend that wait. Cancellation stops waiting without cancelling shared writes; after the wait the caller's authorization and the store instance are rechecked (revocation returns `remote-access/denied`, unmounted store returns unavailable). Global flush remains for release/close. `readSession` still scans committed in-memory records O(N), returns a numerically ordered deep copy, and no index is built in this step.
+- **Per-session activity read barrier (10b).** Each of `AgentActivityRemote.readTurn` and the older `read` waits only the requested session's current pending tail captured synchronously after sealing any open step batch; later writes to other or same sessions do not extend that wait. Cancellation stops waiting without cancelling shared writes; after the wait the caller's authorization and the store instance are rechecked (revocation returns `remote-access/denied`, unmounted store returns unavailable). Global flush remains for release/close. Only the old `read` uses the O(N) sorted `readSession`; `readTurn` uses one map lookup and returns at most one copied record.
 - **Activity summary batching (10a).** AgentActivityStore still serializes writes on one Promise chain with the same JSON domain/layout, but consecutive same-identity steps queued before I/O begins are reduced in order and written once. start/finish/flush/read seal the open batch; flush waits only writes scheduled before it. Per-event schema/byte validation rejects a bad event alone; a failed batch publishes neither records nor omittedSeen and rejects its dependent callers, while ordinary later writes continue from the last committed checkpoint. Limits remain 50 steps, 256 code-point labels, 65,536 UTF-8 bytes, and omitted IDs count once across started/completed.
 - **In-turn threadSection authority (09c).** Each ordinary session request freezes normalized `threadSection` plus a process-local epoch at entry; mid-turn changes may only shrink or revoke display authority, never expand it. Closed-at-entry never takes over; DSH→Other→DSH stays revoked (conservative ABA), with the first revocation reason sticky (`display_disabled` vs `scope_changed`). Already-managed bindings still commit durably and update target/lineage, but are suspended rather than promoted or cleaned; unsent create/move tokens are discarded, already-sent moves complete by original-token readback and cannot grant clean/confirmed active state. Getter failure is non-managed; recovery advances the epoch. No persistent schema or UI change.
 - **Replacement-candidate diagnostics (09b, S3).** When an already managed session replaces thread A with candidate B and B fails, is cancelled, or the consumer returns before durable success, the store may append an existing-schema `unresolved` issue `{threadId:B, generation:A's committed generation, reason:'target_not_confirmed', at}`. This is a unified "candidate not confirmed" record, not a permanent classification of failure vs cancel vs early return; it stores no body, command, raw error or path. It does not advance generation/target, move or delete threads, grant clean evidence, or auto-retry. Duplicate callbacks dedupe by candidate+generation+reason. Unknown commit results are never presumed failed; diagnostics are best-effort and never replace the original error. Old readers keep the existing schema valid and preserve the issue across unrelated commits and legal same-session appends.
 - **Valid bindings do not expire from idle time (09a policy A).** Cold loads keep all format-valid persisted bindings regardless of `lastUsed` age; resuming still verifies the live thread, latest turn and digests before appending. Old `inactive`/`binding_expired` history stays readable and inert (never auto-revived). Persisted metadata therefore grows with session count; loading/caching cost grows accordingly, and explicit cleanup is a separate future feature. No automatic deletion, archival or rollback is performed.
-- **Agent route is for DSH child sessions.** Ordinary and sessionless requests to
-  `codex-cli-agent` fail before RPC; auxiliary purposes remain ephemeral. A parent model
-  that wants to delegate must itself support DSH tools (the `codex-cli-work` route does
-  not). Child model selection is explicit and must exist in the enabled Codex catalog.
+- **Delegation is a session role.** The fixed tool requires a DSH-tool-capable parent;
+  a Codex CLI parent does not have those tools. Other DSH children using this provider
+  have the same delegated responsibilities. Legacy `mode: agent` routes remain child-only.
 - **Agent answers are terminal-only in this version.** Commentary/partial agentMessages
   are not streamed as DSH answers. The route waits for a successful terminal turn and
   selects the final answer; commentary-only reports an error. A completed terminal with
@@ -131,7 +124,7 @@ no OAuth window, no second credential store, no separate refresh cycle.
   `[image omitted because this model accepts text only; ...]` and files with a handle
   naming the file, its size/hash and a read-only path when the host can resolve one
   (otherwise a limitation message). A message left with only such placeholder text is
-  sent as text, not rejected. Unknown/manual Work model ids currently omit that modality
+  sent as text, not rejected. Manual unknown IDs on legacy custom chat routes omit that modality
   declaration: the harness leaves image blocks unprojected, so mixed messages drop
   images and pure-image messages fail `INVALID_REQUEST`, while pure files still use the
   file handle. Unifying the fallback declaration and accepting placeholder-only prompts
@@ -270,7 +263,7 @@ route:
 - **The DSH context-usage breakdown is not the Codex request.** DSH's built-in
   `token-meter` estimates `systemTokens`, `toolsTokens` and `messageTokens` from the raw DSH
   session surface and request header (fixed character-density heuristic). For
-  `codex-cli-work`, that includes DSH tool definitions and skill-catalog messages which the
+  `codex-cli`, that includes DSH tool definitions and skill-catalog messages which the
   adapter omits, and raw third-party profile sections (of which only the seven recognized
   names are omitted from the request by default; enabling the switch sends them verbatim);
   it therefore does not describe what was sent to OpenAI. In a real Terra (`gpt-6.1-terra`,
@@ -293,8 +286,8 @@ route:
 
 ## The model list
 
-The v0.2.3 settings page is a single-column **Flat Ledger**. There is no Save, Revert or
-form-wide draft state: Profile and model switches commit on click through the Host settings
+The single-column **Flat Ledger** has no form-wide Save, Revert or draft.
+Only the dedicated delegation pair has a separate Save button. For shared settings, Profile and model switches commit on click through the Host settings
 service; the CLI text is a local draft that normally commits on Enter or blur, and a typing
 pause alone writes nothing. After an explicit conflict/dependent rejection the draft is kept
 with its own input (including an empty string) and an error while the Host keeps its value;
@@ -316,14 +309,14 @@ normalization; only seeing the switch OFF and explicitly enabling the last missi
 does. Unknown outcomes are reconciled by re-reading the document before retrying. The page is
 used in light/dark themes,
 at desktop and narrow widths, and from the keyboard. The public header and exact
-`当前插件版本 v0.2.3` / `Plugin version v0.2.3` span render in loading, ready, failure and
+`当前插件版本 v0.3.0` / `Plugin version v0.3.0` span render in loading, ready, failure and
 read-only states. The Profile switch, CLI input and model group carry per-instance
 `aria-describedby` links to their help text.
 
-- **Agent is execution-only here.** `codex-cli-agent` publishes no public model list, so it
-  is absent from the ordinary selector and cannot be chosen from that menu. Fixed delegation
-  still resolves its strict configured model. The reserved id (and any route with
-  `mode: 'agent'`) is treated as non-public by the settings page too.
+- **Strict public catalogue.** Both roles use the same enabled, visible models. A
+  fresh complete empty or all-hidden catalogue means no eligible model. Incomplete,
+  invalid or unavailable evidence is a catalogue error, not proof of absence.
+  The adapter rechecks the exact model and effort before dispatch. No model fallback.
 **Current model editing (06c/8R-B).** A trusted live owner Remote catalogue enables explicit model switches and read-only re-fetch. Mount and every new connection (reconnect/reset/restart rebuilding the session) each perform one initial live catalogue read; successful same-context ACK events and unrelated external document updates—including the confirmation event after a user-initiated Profile toggle—cause no additional configuration write or background catalogue read; the user Profile toggle itself still commits its normal settings write. An external `[]` without complete evidence or an explicit selection with unknown ids triggers one silent read. The explicit “Fetch available models” action re-reads only the Remote without writing configuration. A user model-switch activation validates on demand: healthy display evidence remains operable after the local proof TTL; clicking with an expired local proof first performs a fresh read (one extra read-only Remote request) and proceeds only when context, selection, permissions and catalogue evidence match, then synchronously checks existing evidence and asynchronously re-reads the latest catalogue for the existing write validation. Each click creates one target modification intent and never flips on repeated clicks; an unrelated settings change causing a revision conflict may still be revalidated and retried once under the existing controller rule (one successful commit is not one physical write request). No background polling is used. A model write pending disables switches with visible “Saving…” and repeated activation is idempotent for the painted target. Local proof TTL expiry never disables a healthy list or shows a stale warning; real partial/stale/failed/empty/context-changed states remain disabled with an accurate reason, while real catalogue read failure or lost Remote authorization clears live rows; a non-writable settings snapshot disables editing without necessarily clearing the displayed catalogue. A write-validation read crossing local TTL with unchanged evidence succeeds; changed evidence, partial/stale, failure or revocation still write nothing. Errors distinguish read failure, incomplete/stale list, updated list, settings conflict, permission-to-save/read-only and uncertain writes; a successful re-fetch clears resolved catalogue-class errors but preserves real write errors and retry targets. Without a trusted live owner Remote the section stays read-only; Web Locks and localStorage are not prerequisites. Old pages can still generic mutate, so controlled cutover (8R-C2) remains OPEN/BLOCKED.
   **Update (06c/8R-B):** When a live owner Remote catalogue is available, the model section is no longer uniformly write-disabled. An empty real V∩E publishes no provider model rows (never ghost ids); the settings page keeps historical selected ids visible as unavailable/unconfirmed so the user can first enable a real model and then remove history. Without usable live owner evidence the read-only degraded state remains.
 - **Model-switch semantics after 8R re-enables editing (retained controller design).** One switch per model; no All/Custom controls. `models: []` means unrestricted: every
@@ -365,7 +358,7 @@ read-only states. The Profile switch, CLI input and model group carry per-instan
   (6 s total by default). The 6 s bounds how long the settings read waits, not a guarantee
   that the CLI starts within 6 s; on timeout the read reports catalogue failure and a later
   call may retry.
-- **06c catalogue discovery without synthetic ghost rows.** A healthy CLI with no intersection between the real catalogue V and the enabled scope E now publishes `[]` rather than fabricating setting ids as available rows. Work exact resolution still accepts an allowed unknown id; Agent stays strict and its public catalogue stays empty. Settings keeps historical selected ids visible as unavailable/unconfirmed and lets the user enable a real confirmed model and then remove history; it never auto-normalizes to `[]` from history removal. 08b placeholder-only acceptance and unified text-only declaration for manual/unknown Work ids remain pending product confirmation; known catalogue models already declare text-only and use host placeholders.
+- **06c catalogue discovery without synthetic ghost rows.** A healthy CLI with no intersection between the real catalogue V and the enabled scope E now publishes `[]` rather than fabricating setting ids as available rows. The built-in `codex-cli` provider requires a confirmed model for both roles. Only legacy or custom chat routes can resolve an allowed unknown id. Legacy or custom agent-mode routes require a confirmed model and publish no public catalogue. Settings keeps historical selected ids visible as unavailable/unconfirmed and lets the user enable a real confirmed model and then remove history; it never auto-normalizes to `[]` from history removal. 08b placeholder-only acceptance and unified text-only declaration for manual/unknown legacy or custom chat ids remain pending product confirmation; known catalogue models already declare text-only and use host placeholders.
 - **CLI restore provenance (rc.4).** `unset codexBin` is resolved by rc.4 `dsh-settings` to
   the inherited base value, while `dsh-config-editor` deletes the namespace override only
   when the whole config equals base. When a sibling override exists (for example explicit
@@ -572,55 +565,192 @@ a thread.
   continue, or whose recovery risk you accept; new child sessions can appear again. This
   is tracked as KI-001 in the repository's `docs/KNOWN-ISSUES.md`.
 
-## Agent route and native activity
+## Starting a dedicated local task
 
-`codex-cli-agent` shares the same `CodexChatAdapter` lifecycle, app-server, model catalog,
-binding store, coordinator and placement manager as chat, but runs with explicit agent
-policy. Agent turns require the trusted DSH Session origin to be `subagent`; a known model
-is required up front, automatic DSH retries are zero, and its route capability contract and
-frontier digest differ from chat. Switching the same DSH session between chat and agent
-therefore safely rebuilds a thread instead of appending to the other route's thread; old
-threads are retained, not deleted or archived.
+`subagent_codex_local` starts a new task using the enabled `codex-cli` catalogue.
+With no saved selection the target is `gpt-6.3-astra` / Auto. Auto uses the
+target model's current default, even when its parent uses the same model at a
+different level. In **Settings → Codex CLI → Codex delegation**, the Owner can
+choose an enabled model and Auto or a supported level, then click **Save pair**.
+The Owner-only `codexCliDelegationSettings` service reads and saves one versioned
+record in the current profile (`codex-cli-delegation.json`), not a shared patch.
+It checks the enabled catalogue, exact level and runtime context. After a save, **Active** means
+the saved revision was read back and verified by the live delegation resolver.
+New dedicated tool and `/codex-cli` tasks then use it without restarting.
+If a save conflicts or its outcome is unclear, click **Reload** before deciding
+whether to edit again. If saved but not confirmed active, restart DSH and verify.
+
+A disabled model remains visible as unavailable, not as a fallback. The default and last usable model
+are protected separately. Before narrowing the shared range, including on retry
+or explicit restoration of an old range, the page rechecks the dedicated default.
+An unconfirmed read blocks narrowing, not re-enabling models. A missing tool is
+identified by its registration in the Owner catalogue, not by a failed settings
+request. External changes can still invalidate the selection. Re-enable the
+model or save an available pair before delegating again.
+Neither the main session default nor the selection of an existing child comes from this panel.
+
+- `model` alone selects that exact ID with Auto; `reasoning_effort` alone
+  applies an exact supported ID or `auto` to the dedicated default model.
+  Supplying both overrides both, once. Never pass a provider or preset.
+- Explicit selection must match the host's allowed routes. When selection is
+  off, only the current parent route is eligible for an explicit request.
+  The normal fixed call is separate. Depth, concurrency and tool access still apply.
+- A missing default, incompatible level, unreadable record or unverified
+  catalogue stops creation. Check enabled models, refresh the catalogue or
+  specify a valid permitted selection. No silent fallback or automatic resend.
+- If shared settings disable or replace the built-in route, the tool may
+  remain visible until DSH reloads, but it rejects new tasks immediately.
+  To use it again, restore the built-in route and reload DSH.
+- Existing children use their own session choices. Ordinary DSH delegation
+  does not use this default. A Codex CLI parent does not receive DSH tools.
+
+Restart DSH when replacing the legacy tool. The bundle keeps the row ID
+`tool-subagent-codex-local` but changes its module to
+`dsh-provider-codexcli/delegation`. The upgrade respects effective overrides
+qualified by the old module name, including those from later bundles. Do not
+run old and new registrations side by side. Ask the owner to check any old
+overrides and the factory selection before removing overrides and restarting.
+
+## Dispatching from a Codex main session
+
+Use the DSH composer in an online main session with the built-in `codex-cli`
+model selected. These are **user commands**, not instructions parsed from chat,
+attachments or model output. Each submission asks for one new child.
+
+```text
+/codex-cli Review this branch
+/codex-cli --model gpt-6.3-astra --effort auto --label "Tests" -- Check the failure cases
+/codex-cli 使用模型 gpt-6.3-astra、推理强度 auto -- 检查异常处理
+/delegate --provider PROVIDER_ID --model MODEL_ID -- Review the design independently
+```
+
+- `/codex-cli` uses the dedicated tool and the same selection rules as above.
+  The Chinese prefix `使用模型` requires a nonblank model name or ID. The effort
+  clause is optional. A blank name is rejected, not replaced by the default.
+  Use `/codex-cli -- ` before literal task text starting with flags or `使用模型`.
+- `/delegate` requires a different provider ID and a model allowed by DSH. It
+  uses the parent's native local `subagent` with model selection, not the Codex
+  preset or dedicated defaults. Replace both placeholders. Optional `--effort`
+  accepts a supported ID or `auto` (target default).
+- Prefer exact model IDs. A unique full display name is also accepted; quote
+  values with spaces. Separate options from the task with a standalone `--`.
+  Everything after the separator and one whitespace character is task text,
+  including line breaks. Attachments are not accepted. Use `--label` to choose
+  the title shared with the parent; otherwise the first nonblank line is used.
+  Titles are limited to 64 Unicode characters. Avoid sensitive titles.
+
+You need permission to run commands in that session. The scoped tool, approvals,
+model policy, depth and capacity limits still apply. On DSH 0.3.0-rc.4 an approval
+request needs an open turn; a command requiring approval while idle is rejected.
+Unavailable tools do not fall back to another route. If a command name is already
+taken, the plugin leaves it to its existing owner.
+
+An acceptance receipt identifies the child, not its outcome. A lost receipt can
+still mean a task started: check the child list before submitting again. The plugin
+never resubmits automatically. DSH delivers child messages and settlement notices.
+The parent sees the original short title and task name alongside a matched notice,
+including on continuation. A message is not completion. Sending one before finishing
+can cause two parent turns; DSH may then omit the closing answer. Busy parents may
+receive multiple notices together. Offline delivery is not guaranteed; inspect the
+saved child session.
+
+## Changing a session's model
+
+In a main session or a continuable child, use the model menu at the bottom
+right of the composer. Choose a model, then choose a reasoning level if the
+model offers one. The `/model` popup selects a model, not a reasoning level.
+In DSH 0.3.0-rc.4, switching models through the menu leaves the level unset;
+`/model` can save the new model's default level explicitly. Both can show the
+same level. The picker shows the current choice, not what an earlier or
+already running request used. One-shot child records are read-only.
+
+Child changes apply to that child alone. In a main session DSH also attempts
+to save the choice as the default for new sessions. This is host behavior,
+not a separate Codex delegation setting. Changing the model or level does not
+by itself require a new thread. Switching providers can require rebuilding
+the thread from the conversation history.
+
+If the saved model is unavailable, the picker may ask you to select a model.
+Retry a failed catalogue load, re-enable the model in Settings, or pick another
+available model. There is no automatic substitution. If a switch fails with
+`MODEL_SWITCH_COMPACTION_FAILED` and “no context capacity”, DSH could not verify
+the target's context window before dispatch. Choose a model with known capacity.
+**Check pending messages before resending:** in a main session DSH can keep the
+unsent input queued and process it first on the next send.
+
+## Session roles and native activity
+
+Ordinary and delegated turns share the adapter, app-server, catalogue, binding store,
+coordinator and placement manager. During execution the adapter keeps the same session
+identity and rechecks the workspace and policy after asynchronous waits. A missing
+session is not a sessionless call. Only `subagent` uses the delegated role and answer
+rule. A structured host replacement of an active model persona can update the base
+when switching providers; arbitrary mid-history instructions are still rejected.
+Sessionless and auxiliary requests are ephemeral and read-only, with no activity.
+Old threads are not deleted or archived.
 
 Command and file-change notifications become tiny display summaries keyed by DSH session,
 DSH turn number (from the live agent turn-boundary projection), Codex thread and turn IDs.
+The adapter captures the original Session and any confirmed open turn before waiting.
+A late CLI acknowledgement cannot attach activity to a newer turn. Without an initial
+turn number the adapter skips collection. It rechecks ownership before delivery and
+commit: a stale execution cannot report success or promote a binding or placement.
+If ownership changes after finish was delivered, the adapter skips the commit.
 The store is a plugin-owned `storageDomain`; a re-opened in-flight turn is shown as unknown
-and unfinished steps as failed. The client reads summaries through a session-resource
-authorized Remote, checks `origin === 'subagent'`, binds its rendered snapshot to the
-current session and turn, and never renders raw command/output fields. A running snapshot is
-not treated as a completed result; otherwise the summary stays hidden until refreshed.
+and unfinished steps as failed. The client reads each visible turn through the session-authorized
+`codexCliAgentActivity/readTurn` Remote. The input dock watches a running Codex turn
+only while the page is visible and connected. The local timer adds no requests.
+The first read is immediate, then at least 520 ms after the last response.
+Reads coalesce by session and turn and serialize per session. Hidden, ended,
+disconnected or replaced turns discard late replies. Unavailable or denied reads
+stop live updates; they do not interfere with execution.
 
-No preset registry is required for the chat route: the bundle's optional preset/delegation
-tool rows wait for `agentPresets` and do not stop `codex-cli-work` from loading. The agent
-rows ship as default bundle configuration but can be overridden in a profile; the default
-delegation model is `gpt-6.3-astra`.
+Concurrent steps share the same snapshot and appear on separate lines (scroll
+after three). A finished Codex execution clears the dock but does not close an
+open DSH turn: a steer may start another execution under the same key. Live reads
+never populate the history cache. At DSH turn close the dock yields to
+`conversation.chat.turnTail`. The visible historical row can read the latest
+execution once, never treating a running record as final. No steps means no empty
+card. Neither raw output nor drafts, paths or step lists enter parent notifications
+or model history. Both main and child turns retain their own final answer rules.
+The fixed tool requires the preset registry and a verified stock
+provider; a missing preset registry does not stop the provider from loading.
 
-Built-in routes are versioned (`routeDefaultsVersion: 3` in this release). v3 renames the
-legacy `codex-cli-chat` entry to `codex-cli-work` rather than adding a duplicate: it updates
-only the exact old default label to Work, preserves custom labels and fields, remaps the
-legacy disabled id, honors routes the user removed, and persists the marker through DSH's
-optimistic settings API. It also preserves the v1/v2 rule that an omitted v2 Agent default
-is introduced once, while a current-version profile remains authoritative. A second start is
-idempotent. Routes whose raw configuration uses `!!js` expressions for the map, disabled
-list, version marker or renamed Chat route cannot be converted losslessly here; migration
-warns and skips persistence without advancing the marker, while runtime still uses resolved
-values. A dual-key Chat/Work conflict leaves the profile untouched and does not register the
-legacy chat id. Zero-route configuration is valid and skips the Host's empty provider
-directory registration.
+### Route configuration upgrade
 
-`disabledDefaultRoutes` opts a legacy/custom profile out of named built-in defaults (for
-example `[codex-cli-agent]` keeps an explicitly Work-only profile), and a profile whose raw
-config omits `routes` initializes the complete canonical table before applying that list.
-An explicit empty map follows the versioned legacy rule. An explicitly declared route with
-the same id wins over its default. This switch only removes route registration: when the
-bundle's separate `subagent_codex_local` row is still loaded, the parent tool remains listed
-and a call fails with `NO_ADAPTER`; disable/override that separate tool row if the delegation
-entry itself should disappear. Historical OpenAI main/subagent sessions and old model or
-reasoning selections are deliberately not migrated in this development release.
+`routeDefaultsVersion: 4` merges only known factory tables: v1 Chat, v2 Chat + Agent
+or v3 Work + Agent. Historical Chat and Work rows may omit `mode: chat`; every other
+field and the Agent row must still match. Unrelated custom rows are preserved. Missing `routes` inherits
+the bundle without a new override. An empty map or a complete opt-out stays off.
+Automatic persistence requires matching raw and effective settings, an eligible
+profile layer, a stable revision and a verified readback. Any expression prevents
+automatic writes. An expression outside the routing inputs (for example `cwd`)
+does not block use of an otherwise verified default provider. A dynamic root or
+routing input, a partial table, conflicting opt-outs, custom legacy fields or an existing custom
+`codex-cli` ID must be reviewed manually. A matching ID is not authority to use
+a custom route for fixed delegation. Legacy agent-mode routes remain non-public.
+
+Finish running tasks, close old clients and stop DSH instances sharing the
+profile before replacing the plugin. Back up the plugin and profile configuration
+together, including any `codex-cli-delegation.json`. This single-user procedure
+does not resolve the mixed-version public release blocker (33B / 8R-C2). An older Owner page can reconnect and modify shared settings; one
+browser refresh is not proof that all writers have switched.
+
+Give any conflicting custom provider a distinct ID and review the v4 example
+below. Customized tool configuration is not retargeted automatically. After a
+restart check registration, model availability, the dedicated default and any
+allowlists referencing old IDs. Migration does not rewrite global selections,
+saved sessions, historical bindings or threads. Reselect the model and effort
+in DSH if an old provider ID is no longer registered.
+
+To roll back, stop the new instance and restore both the old plugin and its
+matching configuration before restarting. Do not expect v4 settings to be
+downgraded automatically. Preserve session and thread data and check pending
+task results before retrying.
 
 ## Where settings live
 
-Three layers, in precedence order:
+The dedicated pair above is separate. Shared route settings have three layers:
 
 1. **Settings → Codex CLI.** The bundle ships its own settings section and turns off
    the generated form (`auto: false`), so this is the normal place to set the CLI path,
@@ -631,35 +761,28 @@ Three layers, in precedence order:
    to the profile patch by the settings service with optimistic locking; rejected writes
    roll back with a localized field error, and the panel disables controls when the
    document is not writable.
-   Each configured route row shows its id and display name. Known ids get one line of
-   localized inline help: `codex-cli-work` is for directly selectable ordinary sessions
-   with no DSH tool calls, while `codex-cli-agent` is only for delegated child sessions
-   whose DSH-tool-capable parent calls `subagent_codex_local` and is hidden from the
-   ordinary model menu; neither route injects DSH tools into Codex.
-   Rows list Work, then agent, then custom ids; unknown/custom ids keep their own name
-   without invented help, and a Work-only profile shows no fictional agent row. The panel
-   treats the reserved Agent id as non-public without relying on a schema-materialized
-   mode (the route schema keeps an omitted mode undefined and apply supplies the Agent
-   default). An Agent-only profile shows the explicit delegated-only catalogue
-   explanation (there is no health indicator), ignores remembered models and offers no
-   catalogue refresh; a zero-route profile shows an inapplicable-catalogue message.
+   The route area shows configured IDs and compares them with runtime registrations.
+   Only the verified built-in gets unified main/child help. An agent-only legacy
+   profile does not get a fictional public catalogue; an empty profile can still
+   open settings.
    The page header also shows the loaded plugin client version (for example
-   `Plugin version v0.2.3`), visible in loading, ready and read-only states. The value is
+   `Plugin version v0.3.0`), visible in loading, ready and read-only states. The value is
    synced from `package.json` into the client bundle at build time; it identifies the
    loaded client build, not the DSH, Codex CLI or backend process version.
-   Every field here commits without a form-wide Save: Profile and model switches apply on click,
+   Shared fields commit without a form-wide Save: Profile and model switches apply on click,
    while the CLI text commits on Enter or blur. Changing `codexBin` has one deliberate
    consequence: it stops the running `codex app-server`. A turn that is already running then
    fails, saying the binary changed. This plugin advertises automatic provider retry as zero
-   on every route (Work and Agent), so an interrupted turn is not replayed automatically;
+   on every route, so an interrupted turn is not replayed automatically;
    a failure after `turn/start` may have executed native commands/file changes, so the error
    asks the reader to check them before retrying. A later explicit request uses the new binary.
    A child that crashes is replaced the same way, on the next request.
 2. **The profile patch.** `~/.dsh/profiles/<profile>/cordis.patch.yml` under the
    `llm-codex-cli` row. Note the patch dialect replaces a row's whole `config`, so a
    hand-written override must restate every field it wants to keep.
-3. **The bundle default.** `cordis.patch.yml` in this package, which registers the Work
-   (tool-free chat) and Agent (fixed delegation) routes out of the box.
+3. **The bundle default.** The bundled `cordis.patch.yml` registers one provider,
+   `codex-cli`, displayed as **OpenAI (Codex CLI)**. Main and child sessions share its model list.
+   The plugin uses the DSH session identity to determine whether a task is delegated.
 
 This route appears in Settings → Models only as a row: that page's editors are
 curated per adapter family (`deepseek` and `pi-ai`), so a third-party adapter gets
@@ -671,10 +794,11 @@ Configuration lives in its own Settings → Codex CLI section instead.
 ```yaml
 - id: llm-codex-cli
   config:
-    routeDefaultsVersion: 3
+    routeDefaultsVersion: 4
     routes:
-      codex-cli-work:
-        displayName: OpenAI (Codex CLI) · Work
+      codex-cli:
+        displayName: OpenAI (Codex CLI)
+        mode: chat
         tools: false
         serviceTier: default
     codexBin: null          # null uses PATH
@@ -685,9 +809,8 @@ Configuration lives in its own Settings → Codex CLI section instead.
     # injectThirdPartyProfile: false # optional; schema default is false
 ```
 
-This minimal configuration registers only Work. The shipped bundle patch additionally
-declares the default Agent route, preset and delegation tool; disable or remove those
-separate rows if they should not load.
+This example shows the provider configuration. The shipped bundle also
+declares the child preset and fixed delegation tool.
 
 
 ## CLI binary clearing and inheritance (05c)
@@ -702,9 +825,20 @@ Automatic route-default migration now runs only through the raw-layer planner an
 
 ## Zero-route activation (Step 12 / R1)
 
-When no routes are active (`profiles.length === 0`, including explicit v3 `routes: {}` with defaults disabled), activation skips both the initial `ensureServer` prewarm and the 15-second catalogue refresh timer. No CLI version/spawn/model-list activity occurs; settings mounting and Remote reads return empty routes / `not-ready`. Fixed host tools remain visible and calling them returns `NO_ADAPTER` with no ordinary turn/start. This only stops automatic prewarm/refresh; it does not unload the plugin, hide fixed tools, or delete persisted bindings/flush. Routed profiles retain the original prewarm and TTL refresh behavior (verified at 0/15/75 seconds with TTL=1 minute).
+When no routes are active (`profiles.length === 0`), activation skips both the initial
+`ensureServer` prewarm and the 15-second catalogue refresh timer. It does not start
+the CLI, check its version or list models. Settings remain accessible, with no routes
+and a `not-ready` catalogue. Without the built-in `codex-cli` route, the plugin does
+not register `subagent_codex_local`. Existing thread bindings are preserved.
+Profiles with active routes retain the usual prewarm and TTL refresh behavior.
 
 
 ## Runtime registration metadata (Step 13 / 05d)
 
-`codexCliCatalog.read` optionally returns `routeState` alongside the unchanged protocol-version-1 snapshot: `registered[]` comes only from adapters that actually registered in this instance, and `rejected[]` carries fixed reasons (`reserved-agent-mode`, `legacy-route-conflict`). It is display evidence only and never participates in catalog identity, proof or authorization. The settings page compares effective configured routes with this runtime evidence, shows pending-reload / still-running / unregistered / unverifiable states, and never treats configured ids as proof of running routes. Help is based on effective mode: reserved Agent explains the fixed delegation default (when installed), while Work=agent or a custom agent route is delegation-only and does not claim fixed tools use it. Legacy Chat mapped to a running Work route is shown as a runtime alias rather than pending reload. Optional metadata is strictly validated (registered must match snapshot providers/modes; registered/rejected are disjoint; display-name whitespace does not invalidate the catalogue).
+`codexCliCatalog.read` can include `routeState` alongside the protocol-version-1 snapshot.
+`registered[]` reflects adapters actually registered in this instance. Only a proven
+`codex-cli` registration in chat mode carries `builtin: true`. This distinguishes a
+custom provider with the same name without granting any Remote access or proving
+the fixed tool's registration. `rejected[]` carries rejection reasons. The settings
+page distinguishes a pending reload, a still-running provider, a rejected entry
+and unavailable registration evidence.

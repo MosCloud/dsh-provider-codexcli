@@ -2,8 +2,8 @@
  * Versioned built-in route defaults and profile migration.
  *
  * DSH profile blocks replace bundle blocks, so an older explicit `routes`
- * snapshot can mask newer built-ins. v3 also renames the original Chat route
- * to Work without changing its execution semantics or touching Agent.
+ * snapshot can mask newer built-ins. v4 unifies only proven factory snapshots;
+ * the v1–v3 tables remain evidence, not a fallback registry.
  */
 
 import { isDeepStrictEqual } from 'node:util'
@@ -14,7 +14,8 @@ import type { RouteMode } from './adapter.ts'
 /** First released built-in table: old profiles without a marker are treated as this. */
 export const LEGACY_ROUTE_DEFAULTS_VERSION = 1
 /** Current built-in table and route-name generation. */
-export const ROUTE_DEFAULTS_VERSION = 3
+export const ROUTE_DEFAULTS_VERSION = 4
+export const UNIFIED_ROUTE_ID = 'codex-cli'
 export const LEGACY_CHAT_ROUTE_ID = 'codex-cli-chat'
 export const WORK_ROUTE_ID = 'codex-cli-work'
 export const AGENT_ROUTE_ID = 'codex-cli-agent'
@@ -39,7 +40,7 @@ export interface BuiltInRouteDefault {
  * at v2. A route is only added when crossing its introduction version and when
  * it is absent and not explicitly disabled.
  */
-export const BUILT_IN_ROUTE_DEFAULTS: readonly BuiltInRouteDefault[] = Object.freeze([
+const V3_DEFAULTS: readonly BuiltInRouteDefault[] = Object.freeze([
   {
     id: WORK_ROUTE_ID,
     sinceVersion: 1,
@@ -60,6 +61,13 @@ export const BUILT_IN_ROUTE_DEFAULTS: readonly BuiltInRouteDefault[] = Object.fr
       serviceTier: 'default',
     }),
   },
+])
+
+const unified = Object.freeze({
+  displayName: 'OpenAI (Codex CLI)', mode: 'chat', tools: false, serviceTier: 'default',
+} as const)
+export const BUILT_IN_ROUTE_DEFAULTS: readonly BuiltInRouteDefault[] = Object.freeze([
+  { id: UNIFIED_ROUTE_ID, sinceVersion: 4, config: unified },
 ])
 
 export interface RouteLike {
@@ -148,13 +156,64 @@ export function mergeRouteDefaults<T extends RouteLike>(
   toVersion: number = ROUTE_DEFAULTS_VERSION,
 ): Record<string, T | RouteDefaultConfig> {
   const merged: Record<string, T | RouteDefaultConfig> = { ...routes }
-  for (const entry of BUILT_IN_ROUTE_DEFAULTS) {
+  if (toVersion === 4) return planUnified(routes, fromVersion, disabledDefaultRoutes).routes
+  for (const entry of V3_DEFAULTS) {
     if (entry.sinceVersion <= fromVersion || entry.sinceVersion > toVersion) continue
     if (disabledDefaultRoutes.includes(entry.id)) continue
     if (Object.hasOwn(routes, entry.id)) continue
     merged[entry.id] = { ...entry.config }
   }
   return merged
+}
+
+/** Never run the old "add missing defaults" rule before establishing ownership. */
+function planUnified<T extends RouteLike>(
+  routes: Readonly<Record<string, T>>, version: number, disabled: readonly string[],
+): RouteDefaultsPlan<T> {
+  const keep = (reason?: string): RouteDefaultsPlan<T> => ({
+    routes: { ...routes }, disabledDefaultRoutes: [...disabled], conflicts: reason ? [reason] : [],
+  })
+  if (!Number.isInteger(version) || version < 0 || version > 4) return keep('unsupported-route-version')
+  const oldIds = [LEGACY_CHAT_ROUTE_ID, WORK_ROUTE_ID, AGENT_ROUTE_ID]
+  const has = (id: string) => Object.hasOwn(routes, id)
+  const blocked = (id: string) => disabled.includes(id)
+  if (version === 4) {
+    if (has(UNIFIED_ROUTE_ID) && blocked(UNIFIED_ROUTE_ID)) {
+      const active = { ...routes }
+      delete active[UNIFIED_ROUTE_ID]
+      return { ...keep('unified-route-disabled'), routes: active }
+    }
+    if (oldIds.some(has) || (has(UNIFIED_ROUTE_ID) &&
+      !isDeepStrictEqual(routes[UNIFIED_ROUTE_ID], unified))) return keep('custom-or-mixed-unified-route')
+    return keep()
+  }
+  if (has(UNIFIED_ROUTE_ID)) return keep('custom-unified-id')
+  const expected = version === 3 ? [WORK_ROUTE_ID, AGENT_ROUTE_ID]
+    : version === 2 ? [LEGACY_CHAT_ROUTE_ID, AGENT_ROUTE_ID] : [LEGACY_CHAT_ROUTE_ID]
+  const active = oldIds.filter(has)
+  const off = oldIds.filter(blocked)
+  if (off.length > 0) {
+    if (active.length || !expected.every(blocked) || off.some(id => !expected.includes(id))) return keep('partial-or-conflicting-disable')
+    return { ...keep(), disabledDefaultRoutes: [...new Set([...disabled.filter(id => !expected.includes(id)), UNIFIED_ROUTE_ID])] }
+  }
+  if (blocked(UNIFIED_ROUTE_ID)) return keep(active.length ? 'unified-route-disabled' : undefined)
+  if (version !== 0 && !active.length) return keep() // explicit empty or entirely custom
+  if (version !== 0) {
+    if (active.length !== expected.length || !expected.every(has)) return keep('partial-or-mixed-defaults')
+    for (const id of expected) {
+      const row = routes[id]!
+      // v3 renamed Chat to Work by spreading the old row, preserving its
+      // omitted mode. Both ran as chat; the Agent row must still match exactly.
+      const wanted = id === LEGACY_CHAT_ROUTE_ID
+        ? { ...V3_DEFAULTS[0]!.config, displayName: LEGACY_CHAT_DISPLAY_NAME }
+        : V3_DEFAULTS.find(entry => entry.id === id)!.config
+      const actual = id === LEGACY_CHAT_ROUTE_ID || id === WORK_ROUTE_ID ? { mode: 'chat', ...row } : row
+      if (!isDeepStrictEqual(actual, wanted)) return keep('custom-legacy-route')
+    }
+  } else if (active.length) return keep('unproven-defaults')
+  const next = { ...routes }
+  for (const id of expected) delete next[id]
+  return { ...keep(), routes: { ...next, [UNIFIED_ROUTE_ID]: { ...unified } } }
 }
 
 /**
@@ -170,6 +229,7 @@ export function planRouteDefaults<T extends RouteLike>(
   disabledDefaultRoutes: readonly string[] = [],
   toVersion: number = ROUTE_DEFAULTS_VERSION,
 ): RouteDefaultsPlan<T> {
+  if (toVersion === 4) return planUnified(routes, fromVersion, disabledDefaultRoutes)
   let nextRoutes: Record<string, T | RouteDefaultConfig> = { ...routes }
   const nextDisabled: string[] = []
   const conflicts: string[] = []
@@ -236,6 +296,9 @@ function migrationDecision(
   const routesDeclared = user !== undefined
     ? descriptorRoutesDeclared
     : options.routesDeclared === true
+  if (toVersion === 4 && (!routesDeclared || !user || containsExpression(user))) {
+    return { ops: [], conflicts: [] } // only the raw runner may infer layer ownership
+  }
   const explicit = user !== undefined && Object.hasOwn(user, 'routeDefaultsVersion')
     ? routeDefaultsVersionOf(user['routeDefaultsVersion'])
     : undefined
@@ -299,6 +362,8 @@ export interface RawRoutePersistenceDecision {
 }
 
 export interface RawRouteMigrationDecision<T extends RouteLike = RouteLike> {
+  /** Proven built-in ownership, not just the spelling of the provider id. */
+  readonly builtin: boolean
   readonly runtimeRoutes: Record<string, T | RouteDefaultConfig>
   readonly runtimeDisabled: readonly string[]
   readonly runtimeVersion: number
@@ -318,7 +383,7 @@ export function planRawRouteMigration<T extends RouteLike = RouteLike>(
   const raw = asRecord(evidence.rawConfig)
   const effective = asRecord(evidence.effectiveConfig)
   const manual = (runtimeRoutes: Record<string, T | RouteDefaultConfig>, runtimeDisabled: readonly string[], runtimeVersion: number, conflicts: readonly string[], reason: string): RawRouteMigrationDecision<T> => ({
-    runtimeRoutes, runtimeDisabled, runtimeVersion, conflicts, persistence: { kind: 'manual', ops: [], reason },
+    builtin: false, runtimeRoutes, runtimeDisabled, runtimeVersion, conflicts, persistence: { kind: 'manual', ops: [], reason },
   })
   const validateRows = (value: unknown): value is Record<string, T> => {
     const map = asRecord(value)
@@ -345,67 +410,92 @@ export function planRawRouteMigration<T extends RouteLike = RouteLike>(
   const rawDynamicRoot = raw !== undefined && isExpression(raw)
   const runtimeDeclared = rawRoutesOwn || rawDynamicRoot || (raw === undefined && effRoutes !== undefined)
   const runtimeFrom = runtimeDeclared ? (effVersionNumber ?? (raw !== undefined && typeof raw['routeDefaultsVersion'] === 'number' ? raw['routeDefaultsVersion'] as number : LEGACY_ROUTE_DEFAULTS_VERSION)) : 0
-  if ((raw === undefined || rawRoutesOwn) && effRoutes === undefined && rawRoutesOwn && raw !== undefined && !validateRows(raw['routes'])) {
+  if (rawRoutesOwn && effRoutes === undefined && !validateRows(raw['routes'])) {
     return manual({}, [], toVersion, ['invalid-route-entry'], 'invalid-route-entry')
   }
-  const runtimePlan = planRouteDefaults(effRoutes ?? {}, runtimeFrom, effDisabled, toVersion)
+  // Missing routes means inherit, except when a disabled set refers to an older table.
+  const origin = (declared: boolean, version: number, disabled: readonly string[]) => {
+    const oldDisable = disabled.some(id => [WORK_ROUTE_ID, LEGACY_CHAT_ROUTE_ID, AGENT_ROUTE_ID].includes(id))
+    return declared || (toVersion === 4 && oldDisable) ? version : 0
+  }
+  const runtimePlan = planRouteDefaults(effRoutes ?? {}, origin(runtimeDeclared, runtimeFrom || effVersionNumber || 1, effDisabled), effDisabled, toVersion)
   if (runtimePlan.conflicts.length > 0) {
-    return { runtimeRoutes: runtimePlan.routes, runtimeDisabled: runtimePlan.disabledDefaultRoutes, runtimeVersion: toVersion, conflicts: runtimePlan.conflicts, persistence: { kind: 'manual', ops: [], reason: runtimePlan.conflicts[0] } }
+    return manual(runtimePlan.routes, runtimePlan.disabledDefaultRoutes, runtimeFrom, runtimePlan.conflicts, runtimePlan.conflicts[0]!)
   }
   const runtimeDone = (reason: string, persistence?: RawRoutePersistenceDecision, runtimeVersion = runtimeFrom): RawRouteMigrationDecision<T> => ({
+    builtin: toVersion === 4 && Object.hasOwn(runtimePlan.routes, UNIFIED_ROUTE_ID),
     runtimeRoutes: runtimePlan.routes,
     runtimeDisabled: runtimePlan.disabledDefaultRoutes,
     runtimeVersion,
     conflicts: [],
     persistence: persistence ?? { kind: 'manual', ops: [], reason },
   })
-  if (raw === undefined) return runtimeDone('raw-config-unavailable', undefined, toVersion)
-  if (containsExpression(raw) || containsExpression(evidence.inherited) || containsExpression(evidence.override)) return runtimeDone('dynamic-raw-config', undefined, toVersion)
+  // In v4 ownership requires both raw and effective evidence. A layer which
+  // cannot be persisted may still run after that proof, never before it.
+  const unproven = (reason: string, version = runtimeFrom) => toVersion === 4
+    ? manual(effRoutes ?? {}, effDisabled, runtimeFrom, [reason], reason)
+    : runtimeDone(reason, undefined, version)
+  if (raw === undefined) return unproven('raw-config-unavailable', toVersion)
+  // Dynamic config is never rewritten. Only a dynamic root or routing input
+  // prevents v4 runtime identification; e.g. a dynamic cwd is independent.
+  const layers = [raw, evidence.inherited, evidence.override]
+  const dynamic = layers.some(layer => containsExpression(layer))
+  if (dynamic && (toVersion !== 4 || layers.some(layer => {
+    const config = asRecord(layer)
+    return isExpression(layer) || containsExpression(config?.routes)
+      || containsExpression(config?.routeDefaultsVersion) || containsExpression(config?.disabledDefaultRoutes)
+  }))) return unproven('dynamic-raw-config', toVersion)
   const rawVersionNode = raw['routeDefaultsVersion']
   const rawVersionExpr = isExpression(rawVersionNode)
   const rawVersionExplicit = Object.hasOwn(raw, 'routeDefaultsVersion')
   if (!rawVersionExpr && rawVersionExplicit && (typeof rawVersionNode !== 'number' || !Number.isInteger(rawVersionNode) || rawVersionNode < 1)) {
-    return runtimeDone('invalid-route-defaults-version')
+    return unproven('invalid-route-defaults-version')
   }
-  if (!rawVersionExpr && rawVersionExplicit && (rawVersionNode as number) > toVersion) return runtimeDone('unsupported-future-version')
-  if (rawRoutesOwn && asRecord(raw['routes']) === undefined) return runtimeDone('invalid-routes-shape')
-  if (rawRoutesOwn && !validateRows(raw['routes'])) return runtimeDone('invalid-route-entry')
+  if (!rawVersionExpr && rawVersionExplicit && (rawVersionNode as number) > toVersion) return unproven('unsupported-future-version')
+  if (rawRoutesOwn && asRecord(raw['routes']) === undefined) return unproven('invalid-routes-shape')
+  if (rawRoutesOwn && !validateRows(raw['routes'])) return unproven('invalid-route-entry')
   const disabledRaw = raw['disabledDefaultRoutes']
-  if (disabledRaw !== undefined && (!Array.isArray(disabledRaw) || disabledRaw.some(v => typeof v !== 'string'))) return runtimeDone('invalid-disabled-default-routes')
+  if (disabledRaw !== undefined && (!Array.isArray(disabledRaw) || disabledRaw.some(v => typeof v !== 'string'))) return unproven('invalid-disabled-default-routes')
   // v3 explicit routes are preserved exactly; runtime above already uses effective defaults.
-  if (rawRoutesOwn && !rawVersionExpr && rawVersionExplicit && (rawVersionNode as number) >= toVersion) {
+  if (toVersion < 4 && rawRoutesOwn && !rawVersionExpr && rawVersionExplicit && (rawVersionNode as number) >= toVersion) {
     return runtimeDone('', { kind: 'not-needed', ops: [] }, rawVersionNode as number)
   }
   const rawStaticRoutes = rawRoutesOwn ? asRecord(raw['routes']) : undefined
   // Safe persistence requires coherent effective evidence; schema defaults may add fields but keys/declared values must agree.
-  if (effective === undefined || effRoutesRaw === undefined || effRoutes === undefined) return runtimeDone('effective-evidence-missing', undefined, toVersion)
+  if (effective === undefined || effRoutesRaw === undefined || effRoutes === undefined) return unproven('effective-evidence-missing', toVersion)
   const expectedVersion = rawVersionExplicit ? rawVersionNode as number : LEGACY_ROUTE_DEFAULTS_VERSION
-  if (effVersionNumber !== expectedVersion) return runtimeDone('effective-mismatch', undefined, toVersion)
+  if (effVersionNumber !== expectedVersion) return unproven('effective-mismatch', toVersion)
   if (rawRoutesOwn) {
     const effKeys = Object.keys(effRoutes)
     if (rawStaticRoutes !== undefined) {
       const rawKeys = Object.keys(rawStaticRoutes)
-      if (rawKeys.length !== effKeys.length || rawKeys.some(k => !Object.hasOwn(effRoutes, k))) return runtimeDone('effective-mismatch', undefined, toVersion)
+      if (rawKeys.length !== effKeys.length || rawKeys.some(k => !Object.hasOwn(effRoutes, k))) return unproven('effective-mismatch', toVersion)
       for (const key of rawKeys) {
         const rawRow = asRecord(rawStaticRoutes[key]) as Record<string, unknown> | undefined
         const effRow = asRecord(effRoutes[key]) as Record<string, unknown> | undefined
-        if (rawRow === undefined || effRow === undefined) return runtimeDone('effective-mismatch', undefined, toVersion)
-        for (const [field, value] of Object.entries(rawRow)) if (!isDeepStrictEqual(effRow[field], value)) return runtimeDone('effective-mismatch', undefined, toVersion)
+        if (rawRow === undefined || effRow === undefined) return unproven('effective-mismatch', toVersion)
+        for (const [field, value] of Object.entries(rawRow)) if (!isDeepStrictEqual(effRow[field], value)) return unproven('effective-mismatch', toVersion)
       }
     }
   }
-  else if (Object.keys(effRoutes).length > 0) return runtimeDone('effective-mismatch', undefined, toVersion)
+  else if (Object.keys(effRoutes).length > 0) return unproven('effective-mismatch', toVersion)
   const effDisabledRaw = effective['disabledDefaultRoutes']
   if (disabledRaw === undefined) {
-    if (effDisabledRaw !== undefined && !(Array.isArray(effDisabledRaw) && effDisabledRaw.length === 0)) return runtimeDone('effective-mismatch', undefined, toVersion)
+    if (effDisabledRaw !== undefined && !(Array.isArray(effDisabledRaw) && effDisabledRaw.length === 0)) return unproven('effective-mismatch', toVersion)
   } else {
-    if (!Array.isArray(effDisabledRaw) || !isDeepStrictEqual(effDisabledRaw, disabledRaw)) return runtimeDone('effective-mismatch', undefined, toVersion)
+    if (!Array.isArray(effDisabledRaw) || !isDeepStrictEqual(effDisabledRaw, disabledRaw)) return unproven('effective-mismatch', toVersion)
   }
   const rawRoutes = rawRoutesOwn ? asRecord(raw['routes']) as Record<string, T> : {}
   const rawDisabled = Array.isArray(disabledRaw) ? disabledRaw as string[] : []
-  const fromVersion = rawRoutesOwn ? (rawVersionExplicit ? rawVersionNode as number : LEGACY_ROUTE_DEFAULTS_VERSION) : 0
+  const fromVersion = origin(rawRoutesOwn, expectedVersion, rawDisabled)
   const plan = planRouteDefaults(rawRoutes, fromVersion, rawDisabled, toVersion)
-  if (plan.conflicts.length > 0) return runtimeDone('', { kind: 'manual', ops: [], reason: plan.conflicts[0] }, toVersion)
+  if (plan.conflicts.length > 0) return unproven(plan.conflicts[0]!, toVersion)
+  if (dynamic) return runtimeDone('dynamic-raw-config', undefined, toVersion)
+  if (toVersion === 4) {
+    // The package already supplies U. Do not manufacture a user override just
+    // because an unrelated setting replaced the inherited config block.
+    if (fromVersion === 0 || expectedVersion === 4) return runtimeDone('', { kind: 'not-needed', ops: [] }, 4)
+  }
   const ops: SettingsPathOpLike[] = []
   if (!isDeepStrictEqual(rawRoutes, plan.routes)) {
     for (const key of Object.keys(rawRoutes)) if (!Object.hasOwn(plan.routes, key)) ops.push({ op: 'unset', path: ['routes', key] })

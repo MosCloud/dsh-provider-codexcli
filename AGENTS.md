@@ -9,10 +9,10 @@
 
 - `dsh-provider-codexcli` 是 DeepSeek Harness 的模型路由插件：通过本机已登录的 `codex` CLI
   提供模型，而不是走 OAuth/API key 直连。
-- 当前默认路由是 `codex-cli-work` 与 `codex-cli-agent`（后者只供 DSH 委派的本地子会话）。
-  两者都不向 Codex 声明 DSH 工具，也不读取 `options.tools`/`toolHistory`；Codex 自己的原生
-  命令工具仍可能运行在 Codex 沙箱内。`codex-cli-agent` 不发布公共模型目录因此不出现在普通
-  模型选择器；固定委派走精确解析，不能把空的公共目录当作 Agent 未注册或 CLI 故障。
+- 本分支唯一默认 provider 是 `codex-cli`。主会话与子会话共用公开目录，以 DSH Session
+  的真实 origin 判断委派职责，不以路由名或提示词猜身份。不向 Codex 声明 DSH 工具，也不读取
+  `options.tools`/`toolHistory`；Codex 原生命令仍可在其沙箱内运行。固定委派只认经确认的内置
+  注册，不能按 ID 绑定自定义路由；旧版/自定义 agent 模式仍不公开模型。
 - 模型路由、进程、绑定和目录逻辑分别在 `src/`；细节见 `docs/ARCHITECTURE.md`。
 
 ## 常用命令
@@ -85,5 +85,5 @@ npm run upgrade:check      # 静态审计 + 真实握手；不带 --live 不跑�
 - 文档搬家：同步 `README*`、`package.json` 的 `files`、`scripts/verify.mjs` 及历史引用；
 - 代码或测试变更提交前至少：`npm run typecheck`、受影响离线探针通过、`git diff --check`、
   `git status --short`；纯文档变更按需检查。`check-lib-current` 在未提交的新 `lib/` 上预期失败；
-  提交后且获得真实模型调用授权时再运行 `npm run verify -- --full --authorized-by <id> --budget-turns <N>`
-  （Step 25 前会明确 BLOCKED）；当前 4b 只验证离线层与模拟调度，完整验证通过前不要宣称已通过。
+  获准提交后在干净候选上运行 `npm run verify -- --offline`。`--full` 仍有未开放的宿主、CLI
+  和真实推理前置条件，单有授权参数不会解除 BLOCKED；不得把离线或假服务通过当作完整验证。
