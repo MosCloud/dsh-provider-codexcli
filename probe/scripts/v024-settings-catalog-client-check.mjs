@@ -12,6 +12,12 @@ check(parseRemoteCatalogView(snap({ visibleRows: [{ id: 'a', name: 'A', efforts:
 check(parseRemoteCatalogView(snap({ status: 'bogus' })) === undefined, 'unknown status rejected')
 check(parseRemoteCatalogView(snap({ failure: 'secret/path' })) === undefined, 'unknown failure code rejected')
 check(parseRemoteCatalogView(snap({ visibleRows: [{ id: 'a', name: 'A', efforts: [1], defaultEffort: 'low' }] })) === undefined, 'non-string effort rejected')
+const state = { registered: [{ ...snap().snapshot.routes[0], displayName: 'Work' }], rejected: [] }
+const parsePlan = builtinPlanned => parseRemoteCatalogView({ ...snap(), routeState: { ...state, builtinPlanned } })
+check(parsePlan(true)?.routeState.builtinPlanned === true && parsePlan(false)?.routeState.builtinPlanned === false,
+  'current builtin plan preserves both values')
+check(parsePlan(undefined)?.routeState !== undefined && parsePlan('true') === undefined,
+  'older route metadata remains valid; malformed builtin plan is not proof')
 let now = 1000
 const gate = new CatalogViewGate(() => now, 100)
 check(DEFAULT_CATALOG_TTL_MS === 5_000 && gate.lifetimeMs === 100 && new CatalogViewGate(() => now).lifetimeMs === 5_000,

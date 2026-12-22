@@ -80,7 +80,7 @@ export function registerCommands(ctx: Context, source: DelegationSource) {
           signal.throwIfAborted()
           requireParent(ctx, agent, parentModel)
           if (ctx.commands.find(agent, command)?.handler !== handler) throw new Error('命令已变更。')
-          source.snapshot() // current built-in route, not just its activation-time id
+          return source.snapshot() // current built-in route, not just its activation-time id
         }
         parent()
         if (!(await readTasks(agent.session)).accepts(commandId, command)) throw new Error('任务名称冲突或命令记录不可用。')
@@ -88,19 +88,25 @@ export function registerCommands(ctx: Context, source: DelegationSource) {
         if (!tool) throw new Error('当前会话未启用 ' + name + '。')
         const execute = tool.execute
         const provider = task.provider ?? 'codex-cli'
+        if (!dedicated) requireAllowed(ctx, provider)
+        const model = task.model ? exactModel(task.model, await ctx.llm.listModels(provider)) : undefined
         const verify = () => {
-          parent()
+          const { catalog } = parent()
           if (ctx.tools.get(name, agent) !== tool || tool.execute !== execute) throw new Error('委派工具已变更。')
           if (dedicated) {
             const owner = ctx.get('codexCliDedicated') as Dedicated | undefined
             if (!owner?.owns(tool)) throw new Error('专用委派工具未由当前插件接管。')
+            // listModels only advertises enabled models. A display name cannot
+            // take over an exact ID omitted by that filter, even after approval.
+            if (task.model && model !== task.model) {
+              if (!catalog.fresh || !catalog.complete || catalog.status !== 'ready') throw new Error('无法核验模型目录，请刷新后重试。')
+              if (catalog.visibleRows.some(row => row.id === task.model)) throw new Error('该模型 ID 不可用，请启用该模型或指定其他模型 ID。')
+            }
           } else {
             requireSpawn(ctx, agent, tool)
             requireAllowed(ctx, provider)
           }
         }
-        if (!dedicated) requireAllowed(ctx, provider)
-        const model = task.model ? exactModel(task.model, await ctx.llm.listModels(provider)) : undefined
         const effort = task.effort === 'auto' && !dedicated ? undefined : task.effort
         if (!dedicated) requireAllowed(ctx, provider, model)
         const args = {

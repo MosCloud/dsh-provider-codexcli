@@ -1834,10 +1834,17 @@ function parseRemoteCatalogView(raw) {
             return undefined;
         if (registered.length !== routes.length || registered.some(r => !routes.some(x => x.provider === r.provider && x.mode === r.mode)))
             return undefined;
+        const builtinPlanned = state['builtinPlanned'];
+        if (builtinPlanned !== undefined && typeof builtinPlanned !== 'boolean')
+            return undefined;
         const dedicatedRegistered = state['dedicatedRegistered'];
         if (dedicatedRegistered !== undefined && typeof dedicatedRegistered !== 'boolean')
             return undefined;
-        routeState = { registered, rejected, ...(dedicatedRegistered === undefined ? {} : { dedicatedRegistered }) };
+        routeState = {
+            registered, rejected,
+            ...(builtinPlanned === undefined ? {} : { builtinPlanned }),
+            ...(dedicatedRegistered === undefined ? {} : { dedicatedRegistered }),
+        };
     }
     return {
         protocolVersion: 1,
@@ -2896,6 +2903,12 @@ exports.CatalogViewGate = CatalogViewGate;
         const liveGate = typeof props.readCatalog === 'function' && runtime.catalogClient !== undefined
           ? new runtime.catalogClient.CatalogViewGate(Date.now, liveTtlMs) : undefined
         eng.catalogGate = liveGate
+        // An edit can change builtin ownership without changing any public ID.
+        const routesKeyOf = snapshot => {
+          if (liveGate === undefined) return publicIdsOf(snapshot).join('|')
+          const { routes, routeDefaultsVersion, disabledDefaultRoutes } = snapshot.value
+          return JSON.stringify([routes, routeDefaultsVersion, disabledDefaultRoutes])
+        }
         const liveView = () => liveGate === undefined ? undefined : liveGate.current(liveGate.connectionGen)
         const snapshotContext = snapshot => ({
           contextKey: snapshot === undefined ? undefined : contextKeyOf(snapshot),
@@ -3381,7 +3394,9 @@ exports.CatalogViewGate = CatalogViewGate;
           const state = session.controller.getState()
           const snapshot = state.snapshot
           if (!snapshot) return
-          const routesKey = publicIdsOf(snapshot).join('|')
+          // Even an empty table can inherit or remove a still-running builtin.
+          const canLoadCatalog = liveGate !== undefined || publicIdsOf(snapshot).length > 0
+          const routesKey = routesKeyOf(snapshot)
           const cliKey = snapshot.value.codexBin ?? null
           const token = snapshot.value.refreshToken
           const selectionKey = selectionKeyOf(snapshot)
@@ -3421,7 +3436,7 @@ exports.CatalogViewGate = CatalogViewGate;
             eng.catalogStatus = 'idle'
             eng.catalogError = false
             if (!eng.pendingRecovery) { eng.lastOutcome = undefined; eng.recoveryNotice = false }
-            if (routesKey !== '') loadCatalog()
+            if (canLoadCatalog) loadCatalog()
             return
           }
           if (tokenChanged) {
@@ -3437,11 +3452,11 @@ exports.CatalogViewGate = CatalogViewGate;
               try { session.controller.clearFieldError('models') } catch {}
             }
             if (liveGate === undefined) invalidateEvidence()
-            if (routesKey !== '') loadCatalog()
+            if (canLoadCatalog) loadCatalog()
             else { eng.catalogPending = false; eng.catalogStatus = 'idle'; eng.catalogError = false }
             return
           }
-          if (selectionChanged && routesKey !== '') {
+          if (selectionChanged && publicIdsOf(snapshot).length > 0) {
             eng.refreshAnnouncementCount = undefined
             if (!eng.pendingRecovery && !eng.recoveryNotice) eng.lastOutcome = undefined
             // Ordinary model switches never change what the CLI offers. Keep
@@ -3672,7 +3687,7 @@ exports.CatalogViewGate = CatalogViewGate;
             if (session.controller.getState().status !== 'ready') return
             const initialSnap = session.controller.getState().snapshot
             if (initialSnap !== undefined && eng.catalogRoutesKey === undefined) {
-              eng.catalogRoutesKey = publicIdsOf(initialSnap).join('|')
+              eng.catalogRoutesKey = routesKeyOf(initialSnap)
               eng.catalogCliKey = initialSnap.value.codexBin ?? null
               eng.catalogSelectionKey = selectionKeyOf(initialSnap)
               eng.catalogTokenKey = initialSnap.value.refreshToken
@@ -3910,9 +3925,16 @@ exports.CatalogViewGate = CatalogViewGate;
       const routeState = shownLiveView?.routeState
       const registeredRows = Array.isArray(routeState?.registered) ? routeState.registered : []
       const builtin = registeredRows.find(isBuiltin)
-      const configured = snapshot.value.routes ?? {}
-      const routes = builtin && Object.keys(configured).length === 0 && snapshot.value.routeDefaultsVersion !== 4
-        ? { 'codex-cli': builtin } : configured
+      const routes = { ...snapshot.value.routes }
+      const planned = routeState?.builtinPlanned
+      // Only the host can distinguish inheritance from an explicit empty map
+      // and prove the legacy rows are factory defaults. Keep unrelated routes.
+      if (builtin && planned === true) {
+        delete routes['codex-cli-chat']
+        delete routes['codex-cli-work']
+        delete routes['codex-cli-agent']
+        routes[builtin.provider] = builtin
+      }
       const routeRank = id => id === 'codex-cli' ? 0 : id === 'codex-cli-work' ? 1 : id === 'codex-cli-agent' ? 2 : 3
       const entries = Object.entries(routes).sort(([left], [right]) => routeRank(left) - routeRank(right))
       const rejectedRows = Array.isArray(routeState?.rejected) ? routeState.rejected : []
@@ -3932,6 +3954,7 @@ exports.CatalogViewGate = CatalogViewGate;
         if (actual !== undefined) {
           const configuredMode = route?.mode ?? (id === 'codex-cli-agent' ? 'agent' : 'chat')
           const same = actual.mode === configuredMode && actual.displayName === route?.displayName
+            && (id !== 'codex-cli' || planned === undefined || planned === isBuiltin(actual))
           return same ? t('routeRuntimeRegistered') : `${t('routeRuntimePending')} · ${actual.displayName} / ${actual.mode}`
         }
         return t('routeRuntimePending')
@@ -3944,7 +3967,7 @@ exports.CatalogViewGate = CatalogViewGate;
         : entries.map(([id, route]) => {
           return h('div', { key: id, className: 'dsh-cx023-row', style: row },
             h('div', { style: { minWidth: 0 } }, h('div', { style: { fontSize: 14, fontWeight: 550 } }, h('span', { style: { marginRight: 8 } }, route?.displayName ?? id), h('code', { style: { fontSize: 11.5, color: T.tertiary, fontFamily: T.code } }, id)),
-              h('div', { style: desc }, rejectedRows.some(candidate => candidate.provider === id) ? `${t('routeRuntimeRejected')} · ${id === 'codex-cli-agent' ? 'reserved-agent-mode' : 'legacy-route-conflict'}` : t(id === builtin?.provider ? 'routeUnifiedHelp' : id === 'codex-cli-agent' && !rejectedRows.some(candidate => candidate.provider === id) ? 'routeAgentHelp' : route?.mode === 'agent' ? 'routeDelegatedOnlyHelp' : id === 'codex-cli-work' || (id === 'codex-cli-chat' && legacyMapped) ? 'routeWorkHelp' : 'routeCustomHelp'))),
+              h('div', { style: desc }, rejectedRows.some(candidate => candidate.provider === id) ? `${t('routeRuntimeRejected')} · ${id === 'codex-cli-agent' ? 'reserved-agent-mode' : 'legacy-route-conflict'}` : t(id === builtin?.provider && planned !== false ? 'routeUnifiedHelp' : id === 'codex-cli-agent' && !rejectedRows.some(candidate => candidate.provider === id) ? 'routeAgentHelp' : route?.mode === 'agent' ? 'routeDelegatedOnlyHelp' : id === 'codex-cli-work' || (id === 'codex-cli-chat' && legacyMapped) ? 'routeWorkHelp' : 'routeCustomHelp'))),
             h('div', { style: { textAlign: 'end', fontSize: 11, color: T.tertiary } }, h('div', null, t('configured')), h('div', { 'data-dsh-cx-runtime': id }, runtimeText(id, route))))
         })
       const removedNodes = removedRows.map(row => h('div', { key: `runtime-${row.provider}`, className: 'dsh-cx023-row', style: row }, h('div', null, h('div', { style: { fontSize: 14, fontWeight: 550 } }, row.displayName, ' ', h('code', { style: { fontSize: 11.5, color: T.tertiary } }, row.provider)), h('div', { style: desc }, `${t('routeRuntimeRemoved')} · ${row.mode}`)), h('span', { style: { fontSize: 11, color: T.tertiary } }, row.mode)))

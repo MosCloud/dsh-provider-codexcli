@@ -1513,6 +1513,61 @@ await test('Step 10 05c queued CLI/restore rejects external reversion after own 
     } finally { await m.cleanup() }
   }
 })
+await test('Step 13 route display follows the current builtin plan, not the marker', async () => {
+  const { planRawRouteMigration } = await import('../../lib/route-migration.js')
+  const row = (suffix, mode = 'chat') => ({ displayName: 'OpenAI (Codex CLI)' + suffix, mode, tools: false, serviceTier: 'default' })
+  const agent = row(' · Agent', 'agent')
+  const cwd = { __jsExpr: 'null' }
+  for (const [label, raw] of [
+    ['inherited v4', { routeDefaultsVersion: 4 }],
+    ['v3 with dynamic cwd', { routeDefaultsVersion: 3, cwd, routes: { 'codex-cli-work': row(' · Work'), 'codex-cli-agent': agent } }],
+    ['v2 with extra route', { routeDefaultsVersion: 2, routes: { 'codex-cli-chat': row(' · Chat'), 'codex-cli-agent': agent, extra: row(' · Other') } }],
+  ]) {
+    const settings = new FakeSettings({ routes: raw.routes ?? {}, models: ['a'] })
+    Object.assign(settings.value, { routeDefaultsVersion: raw.routeDefaultsVersion, disabledDefaultRoutes: [] })
+    const plan = () => planRawRouteMigration({ rawConfig: raw, effectiveConfig: settings.value, layerProven: false, targetLayer: 'unknown' })
+    const initial = plan()
+    check(initial.builtin && (!raw.cwd || initial.persistence.reason === 'dynamic-raw-config'), label + ': runtime ownership from raw + effective plan')
+    // Registration is fixed for the lifetime of this mount, not recalculated on edits.
+    const registered = Object.entries(initial.runtimeRoutes).map(([provider, r]) => ({
+      provider, mode: r.mode, displayName: r.displayName, ...(provider === 'codex-cli' && initial.builtin ? { builtin: true } : {}),
+    }))
+    let reads = 0
+    const m = await mount({ settings, readCatalog: async () => ({
+      protocolVersion: 1, routeState: { registered, rejected: [], builtinPlanned: plan().builtin },
+      snapshot: { instanceId: 'route-display', sourceEpoch: 1, snapshotGeneration: ++reads,
+        routes: registered.map(({ provider, mode }) => ({ provider, mode })), status: 'ready', complete: true, fresh: true,
+        visibleRows: [{ id: 'a', name: 'a', efforts: ['low'], defaultEffort: 'low' }] },
+    }) })
+    const rows = () => m.all('[data-dsh-cx-runtime]').map(el => [el.dataset.dshCxRuntime, el.textContent])
+    const update = async patch => {
+      Object.assign(raw, patch)
+      settings.external(patch)
+      await act(async () => { m.emit('settings/document-updated', NS, settings.revision) })
+    }
+    try {
+      const shown = new Map(rows())
+      check(shown.size === registered.length && registered.every(r => shown.get(r.provider) === '当前已注册')
+        && m.text().includes('主会话和子会话共用模型目录') && !/未配置路由|待重载|重载后移除/.test(m.text()),
+        label + ': only planned rows render as registered', { rows: rows(), removed: m.text().includes('重载后移除') })
+      if (!raw.routes) {
+        await update({ routes: {}, disabledDefaultRoutes: ['codex-cli'] })
+        check(!rows().length && m.text().includes('当前仍运行，重载后移除') && reads === 2,
+          'hot disable with unchanged empty effective routes rechecks ownership once', { rows: rows(), reads })
+      } else if (raw.cwd) {
+        await update({ routes: { ...raw.routes, 'codex-cli-work': row(' · Custom') } })
+        check(rows().length === 2 && rows()[0][1].includes('待重载') && m.text().includes(' · Custom')
+          && m.text().includes('当前仍运行，重载后移除'), 'customized Work survives same-ID edit after mount', rows())
+        await update({ routes: { 'codex-cli': row('') } })
+        check(rows()[0]?.[1].includes('待重载') && !m.text().includes('主会话和子会话共用模型目录'),
+          'same-name v3 collision cannot borrow builtin status', rows())
+        await update({ routes: {} })
+        check(!rows().length && m.text().includes('当前仍运行，重载后移除'), 'explicit v3 empty table does not inherit', rows())
+      }
+      check(settings.ops.length === 0, label + ': display never writes settings')
+    } finally { await m.cleanup() }
+  }
+})
 await test('Step 13 routeState runtime status and mode-aware help', async () => {
   const mkView = routeState => ({ protocolVersion: 1, ...(routeState === undefined ? {} : { routeState }), snapshot: { instanceId: 'i-13', sourceEpoch: 1, snapshotGeneration: 1, routes: [{ provider: 'codex-cli-work', mode: 'chat' }, { provider: 'old-extra', mode: 'chat' }], status: 'ready', complete: true, fresh: true, visibleRows: [{ id: 'a', name: 'a', efforts: ['low'], defaultEffort: 'low' }] } })
   {

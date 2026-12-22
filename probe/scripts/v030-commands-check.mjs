@@ -1,5 +1,17 @@
 /** Human commands: task boundaries and parent-owned, replayable attribution. No CLI. */
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Context } from '@deepseek-ai/cordis'
+import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
+import RemoteAccess from '@deepseek-ai/dsh-api-remote-access'
+import Gateway from '@deepseek-ai/dsh-api-gateway'
+import Commands from '@deepseek-ai/dsh-commands'
+import Tools from '@deepseek-ai/dsh-tools'
+import { CodexChatAdapter } from '../../lib/adapter.js'
+import { apply } from '../../lib/delegation.js'
+import { registerCommands } from '../../lib/delegation-commands.js'
 import { parseTask, exactModel, readTasks } from '../../lib/delegation-task.js'
 import { projectChatRequest } from '../../lib/request-projection.js'
 
@@ -82,3 +94,110 @@ assert(!(await project(parent,[notice],'subagent')).join('').includes('复核'))
 const alternate = { ...cat, data: { ...cat.data, label: '另一个父会话' } }
 assert.match((await project(session([run,alternate,notice]),[notice]))[0], /另一个父会话/)
 pass('same name across parents, inherited prefix, forged sender, duplicate or missing evidence never borrow a label')
+
+// Use the real command and tool runtimes. The adapter filters disabled IDs out
+// of listModels; only the source snapshot can still distinguish IDs from names.
+const dir = mkdtempSync(join(tmpdir(), 'codex-commands-'))
+const ctx = new Context()
+try {
+  const provider = 'codex-cli', factory = 'gpt-6.3-astra'
+  const rows = [...models, { id: factory, name: 'Unique Name' }]
+    .map(row => ({ ...row, efforts: ['low', 'high'], defaultEffort: 'low' }))
+  const catalog = { status: 'ready', complete: true, fresh: true, visibleRows: rows, snapshotGeneration: 1 }
+  const state = { catalog, models: [], scopeEpoch: 0 }
+  const source = { snapshot: () => state, commandChecks: new WeakMap() }
+  const adapter = new CodexChatAdapter({ builtin: true, mode: 'chat', provider }, () => undefined, {
+    current: () => rows.map(({ id, name }) => ({ info: { id, name } })), snapshot: () => catalog,
+  }, { enabledModels: () => state.models })
+  const log = [], tools = [], starts = []
+  const owner = { ...session(log), header: {}, append(type, data) {
+    const e = { type, data, seq: log.length }
+    log.push(e)
+    return e
+  } }
+  let model = 'c', changeParent = false, lists = 0
+  const agent = { session: owner, id: 'parent', options: {}, model: { current: () => ({ provider, model, reasoningEffort: 'high' }) } }
+  const llm = {
+    listModels(id) { lists++; return adapter.listModels(id) },
+    async resolveCallConfig(options) {
+      if (changeParent) model = 'b'
+      return { ...options, reasoningEffort: options.reasoningEffort ?? 'low' }
+    },
+  }
+  const spawn = { capabilities: { agentOptions: true, agentPreset: true, depthLimit: true } }
+  const subagents = {
+    resolveMaxDepth: () => 1, rootOf: a => a, getProvider: () => spawn,
+    async startActivation(req) {
+      starts.push(req)
+      owner.append('subagent/catalog', { version: 3, mode: 'continuable', name: req.name, childId: 'child-' + req.name, label: req.label })
+      return { name: req.name }
+    },
+    resolveName: (_, name) => 'child-' + name,
+  }
+  const profileContext = { dir, patchPath: join(dir, 'cordis.patch.yml'), home: join(dir, 'home'), overlayPaths: [], installAnchor: join(dir, 'package.json') }
+  writeFileSync(profileContext.installAnchor, JSON.stringify({ private: true, dsh: { profile: { bundles: [] } } }))
+  writeFileSync(profileContext.patchPath, '[]')
+  const entry = { options: { id: 'tool-subagent-codex-local', name: 'dsh-provider-codexcli/delegation', config: {} }, fiber: ctx.fiber }
+  await ctx.plugin(TypertRegistry)
+  await ctx.plugin(RemoteAccess)
+  await ctx.plugin(Gateway, {})
+  for (const [key, value] of Object.entries({
+    agents: { get: () => agent }, sessions: { get: () => owner }, systemPrompt: { tools() {} }, llm, subagents,
+    profileContext, configEditor: { entries: () => [entry] }, codexCliBuiltin: source, agentPresets: { resolve: id => ({ id }) },
+    subagentModelSelection: { allowedRoutes: () => rows.map(r => ({ provider, model: r.id })) },
+  })) ctx.provide(key, value)
+  await ctx.plugin(Commands)
+  await ctx.plugin(Tools, {})
+  let base
+  ctx.tools.setRoot({ include(r) { base = r; return () => {} }, get: (...a) => base.get(...a), getAll: (...a) => base.getAll(...a) })
+  ctx.fiber.entry = entry
+  apply(ctx)
+  registerCommands(ctx, source)
+  ctx.on('tools/execute', (exec, next) => { tools.push(exec); return next() })
+
+  async function dispatch(enabled, line) {
+    state.models = enabled
+    state.scopeEpoch++
+    const t = tools.length, s = starts.length, n = lists
+    const { commandId, result } = await ctx.commands.execute(agent, '/codex-cli ' + line, [], new AbortController().signal)
+    return { commandId, result, executed: tools.slice(t), created: starts.slice(s), reads: lists - n }
+  }
+  for (const [enabled, line, target, override] of [
+    [[], '--model a -- 正例', 'a', { model: 'a' }],
+    [['b'], '使用模型 共同、推理强度 high -- 正例', 'b', { model: 'b', reasoning_effort: 'high' }],
+    [[factory], '--model "Unique Name" -- 正例', factory, { model: factory }],
+    [[], '正例', factory, {}],
+  ]) {
+    const { commandId, result, executed, created, reads } = await dispatch(enabled, line)
+    assert.equal(result.kind, 'success', result.text)
+    assert.equal(reads, override.model ? 1 : 0)
+    assert.equal(executed.length, 1)
+    assert.equal(executed[0].name, 'subagent_codex_local')
+    assert.deepEqual(executed[0].arguments, { name: commandId, description: '正例', prompt: '正例', ...override })
+    assert.equal(created.length, 1)
+    assert.equal(created[0].name, commandId)
+    assert.equal(created[0].parent, agent)
+    assert.deepEqual(created[0].agentOptions, { provider, model: target, reasoningEffort: override.reasoning_effort })
+  }
+  pass('command → dedicated tool → manager: ID priority, unique enabled names, one-off effort and defaults')
+
+  const rejected = []
+  for (const line of ['--model a -- 禁用', '使用模型 a、推理强度 high -- 禁用']) {
+    const { result, executed, created, reads } = await dispatch(['c'], line)
+    rejected.push([result.kind, executed.length, created.length, reads])
+  }
+  assert.deepEqual(rejected, [['error', 0, 0, 1], ['error', 0, 0, 1]])
+  pass('disabled exact ID never becomes another model via its display name, in either syntax')
+
+  changeParent = true
+  const changed = await dispatch([], '--model c -- 预检')
+  assert.equal(model, 'b')
+  assert.equal(changed.executed.length, 1)
+  assert.equal(changed.result.kind, 'error')
+  assert.match(changed.result.text, /主会话/)
+  assert.equal(changed.created.length, 0)
+  pass('parent model changed inside dedicated preflight: reject before activation')
+} finally {
+  await ctx.fiber.dispose()
+  rmSync(dir, { recursive: true, force: true })
+}

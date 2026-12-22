@@ -11,6 +11,7 @@ export interface RouteStateRejection {
   readonly reason: 'reserved-agent-mode' | 'legacy-route-conflict'
 }
 export interface CatalogRouteState {
+  readonly builtinPlanned?: boolean
   readonly dedicatedRegistered?: boolean
   readonly registered: readonly { readonly provider: string; readonly displayName: string; readonly mode: 'chat' | 'agent'; readonly builtin?: true }[]
   readonly rejected: readonly RouteStateRejection[]
@@ -125,6 +126,7 @@ export class CatalogRemote extends TypertRemoteService {
       protocolVersion: CATALOG_PROTOCOL_VERSION,
       snapshot: cloneSnapshot(snapshot),
       ...(state === undefined ? {} : { routeState: {
+        ...(state.builtinPlanned === undefined ? {} : { builtinPlanned: state.builtinPlanned }),
         ...(state.dedicatedRegistered === undefined ? {} : { dedicatedRegistered: state.dedicatedRegistered }),
         registered: state.registered.map(row => ({ provider: row.provider, displayName: row.displayName, mode: row.mode, ...(row.builtin ? { builtin: true as const } : {}) })),
         rejected: state.rejected.map(row => ({ provider: row.provider, reason: row.reason })),
