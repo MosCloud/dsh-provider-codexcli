@@ -45,18 +45,21 @@ readline.createInterface({ input: process.stdin }).on('line', line => { let m; t
   let failed = 0; const check = (ok, label, detail = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}${detail === '' ? '' : `  ${detail}`}`); if (!ok) failed += 1 }
 
   let codexBin = '   '; let token = 0; let forcedReuse = false
-  const routes = { 'codex-cli-work': { displayName: 'Work', mode: 'chat', tools: false, serviceTier: 'default' } }
-  const config = { routes: { get: () => routes }, codexBin: { get: () => forcedReuse ? binB : codexBin }, refreshToken: { get: () => token }, cwd: { get: () => tmp }, modelCacheTtlMinutes: { get: () => 60 }, idleRecycleMinutes: { get: () => 60 }, maxThreads: { get: () => 8 }, models: { get: () => [] }, threadSection: { get: () => '' }, injectThirdPartyProfile: { get: () => false } }
+  const routes = { 'codex-cli': { displayName: 'OpenAI (Codex CLI)', mode: 'chat', tools: false, serviceTier: 'default' } }
+  const config = { routeDefaultsVersion: { get: () => 4 }, routes: { get: () => routes }, codexBin: { get: () => forcedReuse ? binB : codexBin }, refreshToken: { get: () => token }, cwd: { get: () => tmp }, modelCacheTtlMinutes: { get: () => 60 }, idleRecycleMinutes: { get: () => 60 }, maxThreads: { get: () => 8 }, models: { get: () => [] }, threadSection: { get: () => '' }, injectThirdPartyProfile: { get: () => false } }
   const handlers = new Map(); const disposers = []; const adapters = []
-  const ctx = { fiber: { entry: { options: { id: 'llm-codex-cli', config: { routes: config.routes.get() } } } }, logger: { warn() {}, debug() {} }, on(name, fn) { if (!handlers.has(name)) handlers.set(name, new Set()); handlers.get(name).add(fn); return () => handlers.get(name)?.delete(fn) }, effect(fn) { const off = fn(); if (typeof off === 'function') disposers.push(off); return () => {} }, inject(names, cb) {
+  // A live DSH session keeps its identity across reads, including the pre-dispatch recheck.
+  const sessions = new Map(['g0-bad-reuse', 'g0-invalid'].map(id => [id, { id, header: { origin: 'ordinary' }, cwd: tmp }]))
+  const ctx = { fiber: { entry: { options: { id: 'llm-codex-cli', config: { routes, routeDefaultsVersion: 4 } } } }, logger: { warn() {}, debug() {} }, on(name, fn) { if (!handlers.has(name)) handlers.set(name, new Set()); handlers.get(name).add(fn); return () => handlers.get(name)?.delete(fn) }, effect(fn) { const off = fn(); if (typeof off === 'function') disposers.push(off); return () => {} }, inject(names, cb) {
     if (names.includes('settings')) cb({ effect: fn => { const off = fn(); if (typeof off === 'function') disposers.push(off) }, settings: { configure() {} } })
-    if (names.includes('sessions') && names.includes('sandboxPolicy')) cb({ effect: fn => { const off = fn(); if (typeof off === 'function') disposers.push(off) }, sessions: { get: id => ({ id, header: { origin: 'ordinary' }, cwd: tmp }) }, get(name) { if (name === 'sandboxPolicy') return { resolve: () => ({ mode: 'read-only', workspaceRoot: tmp }) }; if (name === 'agents') return { turnBoundaryOf: () => ({ lastTurn: 1 }) }; return undefined } })
+    if (names.includes('sessions') && names.includes('sandboxPolicy')) cb({ effect: fn => { const off = fn(); if (typeof off === 'function') disposers.push(off) }, sessions, get(name) { if (name === 'sandboxPolicy') return { resolve: () => ({ mode: 'read-only', workspaceRoot: tmp }) }; if (name === 'agents') return { turnBoundaryOf: () => ({ lastTurn: 1 }) }; return undefined } })
     return () => {}
   }, llm: { registerAdapter(providers, adapter) { adapters.push({ providers, adapter }); return () => {} }, registerConfigurableProviders() { return () => {} } } }
   const emit = () => { for (const fn of [...(handlers.get('settings/document-updated') ?? [])]) fn() }
-  const list = async () => await adapters[0].adapter.listModels('codex-cli-work')
+  const list = async () => await adapters[0].adapter.listModels('codex-cli')
   try {
     apply(ctx, config); await sleep(10)
+    check(adapters.length === 1 && adapters[0].providers.join(',') === 'codex-cli', 'the v4 fixture registered the unified provider')
     mark(); const fallback = await list(); const fallbackDelta = since()
     check(fallback.map(m => m.id).join(',') === 'a-model' && fallbackDelta.some(e => e.variant === 'A' && e.phase === 'app-server'), 'whitespace codexBin falls back to PATH codex and starts absolute fake A under isolated PATH', JSON.stringify({ fallback: fallback.map(m => m.id) }))
 
@@ -69,7 +72,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => { let m; t
     const badStart = log().length; forcedReuse = true; codexBin = join(tmp, 'does-not-exist.mjs'); mark(); emit()
     const badBegin = Date.now(); let badError
     try {
-      for await (const _ of adapters[0].adapter.stream({ model: 'a-model', sessionId: 'g0-bad-reuse', signal: AbortSignal.timeout(900), messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] })) {}
+      for await (const _ of adapters[0].adapter.stream({ model: 'b-model', sessionId: 'g0-bad-reuse', signal: AbortSignal.timeout(900), messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] })) {}
     } catch (error) { badError = error }
     const badElapsedMs = Date.now() - badBegin; forcedReuse = false
     const badDelta = since(); const badEnd = badStart + badDelta.length; const badViolations = rpcDispatchViolations(badDelta)
@@ -80,7 +83,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => { let m; t
     // Normal invalid path event AFTER forcedReuse is closed: retire original B, reject INVALID_CONFIG with bounded cancel and zero new dispatch.
     mark(); emit(); const invalidBegin = Date.now(); let invalidCode; let invalidMessage
     try {
-      for await (const _ of adapters[0].adapter.stream({ model: 'a-model', sessionId: 'g0-invalid', signal: AbortSignal.timeout(1500), messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] })) {}
+      for await (const _ of adapters[0].adapter.stream({ model: 'b-model', sessionId: 'g0-invalid', signal: AbortSignal.timeout(1500), messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] })) {}
     } catch (error) { invalidCode = error?.code; invalidMessage = error?.message }
     const invalidElapsedMs = Date.now() - invalidBegin; const invalidDelta = since()
     check(invalidCode === 'INVALID_CONFIG' && invalidElapsedMs < 3000 && rpcDispatchAssertion(invalidDelta) && !invalidDelta.some(e => e.phase === 'invoke' || e.phase === 'app-server' || e.phase === 'method'),

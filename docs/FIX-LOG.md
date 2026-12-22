@@ -6,6 +6,12 @@
 
 ### 版本冻结
 
+- 首次 `verify --host` 的 g0 负控在预期派发前返回 `INVALID_REQUEST`：假 sessions.get
+  每次返回新对象，触发 Session 换代保护。仅固定每个 sid 的实例即可恢复负控。正式夹具同时改用
+  v4 内置路由和切换后 B 目录内的模型，核验注册。`g0 --fake-path` 8 项通过：强制复用 B
+  实际发出 thread/start 和 turn/start，取消返回 ABORTED；正常无效路径 INVALID_CONFIG 且零派发。
+  未修改生产身份检查或放宽 RPC 断言。
+
 - 包与锁文件根版本同步为 0.3.0，客户端由构建生成，保留 private 与 DSH 兼容基线。
   升版后 `v024-delegation-defaults-wiring-check` 仅在旧 0.2.3 精确断言失败；
   按 0.3.0 同步目标，保留引擎和实际接线检查，20 项通过。d0 确认客户端与包版本一致。
