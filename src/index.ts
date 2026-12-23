@@ -19,6 +19,8 @@ import type { RouteMode, RouteProfile } from './adapter.ts'
 import type { AgentActivitySink } from './agent-activity.ts'
 import { AgentActivityRemote } from './agent-activity-remote.ts'
 import { CatalogRemote } from './catalog-remote.ts'
+import type { DelegationSource } from './delegation.ts'
+import { registerCommands } from './delegation-commands.ts'
 import { DelegationDefaultsRemote } from './delegation-defaults-remote.ts'
 import { collectDelegationDefaultsWitness, createPresetLifecycleTracker } from './delegation-defaults-witness.ts'
 import { AgentActivityStore, agentActivityDomain } from './agent-activity-store.ts'
@@ -28,12 +30,10 @@ import { ModelCatalog, type CatalogSource } from './catalog.ts'
 import { PlacementManager } from './placement-manager.ts'
 import {
   AGENT_ROUTE_ID,
-  LEGACY_CHAT_ROUTE_ID,
+  UNIFIED_ROUTE_ID,
   migrateRawRouteDefaults,
   planRawRouteMigration,
-  planRouteDefaults,
   ROUTE_DEFAULTS_VERSION,
-  routeDefaultsVersionOf,
   type RouteMigrationLogger,
   type RouteSettingsLike,
 } from './route-migration.ts'
@@ -41,6 +41,7 @@ import { SessionCoordinator } from './session-coordinator.ts'
 
 export {
   AGENT_ROUTE_ID,
+  UNIFIED_ROUTE_ID,
   BUILT_IN_ROUTE_DEFAULTS,
   LEGACY_CHAT_ROUTE_ID,
   LEGACY_CHAT_DISPLAY_NAME,
@@ -101,7 +102,7 @@ export interface Config {
   routes: Volatile<Record<string, RouteConfig>>
   /** Highest built-in route-default version already applied to this profile. */
   routeDefaultsVersion: Volatile<number>
-  /** Built-in route ids this profile explicitly refuses (for example `codex-cli-agent`). */
+  /** Built-in route ids this profile explicitly refuses (for example `codex-cli`). */
   disabledDefaultRoutes: Volatile<string[]>
   /** `codex` executable; unset uses `PATH`. */
   codexBin: Volatile<string | undefined>
@@ -139,12 +140,12 @@ export const Config = z.object({
     serviceTier: z.string().default('default'),
   })).default({}).volatile(),
   // Missing on every profile written before v0.2.1: the schema default marks
-  // it as the legacy v1 snapshot so the new v2 agent route is migrated in.
+  // it as a legacy v1 snapshot; a missing routes map inherits package defaults.
   routeDefaultsVersion: z.number().min(1).default(1)
     .description('Built-in route defaults already applied; legacy profiles omit it')
     .volatile(),
   disabledDefaultRoutes: z.array(z.string()).default([])
-    .description('Built-in route ids to keep disabled, e.g. codex-cli-agent')
+    .description('Built-in route ids to keep disabled, e.g. codex-cli')
     .volatile(),
   codexBin: z.string().description('codex executable; leave empty to use PATH').volatile(),
   // Also chooses where the app-server child starts; each session turn overrides its cwd
@@ -211,12 +212,9 @@ export function apply(ctx: Context, config: Config): void {
   // surfaces address; the plugin name is only the fallback for a bare mount.
   const settingsNs = ctx.fiber.entry?.options.id ?? name
   const routeState = {
-    registered: [] as { provider: string; displayName: string; mode: 'chat' | 'agent' }[],
+    registered: [] as { provider: string; displayName: string; mode: 'chat' | 'agent'; builtin?: true }[],
     rejected: [] as { provider: string; reason: 'reserved-agent-mode' | 'legacy-route-conflict' }[],
   }
-  const rawEntryConfig = (ctx.fiber.entry?.options as unknown as { config?: unknown } | undefined)?.config
-  const routesDeclared = rawEntryConfig !== null && typeof rawEntryConfig === 'object'
-    && !Array.isArray(rawEntryConfig) && Object.hasOwn(rawEntryConfig, 'routes')
   ctx.inject(['settings'], (child) => {
     child.effect(() => child.settings.configure({ auto: false }, ctx.fiber))
     const settings = child.settings as unknown as RouteSettingsLike
@@ -254,46 +252,30 @@ export function apply(ctx: Context, config: Config): void {
     }
   })
 
-  // A save that only touches volatile fields does NOT recompose the plugin — the
-  // loader commits the new values in place (cordis-plugin-loader/src/config/entry.ts:158-166)
-  // — so anything captured at activation keeps that value until the row is reloaded.
-  // `routes` is the one value that genuinely needs a reload (it decides which adapters
-  // exist); everything the panel edits is read through `Volatile#get()` at use time.
-  const configuredRoutes = config.routes.get()
-  // Minimal test contexts predate the versioned fields and keep their exact
-  // configured map. Real DSH schemas materialize routeDefaultsVersion (legacy
-  // profiles default to 1), so old snapshots receive newly introduced defaults.
-  const routeDefaultsVersion = typeof config.routeDefaultsVersion?.get === 'function'
-    ? routeDefaultsVersionOf(config.routeDefaultsVersion.get())
-    : undefined
-  const disabledDefaultRoutes = typeof config.disabledDefaultRoutes?.get === 'function'
-    && Array.isArray(config.disabledDefaultRoutes.get())
-    ? config.disabledDefaultRoutes.get()
-    : []
-  const activationRaw = rawEntryConfig !== null && typeof rawEntryConfig === 'object' && !Array.isArray(rawEntryConfig)
-    ? rawEntryConfig as Record<string, unknown> : undefined
-  const rawRuntimePlan = routeDefaultsVersion === undefined || activationRaw === undefined
-    ? undefined
-    : planRawRouteMigration({
-        rawConfig: activationRaw,
-        effectiveConfig: { routes: configuredRoutes, routeDefaultsVersion, disabledDefaultRoutes },
-        layerProven: false,
-        targetLayer: 'unknown',
-      })
-  const routePlan = routeDefaultsVersion === undefined
-    ? undefined
-    : rawRuntimePlan !== undefined
-      ? { routes: rawRuntimePlan.runtimeRoutes, disabledDefaultRoutes: rawRuntimePlan.runtimeDisabled, conflicts: rawRuntimePlan.conflicts }
-      : planRouteDefaults(configuredRoutes, routesDeclared ? routeDefaultsVersion : 0, disabledDefaultRoutes)
-  if (routePlan !== undefined && routePlan.conflicts.length > 0) {
-    ctx.logger.warn(`codex-cli: route migration conflict (${routePlan.conflicts.join(', ')}); preserving settings and not registering legacy chat id`)
+  // Adapter registration is fixed until reload. Dedicated delegation must still
+  // prove builtin ownership against the current entry and volatile settings.
+  function currentRoutePlan() {
+    // Unversioned minimal contexts keep their exact configured map.
+    const routeDefaultsVersion = config.routeDefaultsVersion?.get?.()
+    if (routeDefaultsVersion === undefined) return undefined
+    const raw = ctx.fiber.entry?.options.config
+    return planRawRouteMigration({
+      rawConfig: raw !== null && typeof raw === 'object' && !Array.isArray(raw)
+        ? raw as Record<string, unknown> : undefined,
+      effectiveConfig: {
+        routes: config.routes.get(), routeDefaultsVersion,
+        disabledDefaultRoutes: config.disabledDefaultRoutes?.get?.() ?? [],
+      },
+      layerProven: false,
+      targetLayer: 'unknown',
+    })
   }
-  if (routePlan !== undefined && routePlan.conflicts.length > 0 && Object.hasOwn(configuredRoutes, LEGACY_CHAT_ROUTE_ID)) routeState.rejected.push({ provider: LEGACY_CHAT_ROUTE_ID, reason: 'legacy-route-conflict' })
-  const routeConfig = routePlan === undefined
-    ? configuredRoutes
-    : Object.fromEntries(Object.entries(routePlan.routes).filter(([id]) => !(
-        routePlan.conflicts.length > 0 && id === LEGACY_CHAT_ROUTE_ID
-      )))
+  const routePlan = currentRoutePlan()
+  if (routePlan !== undefined && routePlan.conflicts.length > 0) {
+    ctx.logger.warn(`codex-cli: route migration conflict (${routePlan.conflicts.join(', ')}); preserving declared routes; review custom ids and select the unified v4 defaults manually`)
+  }
+  const routeConfig = routePlan?.runtimeRoutes ?? config.routes.get()
+  const builtin = routePlan?.builtin === true
   /**
    * Re-probe the CLI when the configuration surface asks for a refresh.
    *
@@ -337,7 +319,9 @@ export function apply(ctx: Context, config: Config): void {
     settingsRefresh = undefined
     catalog.invalidate()
   }
-  ctx.on('settings/document-updated', () => {
+  let scopeEpoch = 0
+  ctx.on('settings/document-updated', (ns) => {
+    if (ns === settingsNs) scopeEpoch++
     const bin = configuredBin()
     const sourceChanged = bin !== lastConfiguredBin
     if (sourceChanged) {
@@ -380,9 +364,16 @@ export function apply(ctx: Context, config: Config): void {
     defaultWaitMs: () => 6_000,
   })
   // Read-only, owner-only catalogue Remote; degrade when the host lacks Cordis
-  // service registration (minimal Work host), but never swallow real duplicate errors.
+  // service registration (minimal host), but never swallow real duplicate errors.
   if (typeof (ctx as unknown as { reflect?: { provide?: unknown } }).reflect?.provide === 'function') {
-    new CatalogRemote(ctx, () => catalog.snapshot(), () => routeState)
+    // The Web transport cannot distinguish an uninstalled tool from a failed
+    // settings request. Report actual plugin ownership on each Owner read.
+    new CatalogRemote(ctx, () => catalog.snapshot(), () => ({
+      ...routeState,
+      // Registration is fixed until reload; the current configuration may no longer select it.
+      builtinPlanned: currentRoutePlan()?.builtin,
+      ...(builtin ? { dedicatedRegistered: !!ctx.get('codexCliDedicated') } : {}),
+    }))
     // One optional lifecycle tracker for preset availability; lazily read only after owner authorization.
     const delegationPresetTracker = createPresetLifecycleTracker(ctx)
     try { ctx.effect(() => () => delegationPresetTracker.dispose(), 'codex-cli: delegation preset tracker cleanup') } catch {}
@@ -571,6 +562,7 @@ export function apply(ctx: Context, config: Config): void {
     }
     profiles.push({
       provider,
+      builtin: builtin && provider === UNIFIED_ROUTE_ID,
       displayName: route.displayName,
       serviceTier: route.serviceTier,
       // The reserved id has an execution identity as well as a name: schema
@@ -579,7 +571,7 @@ export function apply(ctx: Context, config: Config): void {
     })
   }
   registeredRoutes = profiles.map(profile => ({ provider: profile.provider, mode: profile.mode === 'agent' ? 'agent' : 'chat' }))
-  const hasAgentRoute = profiles.some(profile => profile.mode === 'agent')
+  const hasActivity = profiles.length > 0
 
   // The reader picks one of three file policies in the conversation; the harness keeps it
   // per session and enforces it on its own tools. Reading it here is what makes the choice
@@ -588,9 +580,11 @@ export function apply(ctx: Context, config: Config): void {
     mode: 'read-only' | 'workspace-write' | 'danger-full-access'
     cwd: string
   } | undefined) | undefined
+  let sessionIdentity: ((sessionId: string) => unknown) | undefined
   let sessionRole: ((sessionId: string | undefined) => 'subagent' | 'ordinary' | 'side' | 'rewind' | undefined) | undefined
   let sessionTurn: ((sessionId: string | undefined) => number | undefined) | undefined
   ctx.inject(['sessions', 'sandboxPolicy'], (scope) => {
+    sessionIdentity = id => scope.sessions.get(id as never)
     sessionRole = (sessionId) => {
       if (sessionId === undefined) return undefined
       const session = scope.sessions.get(sessionId as never)
@@ -670,9 +664,8 @@ export function apply(ctx: Context, config: Config): void {
     step: input => { void activityStore?.applyStep(input).catch(activityWarning) },
     finishTurn: input => { void activityStore?.finishTurn(input).catch(activityWarning) },
   }
-  // Pure chat deployments install no activity facility: old/minimal hosts do not
-  // provide storageDomain or Typert remotes, and chat must stay loadable there.
-  if (hasAgentRoute) {
+  // Activity is independent of answer selection. Minimal hosts can still answer.
+  if (hasActivity && typeof ctx.provide === 'function') {
     ctx.inject(['storageDomain'], (scope) => {
       let closed = false
       let instance: AgentActivityStore | undefined
@@ -725,6 +718,7 @@ export function apply(ctx: Context, config: Config): void {
         placementManager,
         bindingsReady: () => ready,
         sessionSurface: (sessionId) => sessionSurface?.(sessionId),
+        sessionIdentity: id => sessionIdentity?.(id),
         sessionRole: (sessionId) => sessionRole?.(sessionId),
         sessionTurn: (sessionId) => sessionTurn?.(sessionId),
         activity,
@@ -737,7 +731,32 @@ export function apply(ctx: Context, config: Config): void {
       ctx.logger,
     )
     adapters.push(adapter)
-    ctx.effect(() => { const dispose = ctx.llm.registerAdapter([profile.provider], adapter); routeState.registered.push({ provider: profile.provider, displayName: profile.displayName, mode: profile.mode === 'agent' ? 'agent' : 'chat' }); return dispose }, `codex-cli: route ${profile.provider}`)
+    ctx.effect(() => {
+      const dispose = ctx.llm.registerAdapter([profile.provider], adapter)
+      routeState.registered.push({
+        provider: profile.provider, displayName: profile.displayName,
+        mode: profile.mode === 'agent' ? 'agent' : 'chat',
+        ...(profile.builtin ? { builtin: true } : {}),
+      })
+      return dispose
+    }, `codex-cli: route ${profile.provider}`)
+  }
+
+  // The optional delegation row depends on this actual registration, not just a matching id.
+  if (builtin && typeof ctx.provide === 'function') {
+    const source: DelegationSource = {
+      commandChecks: new WeakMap(),
+      snapshot: () => {
+        if (!currentRoutePlan()?.builtin) {
+          throw new Error('Codex CLI built-in route disabled or changed; restore it and reload DSH before delegating.')
+        }
+        return { catalog: catalog.snapshot(), models: config.models.get(), scopeEpoch }
+      },
+    }
+    ctx.provide('codexCliBuiltin', source)
+    ctx.inject(['commands', 'agents', 'sessions', 'tools', 'subagents', 'typertGateway'], scope => {
+      if (scope.commands) registerCommands(scope, source)
+    })
   }
 
   // The Host rejects an empty directory; an explicitly disabled/empty route

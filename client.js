@@ -1712,7 +1712,7 @@ function createSettingsHost(face, ns) {
 function createRefreshCatalog(face, ns, getPublicIds) {
     return {
         async read() {
-            const publicIds = getPublicIds === undefined ? [ns, 'codex-cli-work'].filter((id, index, all) => all.indexOf(id) === index) : [...new Set(getPublicIds())];
+            const publicIds = getPublicIds === undefined ? [ns, 'codex-cli', 'codex-cli-work'].filter((id, index, all) => all.indexOf(id) === index) : [...new Set(getPublicIds())];
             if (publicIds.length === 0)
                 return { ok: true, models: [] };
             if (face === undefined)
@@ -1818,7 +1818,9 @@ function parseRemoteCatalogView(raw) {
             const row = record(item);
             if (row === undefined || !cleanText(row['provider']) || typeof row['displayName'] !== 'string' || row['displayName'].trim().length === 0 || (row['mode'] !== 'chat' && row['mode'] !== 'agent') || registered.some(r => r.provider === row['provider']))
                 return undefined;
-            registered.push({ provider: row['provider'], displayName: row['displayName'], mode: row['mode'] });
+            if (row['builtin'] !== undefined && (row['builtin'] !== true || row['provider'] !== 'codex-cli' || row['mode'] !== 'chat'))
+                return undefined;
+            registered.push({ provider: row['provider'], displayName: row['displayName'], mode: row['mode'], ...(row['builtin'] ? { builtin: true } : {}) });
         }
         const rejected = [];
         const reasons = new Set(['reserved-agent-mode', 'legacy-route-conflict']);
@@ -1832,7 +1834,17 @@ function parseRemoteCatalogView(raw) {
             return undefined;
         if (registered.length !== routes.length || registered.some(r => !routes.some(x => x.provider === r.provider && x.mode === r.mode)))
             return undefined;
-        routeState = { registered, rejected };
+        const builtinPlanned = state['builtinPlanned'];
+        if (builtinPlanned !== undefined && typeof builtinPlanned !== 'boolean')
+            return undefined;
+        const dedicatedRegistered = state['dedicatedRegistered'];
+        if (dedicatedRegistered !== undefined && typeof dedicatedRegistered !== 'boolean')
+            return undefined;
+        routeState = {
+            registered, rejected,
+            ...(builtinPlanned === undefined ? {} : { builtinPlanned }),
+            ...(dedicatedRegistered === undefined ? {} : { dedicatedRegistered }),
+        };
     }
     return {
         protocolVersion: 1,
@@ -1959,7 +1971,7 @@ exports.CatalogViewGate = CatalogViewGate;
     /** The row id this bundle's patch declares; the Host keys its settings entry by it. */
     const ROW_ID = 'llm-codex-cli'
     // @sync package.json version
-    const PLUGIN_VERSION = '0.2.3'
+    const PLUGIN_VERSION = '0.3.0'
 
     const zh = {
       nav: 'Codex CLI',
@@ -1969,8 +1981,22 @@ exports.CatalogViewGate = CatalogViewGate;
       profile: '第三方 Profile',
       thirdPartyProfile: '第三方 Profile 提示词注入',
       thirdPartyProfileHelp: '允许将已识别的第三方插件提示词传递给 Codex。默认关闭，以减少额外上下文。切换即更新设置，于下一轮生效，可能重建当前 Codex 线程。',
+      dedicated: 'Codex 专用委派',
+      dedicatedInfo: '仅用于新建 Codex 子任务，不影响已有会话和普通委派。',
+      dedicatedModel: '默认模型', dedicatedEffort: '推理强度', dedicatedAuto: '自动',
+      dedicatedFactory: '出厂默认', dedicatedSaved: '已保存', dedicatedSave: '保存组合',
+      dedicatedRefresh: '重新读取', dedicatedSaving: '正在保存…', dedicatedDirty: '未保存',
+      dedicatedReadonly: '只读', dedicatedActive: '已生效', dedicatedConflict: '配置已变更，请重新读取后确认。',
+      dedicatedInvalid: '默认模型不可用，请启用该模型或重新选择。',
+      dedicatedChoose: '此模型不支持原档位，请明确选择新的推理强度。', dedicatedEmpty: '选择档位',
+      dedicatedFailed: '无法核实专用委派设置，请检查工具并获取模型后重试。',
+      dedicatedUnknown: '保存结果未确认，请重新读取，勿重复提交。',
+      dedicatedReload: '已保存，运行中尚未确认，请重载后核实。',
+      dedicatedDenied: '当前无权访问专用委派设置。', dedicatedKeep: '这是专用委派默认模型，请先更改默认模型。',
+      activityFiles: '更改 {n} 个文件', activityRunning: 'Codex 正在执行', activitySteps: '步', activityStep: '步', stepStateRunning: '执行中',
+      routeUnifiedHelp: '主会话和子会话共用模型目录 · 按会话身份执行',
       routeWorkHelp: '普通会话可直接选择 · 可使用 Codex 原生工具，不调用 DSH 工具',
-      routeAgentHelp: '保留委派路由 · 固定 subagent_codex_local 默认指向该 ID（仅当工具已安装时可用） · 不在普通模型菜单显示',
+      routeAgentHelp: '旧版委派路由 · 不在普通模型菜单显示',
       routeDelegatedOnlyHelp: '仅委派 · 不发布普通模型目录；固定工具不会自动使用此自定义路由',
       routeRuntimeRegistered: '当前已注册',
       routeRuntimePending: '待重载 / 配置尚未生效',
@@ -2060,9 +2086,7 @@ exports.CatalogViewGate = CatalogViewGate;
       fieldModels: '模型',
       fieldCli: 'CLI',
       agentSteps: 'Codex 执行步骤',
-      agentStepsUnavailable: 'Codex 执行步骤不可用',
       agentStepsOmitted: '另有省略步骤',
-      agentStepsEmpty: '本回合没有可展示的 Codex 原生活动',
       stepStateCompleted: '已完成',
       stepStateFailed: '未完成',
       turnStateCompleted: '完成',
@@ -2078,8 +2102,22 @@ exports.CatalogViewGate = CatalogViewGate;
       profile: 'Third-party profile',
       thirdPartyProfile: 'Third-party profile prompt injection',
       thirdPartyProfileHelp: 'Allow recognized third-party plugin prompts to be sent to Codex. Off by default to reduce extra context. The switch updates immediately and applies on the next turn; it may rebuild the current Codex thread.',
+      dedicated: 'Codex delegation',
+      dedicatedInfo: 'Only for new Codex tasks. Existing sessions and ordinary delegation are unchanged.',
+      dedicatedModel: 'Default model', dedicatedEffort: 'Reasoning effort', dedicatedAuto: 'Auto',
+      dedicatedFactory: 'Factory default', dedicatedSaved: 'Saved', dedicatedSave: 'Save pair',
+      dedicatedRefresh: 'Reload', dedicatedSaving: 'Saving…', dedicatedDirty: 'Unsaved',
+      dedicatedReadonly: 'Read-only', dedicatedActive: 'Active', dedicatedConflict: 'Settings changed. Reload and review.',
+      dedicatedInvalid: 'Default model unavailable. Enable it or choose another.',
+      dedicatedChoose: 'Previous level unsupported. Choose a new effort explicitly.', dedicatedEmpty: 'Choose effort',
+      dedicatedFailed: 'Cannot verify delegation settings. Check the tool and fetch models again.',
+      dedicatedUnknown: 'Save not confirmed. Reload before trying again.',
+      dedicatedReload: 'Saved but not confirmed active. Restart and check again.',
+      dedicatedDenied: 'No access to delegation settings.', dedicatedKeep: 'Change the delegation default before disabling this model.',
+      activityFiles: 'Files changed: {n}', activityRunning: 'Codex is running', activitySteps: 'steps', activityStep: 'step', stepStateRunning: 'Running',
+      routeUnifiedHelp: 'One model list for main and child sessions · execution follows the session role',
       routeWorkHelp: 'Ordinary sessions can select it · Codex-native tools allowed, no DSH tool calls',
-      routeAgentHelp: 'Reserved delegation route · the fixed subagent_codex_local tool defaults to this id when installed · hidden from the ordinary model menu',
+      routeAgentHelp: 'Legacy delegation route · hidden from the ordinary model menu',
       routeDelegatedOnlyHelp: 'Delegation only · not published to the ordinary model catalog; fixed tools do not automatically use this custom route',
       routeRuntimeRegistered: 'Registered in this instance',
       routeRuntimePending: 'Pending reload / config not active yet',
@@ -2169,9 +2207,7 @@ exports.CatalogViewGate = CatalogViewGate;
       fieldModels: 'Models',
       fieldCli: 'CLI',
       agentSteps: 'Codex steps',
-      agentStepsUnavailable: 'Codex steps are unavailable',
       agentStepsOmitted: 'more steps omitted',
-      agentStepsEmpty: 'No displayable Codex-native activity for this turn',
       stepStateCompleted: 'done',
       stepStateFailed: 'not completed',
       turnStateCompleted: 'completed',
@@ -2220,24 +2256,24 @@ exports.CatalogViewGate = CatalogViewGate;
       code: 'var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace)',
     }
 
-    // One generated-shape descriptor for our single session-scoped read. The
+    // Generated-shape descriptors, kept in sync with the host. The
     // client transport only checks codec modes; the Host owns schema validation.
     const strictCodec = typeSymbol => ({ mode: 'strict', typeSymbol, create: () => null })
     const AGENT_ACTIVITY_REMOTE = {
       package: NS,
       descriptors: [{
-        id: `${NS}#codexCliAgentActivity/read`,
+        id: `${NS}#codexCliAgentActivity/readTurn`,
         service: 'codexCliAgentActivity',
         namespace: 'codexCliAgentActivity',
-        method: 'read',
-        description: 'Read bounded Codex-native activity summaries for one DSH session.',
+        method: 'readTurn',
+        description: 'Read the bounded Codex activity summary of one DSH turn.',
         invocation: { kind: 'direct' },
         parameters: [{
           name: 'request',
           wire: 'request',
           source: 'json',
-          codec: strictCodec(`${NS}#AgentActivityReadRequest`),
-          strictCodec: strictCodec(`${NS}#AgentActivityReadRequest`),
+          codec: strictCodec(`${NS}#TurnRequest`),
+          strictCodec: strictCodec(`${NS}#TurnRequest`),
         }],
         cancellation: { parameter: 'signal' },
         result: strictCodec(`${NS}#AgentActivityView`),
@@ -2259,63 +2295,159 @@ exports.CatalogViewGate = CatalogViewGate;
       }],
     }
 
-    /** Per-tab cache: reuse one session read until a newer turn asks for more. */
-    const activityCache = new Map()
-    function readAgentActivity(sessionId, expectedTurn, readFace, signal) {
-      const cached = activityCache.get(sessionId)
-      if (cached?.value !== undefined) {
-        const turns = Array.isArray(cached.value.turns)
-          ? cached.value.turns.filter(entry => entry?.state !== 'running')
-          : []
-        const maxTurn = turns.reduce((max, entry) => Math.max(max, Number(entry?.turn) || 0), -1)
-        if (turns.some(entry => entry?.turn === expectedTurn) || maxTurn >= expectedTurn) {
-          return Promise.resolve({ ok: true, value: cached.value })
-        }
+    const DELEGATION_SERVICE = 'codexCliDelegationSettings'
+    const DELEGATION_REMOTE = {
+      package: NS + '-delegation',
+      descriptors: ['read', 'save'].map(method => ({
+        ...CATALOG_REMOTE.descriptors[0], method, namespace: DELEGATION_SERVICE,
+        service: DELEGATION_SERVICE, id: NS + '#' + DELEGATION_SERVICE + '/' + method,
+        description: 'Dedicated delegation defaults (owner only).',
+        parameters: method === 'read' ? [] : AGENT_ACTIVITY_REMOTE.descriptors[0].parameters.map(p => ({
+          ...p, codec: strictCodec('SelectionChange'), strictCodec: strictCodec('SelectionChange'),
+        })),
+        result: strictCodec('DelegationResult'),
+      })),
+    }
+
+    // Session + turn is the only read key. Never fetch a session history to render a row.
+    // One reader per plugin mount; callers sharing a request cancel independently.
+    function activityReader(fetchTurn, generation) {
+      const pending = new Map()
+      const finished = new Map()
+      const tails = new Map()
+      function reset() {
+        for (const entry of pending.values()) entry.controller.abort()
+        pending.clear()
+        finished.clear()
+        tails.clear()
       }
-      let entry = cached?.promise !== undefined ? cached : undefined
-      if (entry === undefined) {
-        const controller = new AbortController()
-        const promise = Promise.resolve().then(() => readFace({ sessionId }, controller.signal)).then(result => {
-          const current = activityCache.get(sessionId)
-          if (result?.ok === true && result.value?.available === true) {
-            if (current?.promise === promise) activityCache.set(sessionId, { value: result.value })
-          } else if (current?.promise === promise) {
-            activityCache.delete(sessionId)
+      function read({ sessionId, turn }, signal, live = false) {
+        const key = JSON.stringify([sessionId, turn])
+        if (signal.aborted) return Promise.reject(signal.reason)
+        if (live) finished.delete(key)
+        if (finished.has(key)) return Promise.resolve(finished.get(key))
+        let entry = pending.get(key)
+        if (!entry) {
+          const controller = new AbortController()
+          const dispatch = async () => {
+            controller.signal.throwIfAborted()
+            const result = await fetchTurn({ sessionId, turn }, controller.signal)
+            // A steer can start another Codex execution under the same open DSH turn.
+            if (!live && !controller.signal.aborted && result?.ok && result.value?.available
+              && result.value.turns?.some(r => r.sessionId === sessionId && r.turn === turn && r.state !== 'running')) {
+              if (finished.size >= 64) finished.delete(finished.keys().next().value)
+              finished.set(key, result)
+            }
+            return result
           }
-          return result
-        }).catch(error => {
-          if (activityCache.get(sessionId)?.promise === promise) activityCache.delete(sessionId)
-          throw error
+          const promise = (tails.get(sessionId) ?? Promise.resolve()).then(dispatch)
+          const settled = promise.catch(() => {}).finally(() => {
+            if (tails.get(sessionId) === settled) tails.delete(sessionId)
+            if (pending.get(key)?.promise === promise) pending.delete(key)
+          })
+          tails.set(sessionId, settled)
+          entry = { controller, promise, users: 0 }
+          pending.set(key, entry)
+        }
+        entry.users++
+        return new Promise((resolve, reject) => {
+          const abort = () => {
+            if (--entry.users === 0 && pending.get(key) === entry) {
+              pending.delete(key)
+              entry.controller.abort()
+            }
+            reject(signal.reason)
+          }
+          signal.addEventListener('abort', abort, { once: true })
+          entry.promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort))
         })
-        entry = { promise, expected: expectedTurn, controller, waiters: new Set() }
-        activityCache.set(sessionId, entry)
       }
-      return new Promise((resolve, reject) => {
-        if (signal?.aborted === true) {
-          reject(signal.reason ?? new Error('aborted'))
-          return
-        }
-        const onAbort = () => {
-          entry.waiters.delete(waiter)
-          if (entry.waiters.size === 0 && activityCache.get(sessionId) === entry) {
-            entry.controller.abort()
-            activityCache.delete(sessionId)
-          }
-          reject(signal.reason ?? new Error('aborted'))
-        }
-        const waiter = { signal }
-        entry.waiters.add(waiter)
-        signal?.addEventListener('abort', onAbort, { once: true })
-        entry.promise.then(result => {
-          entry.waiters.delete(waiter)
-          signal?.removeEventListener('abort', onAbort)
-          if (signal?.aborted !== true) resolve(result)
-        }, error => {
-          entry.waiters.delete(waiter)
-          signal?.removeEventListener('abort', onAbort)
-          if (signal?.aborted !== true) reject(error)
-        })
+      const off = generation?.subscribe?.(reset)
+      return { read, dispose: () => { off?.(); reset() } }
+    }
+
+    function useConnection(generation) {
+      return generation?.subscribe
+        ? React.useSyncExternalStore(generation.subscribe, generation.getSnapshot)
+        : true
+    }
+
+    function useVisible() {
+      const [visible, set] = React.useState(() => typeof document === 'undefined' || !document.hidden)
+      React.useEffect(() => {
+        if (typeof document === 'undefined') return
+        const change = () => set(!document.hidden)
+        document.addEventListener('visibilitychange', change)
+        return () => document.removeEventListener('visibilitychange', change)
+      }, [])
+      return visible
+    }
+
+    function stepLabel(step, t) {
+      if (step.kind === 'fileChange') {
+        const count = /^(\d+) files? changed$/.exec(step.label)?.[1]
+        return t('activityFiles').replace('{n}', count ?? '–')
+      }
+      return /^[\w.+-]{1,256}$/.test(step.label) ? step.label : 'command'
+    }
+
+    function LiveSteps({ session, sessionId, useChat, useProjection, readActivity, generation, t }) {
+      const turn = useChat(state => {
+        const timeline = state.timeline
+        return timeline.turns.get(timeline.turnOrder.at(-1))
       })
+      const provider = useProjection('modelSelection')?.lastUsed?.provider
+      const connection = useConnection(generation)
+      const visible = useVisible()
+      const running = visible && !!connection && session.running && turn?.status === 'open' && Number.isSafeInteger(turn.turn)
+        && (provider === 'codex-cli' || provider === 'codex-cli-work' || provider === 'codex-cli-agent')
+      const number = turn?.turn
+      const [view, set] = React.useState()
+      const [now, tick] = React.useState(Date.now)
+      React.useEffect(() => {
+        set(undefined)
+        if (!running) return
+        const ctl = new AbortController()
+        let timer
+        let latest, clock
+        const clear = () => { clearInterval(clock); clock = undefined; latest = undefined; set(undefined) }
+        const update = async () => {
+          try {
+            const result = await readActivity({ sessionId, turn: number }, ctl.signal, true)
+            if (ctl.signal.aborted) return
+            if (!result?.ok || !result.value?.available) return clear()
+            const row = result.value.turns.find(r => r.turn === number && r.sessionId === sessionId)
+            // Clear a finished execution, but only DSH closing the turn ends sampling.
+            if (row && row.state !== 'running') clear()
+            else if (row && (!latest || row.startedAt >= latest.startedAt)) {
+              latest = row
+              set({ row, connection })
+              if (!clock) {
+                tick(Date.now())
+                clock = setInterval(() => tick(Date.now()), 1000)
+              }
+            }
+            timer = setTimeout(update, 520)
+          } catch { if (!ctl.signal.aborted) clear() }
+        }
+        void update()
+        return () => { ctl.abort(); clearTimeout(timer); clearInterval(clock) }
+      }, [running, connection, sessionId, number, readActivity])
+      const row = view?.row
+      if (!running || view?.connection !== connection || row?.sessionId !== sessionId || row.turn !== number) return null
+      const seconds = Math.max(0, Math.floor((now - row.startedAt) / 1000))
+      const elapsed = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0')
+      const active = row.steps.filter(item => item.state === 'running')
+      const shown = active.length ? active : row.steps.slice(-1)
+      const count = row.steps.length + row.omittedSteps
+      return h('div', { 'data-codex-live': number,
+        style: { ...agentTail, display: 'flex', alignItems: 'center', gap: 9, padding: '2px 10px', minWidth: 0 } },
+        h('span', { style: { color: T.label, flexShrink: 0 } }, t('activityRunning')),
+        shown.length ? h('span', { style: { minWidth: 0, maxHeight: 54, overflowY: 'auto' } },
+          shown.map(step => h('span', { key: step.id, style: { display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+            stepLabel(step, t), ' · ', t(step.state === 'running' ? 'stepStateRunning' : step.state === 'failed' ? 'stepStateFailed' : 'stepStateCompleted')))) : null,
+        h('span', { style: { marginLeft: 'auto', flexShrink: 0, fontVariantNumeric: 'tabular-nums' } },
+          shown.length ? count + ' ' + t(count === 1 ? 'activityStep' : 'activitySteps') + ' · ' : '', elapsed))
     }
 
     // Typography mirrors the system settings sections: 18/28/500 for the page
@@ -2351,59 +2483,51 @@ exports.CatalogViewGate = CatalogViewGate;
     function AgentStepsTail(props) {
       const t = props.t ?? (key => key)
       const turnNumber = props.turn?.turn
-      const origin = typeof props.useSessions === 'function'
-        ? props.useSessions(state => state?.byId?.[props.sessionId]?.origin)
-        : undefined
-      const [snapshot, setSnapshot] = React.useState({
-        status: 'idle', record: undefined, sessionId: undefined, turn: undefined,
-      })
+      const { sessionId, readActivity } = props
+      const connection = useConnection(props.generation)
+      const visible = useVisible()
+      const [snapshot, setSnapshot] = React.useState()
       const [open, setOpen] = React.useState(false)
+      const anchor = React.useRef(null)
+      const closed = props.turn?.status === 'closed' && Number.isSafeInteger(turnNumber)
       React.useEffect(() => {
-        if (origin !== 'subagent' || typeof props.sessionId !== 'string'
-          || typeof turnNumber !== 'number' || props.turn?.status === 'open'
-          || typeof props.readActivity !== 'function') {
-          setSnapshot({ status: 'idle', record: undefined, sessionId: undefined, turn: undefined })
-          return undefined
-        }
-        let active = true
+        setOpen(false)
+        setSnapshot(undefined)
+        if (!visible || !connection || !closed || !sessionId || !readActivity) return
         const controller = new AbortController()
-        Promise.resolve(readAgentActivity(props.sessionId, turnNumber, props.readActivity, controller.signal))
-          .then(result => {
-            if (!active) return
-            if (result?.ok !== true) {
-              setSnapshot({ status: 'unavailable', record: undefined, sessionId: props.sessionId, turn: turnNumber })
-              return
-            }
-            if (result.value?.available !== true) {
-              setSnapshot({ status: 'unavailable', record: undefined, sessionId: props.sessionId, turn: turnNumber })
-              return
-            }
-            const turns = Array.isArray(result.value?.turns) ? result.value.turns : []
-            const record = turns.find(entry => entry?.turn === turnNumber && entry?.sessionId === props.sessionId)
-            if (record === undefined || record.state === 'running') {
-              setSnapshot({ status: 'idle', record: undefined, sessionId: undefined, turn: undefined })
-            } else {
-              setSnapshot({ status: 'ready', record, sessionId: props.sessionId, turn: turnNumber })
-            }
+        const signal = controller.signal
+        const load = async () => {
+          let result
+          try { result = await readActivity({ sessionId, turn: turnNumber }, signal) } catch {}
+          if (signal.aborted) return
+          const record = result?.ok && result.value?.available
+            ? result.value.turns.find(item => item.sessionId === sessionId && item.turn === turnNumber) : undefined
+          setSnapshot({ sessionId, turn: turnNumber, connection, record })
+        }
+        // Only materialized rows in the viewport may request historical activity.
+        let observer
+        if (anchor.current && typeof IntersectionObserver === 'function') {
+          observer = new IntersectionObserver(entries => {
+            if (!entries.some(e => e.isIntersecting)) return
+            observer.disconnect()
+            void load()
           })
-          .catch(() => {
-            if (active) setSnapshot({ status: 'unavailable', record: undefined, sessionId: props.sessionId, turn: turnNumber })
-          })
-        return () => { active = false; controller.abort() }
-      }, [origin, props.sessionId, turnNumber, props.turn?.status, props.readActivity])
-      const sameIdentity = snapshot.sessionId === props.sessionId && snapshot.turn === turnNumber
-      if (origin !== 'subagent' || !sameIdentity) return null
-      if (snapshot.status === 'unavailable') {
-        return h('div', { style: muted }, t('agentStepsUnavailable'))
+          observer.observe(anchor.current)
+        } else void load()
+        return () => { observer?.disconnect(); controller.abort() }
+      }, [closed, visible, connection, sessionId, turnNumber, readActivity])
+      if (!visible || !closed || !connection) return null
+      if (snapshot?.sessionId !== sessionId || snapshot?.turn !== turnNumber || snapshot?.connection !== connection) {
+        return h('span', { ref: anchor, 'aria-hidden': true, style: { display: 'block', height: 1 } })
       }
-      if (snapshot.status !== 'ready') return null
       const record = snapshot.record
+      if (!record || record.state === 'running' || (!record.steps?.length && !record.omittedSteps)) return null
       const steps = Array.isArray(record.steps) ? record.steps : []
       const omitted = Number.isInteger(record.omittedSteps) && record.omittedSteps > 0 ? record.omittedSteps : 0
       const count = steps.length + omitted
       const stateName = typeof record.state === 'string' && record.state.length > 0 ? record.state : 'unknown'
       const turnLabel = t(`turnState${stateName.charAt(0).toUpperCase()}${stateName.slice(1)}`)
-      return h('div', { style: agentTail },
+      return h('div', { style: agentTail, 'data-codex-tail': turnNumber },
         h('button', {
           type: 'button',
           'aria-expanded': open,
@@ -2412,10 +2536,8 @@ exports.CatalogViewGate = CatalogViewGate;
         }, `${open ? '▾' : '▸'} ${t('agentSteps')} · ${count} · ${turnLabel}`),
         open
           ? h('div', { style: agentTailList },
-            steps.length === 0 && omitted === 0
-              ? h('div', { style: muted }, t('agentStepsEmpty'))
-              : steps.map((step, index) => h('div', { key: `${step.id}-${index}`, style: agentTailRow },
-                h('span', null, step.label),
+            steps.map((step, index) => h('div', { key: `${step.id}-${index}`, style: agentTailRow },
+                h('span', { style: { overflowWrap: 'anywhere' } }, stepLabel(step, t)),
                 h('span', { style: { color: step.state === 'failed' ? T.error : T.tertiary } },
                   t(step.state === 'failed' ? 'stepStateFailed' : 'stepStateCompleted')))),
             omitted > 0 ? h('div', { style: muted }, `${t('agentStepsOmitted')}: ${omitted}`) : null)
@@ -2511,6 +2633,7 @@ exports.CatalogViewGate = CatalogViewGate;
         case 'settings/forbidden': return t('errorModelForbidden')
         case 'stale-response': case 'unexpected-response': return t('errorModelUncertain')
         case 'last-model': return t('modelKeepOne')
+        case 'dedicatedKeep': case 'dedicatedFailed': return t(error.code)
         case 'enable-confirmed-first': return t('enableConfirmedFirst')
         case 'catalogue-required': case 'no-confirmed-model': return t('modelsNeedFetch')
         default: return t('errorModelUncertain')
@@ -2527,7 +2650,12 @@ exports.CatalogViewGate = CatalogViewGate;
 .dsh-cx023-root { container-type: inline-size; min-width: 0; overflow-wrap: anywhere; }
 .dsh-cx023-header { display: flex; align-items: baseline; gap: 12px; }
 .dsh-cx023-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 18px; align-items: center; }
-.dsh-cx023-cli-row { grid-template-columns: minmax(0, 1fr) auto; }
+.dsh-cx023-cli-row, .dsh-cx030-choice { grid-template-columns: minmax(0, 1fr) auto; }
+@container (max-width: 420px) {
+  .dsh-cx030-choice { grid-template-columns: minmax(0, 1fr); }
+  .dsh-cx030-choice > .dsh-cx023-side { justify-self: stretch; }
+  .dsh-cx030-choice .dsh-cx023-input { width: 100%; }
+}
 .dsh-cx023-side { min-width: 0; display: flex; align-items: center; justify-content: flex-end; }
 .dsh-cx023-input { width: min(330px, 46cqw); min-width: 0; box-sizing: border-box; }
 .dsh-cx023-control { font: inherit; }
@@ -2561,6 +2689,136 @@ exports.CatalogViewGate = CatalogViewGate;
 }
 `
     /** v0.2.3 A · Flat Ledger. Uses the embedded tested runtime; no save/revert draft. */
+    // The only editable draft is this pair. Never derive its source from a
+    // session selection, the public model picker, or the previous witness.
+    const isBuiltin = row => row.provider === 'codex-cli' && row.builtin === true
+    function DelegationRows({ t, delegation, generation, writable, busy, protect, section, row, desc }) {
+      const connection = useConnection(generation)
+      const [view, setView] = React.useState()
+      const [draft, setDraft] = React.useState()
+      const [status, setStatus] = React.useState('loading')
+      const request = React.useRef()
+      const dirty = draft !== undefined
+      const read = async () => {
+        request.current?.abort()
+        const ctl = request.current = new AbortController()
+        setStatus('loading')
+        setDraft(undefined)
+        try {
+          const next = await delegation(undefined, ctl.signal)
+          if (ctl.signal.aborted) return
+          if (typeof next?.selection?.model !== 'string' || !next.selection.model || !Array.isArray(next.candidates)) throw new Error('unavailable')
+          setView(next)
+          setStatus('ready')
+          return next.selection.model
+        } catch (error) {
+          if (ctl.signal.aborted) return
+          setView(undefined)
+          setStatus(error?.code === 'remote-access/denied' ? 'dedicatedDenied' : 'dedicatedFailed')
+        }
+      }
+      React.useEffect(() => {
+        setView(undefined)
+        setDraft(undefined)
+        if (!connection) { setStatus('dedicatedFailed'); return }
+        void read()
+        return () => request.current?.abort()
+      }, [connection, delegation])
+      React.useEffect(() => {
+        if (!connection || dirty || status !== 'ready' || busy) return
+        const focus = () => { void read() }
+        window.addEventListener('focus', focus)
+        return () => window.removeEventListener('focus', focus)
+      }, [connection, dirty, status, delegation, busy])
+
+      // The shared model range and the dedicated default have different writers.
+      // Keep the saved (not draft) choice protected. A different tab may have
+      // promoted another model since this panel was opened.
+      React.useEffect(() => {
+        protect({
+          model: status === 'dedicatedReload' ? draft?.model : view?.selection.model,
+          pending: status === 'loading' || status === 'dedicatedSaving' || dirty,
+          recheck: read,
+        })
+        return () => protect(undefined)
+      }, [view, draft, status, delegation, connection, protect])
+
+      const selection = draft ?? view?.selection
+      const model = selection?.model
+      const level = selection?.effort.kind === 'auto' ? 'auto' : selection?.effort.id
+      const candidates = view?.candidates ?? []
+      const target = candidates.find(item => item.id === model)
+      const compatible = target && (level === 'auto' || target.efforts.includes(level))
+      const editable = writable && view?.writable === true
+      const locked = !connection || !editable || busy || status !== 'ready'
+      const save = async () => {
+        if (locked || !dirty || !compatible || request.current?.saving) return
+        const ctl = request.current = new AbortController()
+        ctl.saving = true
+        setStatus('dedicatedSaving')
+        try {
+          const { context, revision } = view
+          const result = await delegation({ context, revision, selection }, ctl.signal)
+          if (ctl.signal.aborted) return
+          if (result.status === 'applied') {
+            setView({ ...view, selection, revision: result.revision, invalid: undefined })
+            setDraft(undefined)
+            setStatus('ready')
+          } else {
+            setStatus(result.status === 'reload-required' ? 'dedicatedReload'
+              : result.status === 'conflict' || result.status === 'refresh' ? 'dedicatedConflict'
+              : result.status === 'invalid' ? 'dedicatedFailed' : 'dedicatedUnknown')
+          }
+        } catch (error) {
+          if (ctl.signal.aborted) return
+          if (error?.code === 'remote-access/denied') {
+            setDraft(undefined)
+            setView(undefined)
+            setStatus('dedicatedDenied')
+          } else setStatus('dedicatedUnknown')
+        } finally {
+          if (request.current === ctl) request.current = undefined
+        }
+      }
+      function choose(next) {
+        const saved = view.selection
+        setDraft(next.model === saved.model && next.effort.kind === saved.effort.kind
+          && next.effort.id === saved.effort.id ? undefined : next)
+      }
+      const option = (id, text, disabled = false) => h('option', { key: id, value: id, disabled }, text)
+      const field = (id, label, value, options, onChange, disabled = false) =>
+        h('label', { className: 'dsh-cx023-row dsh-cx030-choice', style: row },
+          h('span', { style: { fontSize: 14, fontWeight: 550 } }, label),
+          h('span', { className: 'dsh-cx023-side' }, h('select', {
+            className: 'dsh-cx023-input dsh-cx023-control', 'data-codex-choice': id, 'aria-label': label,
+            style: { fontSize: 13, height: 32, padding: '0 8px', color: T.label, background: T.cardFill,
+              border: T.hairline + ' solid ' + T.border, borderRadius: T.radiusSm, textOverflow: 'ellipsis' },
+            value, disabled: disabled || locked, onChange: event => onChange(event.target.value),
+          }, options)))
+      const note = status !== 'ready' ? status : !target ? 'dedicatedInvalid'
+        : !compatible ? 'dedicatedChoose' : dirty ? 'dedicatedDirty' : 'dedicatedActive'
+      const warning = !['loading', 'dedicatedActive', 'dedicatedDirty', 'dedicatedSaving'].includes(note)
+      return section(t('dedicated'), h('div', { 'data-codex-delegation': status },
+        h('div', { style: desc }, t('dedicatedInfo')),
+        view && field('model', t('dedicatedModel'), model, [
+          !target && option(model, model, true),
+          ...candidates.map(item => option(item.id, item.name && item.name !== item.id ? item.name + ' · ' + item.id : item.id)),
+        ], value => choose({ model: value, effort: selection.effort })),
+        view && field('effort', t('dedicatedEffort'), compatible ? level : '', [
+          !compatible && option('', level + ' · ' + t('dedicatedEmpty'), true),
+          option('auto', t('dedicatedAuto') + (target ? ' · ' + target.defaultEffort : '')),
+          ...(target?.efforts ?? []).map(id => option(id, id)),
+        ], value => choose({ model, effort: value === 'auto' ? { kind: 'auto' } : { kind: 'explicit', id: value } }), !target),
+        h('div', { style: { display: 'flex', gap: 10, alignItems: 'center', paddingTop: 9 } },
+          h('span', { role: 'status', style: { ...desc, flex: 1, color: warning ? T.error : T.secondary } },
+            [view && !dirty && t(view.revision === 0 ? 'dedicatedFactory' : 'dedicatedSaved'),
+              t(note), view && !editable && t('dedicatedReadonly')].filter(Boolean).join(' · ')),
+          editable && h('button', { type: 'button', 'data-codex-save': true, className: 'dsh-cx023-button dsh-cx023-control',
+            onClick: save, disabled: locked || !dirty || !compatible }, t('dedicatedSave')))),
+        undefined, h('button', { type: 'button', 'data-codex-reload': true, className: 'dsh-cx023-link', onClick: read,
+          disabled: !connection || status === 'dedicatedSaving' || status === 'loading' }, t('dedicatedRefresh')))
+    }
+
     let v023SectionSeq = 0
     function V023Section(props) {
       const generatedId = typeof React.useId === 'function' ? React.useId() : undefined
@@ -2645,6 +2903,12 @@ exports.CatalogViewGate = CatalogViewGate;
         const liveGate = typeof props.readCatalog === 'function' && runtime.catalogClient !== undefined
           ? new runtime.catalogClient.CatalogViewGate(Date.now, liveTtlMs) : undefined
         eng.catalogGate = liveGate
+        // An edit can change builtin ownership without changing any public ID.
+        const routesKeyOf = snapshot => {
+          if (liveGate === undefined) return publicIdsOf(snapshot).join('|')
+          const { routes, routeDefaultsVersion, disabledDefaultRoutes } = snapshot.value
+          return JSON.stringify([routes, routeDefaultsVersion, disabledDefaultRoutes])
+        }
         const liveView = () => liveGate === undefined ? undefined : liveGate.current(liveGate.connectionGen)
         const snapshotContext = snapshot => ({
           contextKey: snapshot === undefined ? undefined : contextKeyOf(snapshot),
@@ -2840,6 +3104,30 @@ exports.CatalogViewGate = CatalogViewGate;
             if (snap.fresh !== true) return 'models-catalog-stale'
           }
           return undefined
+        }
+        // Validate the actual target, not the original switch gesture. This covers
+        // manual and conflict retries as well as restoration of an old allowlist.
+        eng.protect = value => { eng.protection = value; force() }
+        const checkRange = async (snapshot, target, view) => {
+          const current = snapshot.value.models ?? []
+          if (!target.length || (current.length && current.every(id => target.includes(id)))) return true
+          if (!props.delegation) return true
+          // Switches and retries already supply fresh catalogue evidence. Legacy
+          // recovery must not infer a missing tool from an absent/stale panel.
+          if (!view) {
+            try { view = runtime.catalogClient.parseRemoteCatalogView(await readRawLive()) }
+            catch { return 'dedicatedFailed' }
+            if (!view) return 'dedicatedFailed'
+          }
+          const routes = view.routeState
+          if (!view.snapshot.routes.some(row => row.provider === 'codex-cli')) return true
+          if (routes && (!routes.registered.some(isBuiltin) || routes.dedicatedRegistered === false)) return true
+          const guard = eng.protection
+          if (!guard || guard.pending) return 'dedicatedFailed'
+          const model = await guard.recheck()
+          if (!model) return 'dedicatedFailed'
+          if (current.length && !current.includes(model)) return true
+          return target.includes(model) ? true : 'dedicatedKeep'
         }
         const toggleModelFromUi = async (id, desired) => {
           if (!alive || liveGate === undefined || typeof props.readCatalog !== 'function') return
@@ -3106,7 +3394,9 @@ exports.CatalogViewGate = CatalogViewGate;
           const state = session.controller.getState()
           const snapshot = state.snapshot
           if (!snapshot) return
-          const routesKey = publicIdsOf(snapshot).join('|')
+          // Even an empty table can inherit or remove a still-running builtin.
+          const canLoadCatalog = liveGate !== undefined || publicIdsOf(snapshot).length > 0
+          const routesKey = routesKeyOf(snapshot)
           const cliKey = snapshot.value.codexBin ?? null
           const token = snapshot.value.refreshToken
           const selectionKey = selectionKeyOf(snapshot)
@@ -3146,7 +3436,7 @@ exports.CatalogViewGate = CatalogViewGate;
             eng.catalogStatus = 'idle'
             eng.catalogError = false
             if (!eng.pendingRecovery) { eng.lastOutcome = undefined; eng.recoveryNotice = false }
-            if (routesKey !== '') loadCatalog()
+            if (canLoadCatalog) loadCatalog()
             return
           }
           if (tokenChanged) {
@@ -3162,11 +3452,11 @@ exports.CatalogViewGate = CatalogViewGate;
               try { session.controller.clearFieldError('models') } catch {}
             }
             if (liveGate === undefined) invalidateEvidence()
-            if (routesKey !== '') loadCatalog()
+            if (canLoadCatalog) loadCatalog()
             else { eng.catalogPending = false; eng.catalogStatus = 'idle'; eng.catalogError = false }
             return
           }
-          if (selectionChanged && routesKey !== '') {
+          if (selectionChanged && publicIdsOf(snapshot).length > 0) {
             eng.refreshAnnouncementCount = undefined
             if (!eng.pendingRecovery && !eng.recoveryNotice) eng.lastOutcome = undefined
             // Ordinary model switches never change what the CLI offers. Keep
@@ -3346,6 +3636,9 @@ exports.CatalogViewGate = CatalogViewGate;
               if (current.ns !== legacy.ns || current.revision !== legacy.revision || current.value.refreshToken !== legacy.token
                 || contextKeyOf(current) !== legacy.contextKey
                 || current.modelsOrigin !== 'explicit' || !Array.isArray(current.value.models) || current.value.models.length !== 0) return { kind: 'stale' }
+              const allowed = await checkRange(current, legacy.previousModels)
+              if (allowed !== true) return { kind: 'protected', reason: allowed }
+              if (!alive || !session.active || session !== eng.session || legacy.connectionGen !== eng.connectionGen) return { kind: 'stale' }
               const marker = markerForLift(current)
               if (marker.kind !== 'found' || marker.key !== legacy.key || marker.raw !== legacy.raw || marker.source !== legacy.source
                 || marker.marker.token !== legacy.token
@@ -3365,6 +3658,7 @@ exports.CatalogViewGate = CatalogViewGate;
             })
             if (!alive || !session.active || session !== eng.session) return
             if (result.kind === 'ok') eng.legacyRestoreError = undefined
+            else if (result.kind === 'protected') eng.legacyRestoreError = result.reason
             else if (result.kind === 'stale' || result.kind === 'conflict') eng.legacyRestoreError = 'legacyRestoreStale'
             else eng.legacyRestoreError = 'legacyRestoreUnknown'
           } catch {
@@ -3393,7 +3687,7 @@ exports.CatalogViewGate = CatalogViewGate;
             if (session.controller.getState().status !== 'ready') return
             const initialSnap = session.controller.getState().snapshot
             if (initialSnap !== undefined && eng.catalogRoutesKey === undefined) {
-              eng.catalogRoutesKey = publicIdsOf(initialSnap).join('|')
+              eng.catalogRoutesKey = routesKeyOf(initialSnap)
               eng.catalogCliKey = initialSnap.value.codexBin ?? null
               eng.catalogSelectionKey = selectionKeyOf(initialSnap)
               eng.catalogTokenKey = initialSnap.value.refreshToken
@@ -3451,12 +3745,16 @@ exports.CatalogViewGate = CatalogViewGate;
                 const now = snapshotContext(latest)
                 return now.contextKey === start.contextKey && now.token === start.token
               }
-              const validateAgainst = view => {
+              const validateAgainst = async view => {
                 const failure = catalogFailureCode(view)
                 if (failure !== undefined) return failure
                 if (!runtime.catalogClient.sameCatalogEvidence(previous, view)) return 'models-catalog-changed'
                 const info = runtime.controller.catalogInfoFromSnapshot(view.snapshot)
-                return runtime.controller.validateCatalogToggleProof(info, snapshot, target, baseline, proof)
+                const verdict = runtime.controller.validateCatalogToggleProof(info, snapshot, target, baseline, proof)
+                if (verdict !== true) return verdict
+                const epoch = liveEvidenceEpoch
+                const allowed = await checkRange(snapshot, target, view)
+                return contextCurrent() && epoch === liveEvidenceEpoch ? allowed : 'models-context-changed'
               }
               // A same-context refresh is already reading the catalogue: wait for
               // that fresh read instead of starting a competing read that would
@@ -3602,6 +3900,7 @@ exports.CatalogViewGate = CatalogViewGate;
         return frame(h('p', { role: 'status', style: { color: T.secondary, fontSize: 13, margin: 0 } }, t('loading')))
       }
       const controller = engine.controller
+      const protection = engine.protection
       const state = controller.getState()
       const liveGate = engine.catalogGate
       const p = { padding: '18px 0', color: T.label }
@@ -3623,13 +3922,24 @@ exports.CatalogViewGate = CatalogViewGate;
       const displayTrusted = liveGate !== undefined && shownLiveView !== undefined && displayContextMatches
         && shownLiveView.snapshot.status === 'ready' && shownLiveView.snapshot.complete === true && shownLiveView.snapshot.fresh === true
         && engine.liveUsable === true
-      const routes = snapshot.value.routes ?? {}
-      const routeRank = id => id === 'codex-cli-work' ? 0 : id === 'codex-cli-agent' ? 1 : 2
-      const entries = Object.entries(routes).sort(([left], [right]) => routeRank(left) - routeRank(right))
       const routeState = shownLiveView?.routeState
       const registeredRows = Array.isArray(routeState?.registered) ? routeState.registered : []
+      const builtin = registeredRows.find(isBuiltin)
+      const routes = { ...snapshot.value.routes }
+      const planned = routeState?.builtinPlanned
+      // Only the host can distinguish inheritance from an explicit empty map
+      // and prove the legacy rows are factory defaults. Keep unrelated routes.
+      if (builtin && planned === true) {
+        delete routes['codex-cli-chat']
+        delete routes['codex-cli-work']
+        delete routes['codex-cli-agent']
+        routes[builtin.provider] = builtin
+      }
+      const routeRank = id => id === 'codex-cli' ? 0 : id === 'codex-cli-work' ? 1 : id === 'codex-cli-agent' ? 2 : 3
+      const entries = Object.entries(routes).sort(([left], [right]) => routeRank(left) - routeRank(right))
       const rejectedRows = Array.isArray(routeState?.rejected) ? routeState.rejected : []
       const legacyMapped = routes['codex-cli-chat'] !== undefined && (routes['codex-cli-chat']?.mode ?? 'chat') === 'chat'
+        && !routes['codex-cli-work'] && !registeredRows.some(row => row.provider === 'codex-cli-chat')
         && !rejectedRows.some(row => row.provider === 'codex-cli-chat')
         && registeredRows.some(row => row.provider === 'codex-cli-work')
       const runtimeText = (id, route) => {
@@ -3644,6 +3954,7 @@ exports.CatalogViewGate = CatalogViewGate;
         if (actual !== undefined) {
           const configuredMode = route?.mode ?? (id === 'codex-cli-agent' ? 'agent' : 'chat')
           const same = actual.mode === configuredMode && actual.displayName === route?.displayName
+            && (id !== 'codex-cli' || planned === undefined || planned === isBuiltin(actual))
           return same ? t('routeRuntimeRegistered') : `${t('routeRuntimePending')} · ${actual.displayName} / ${actual.mode}`
         }
         return t('routeRuntimePending')
@@ -3656,7 +3967,7 @@ exports.CatalogViewGate = CatalogViewGate;
         : entries.map(([id, route]) => {
           return h('div', { key: id, className: 'dsh-cx023-row', style: row },
             h('div', { style: { minWidth: 0 } }, h('div', { style: { fontSize: 14, fontWeight: 550 } }, h('span', { style: { marginRight: 8 } }, route?.displayName ?? id), h('code', { style: { fontSize: 11.5, color: T.tertiary, fontFamily: T.code } }, id)),
-              h('div', { style: desc }, rejectedRows.some(candidate => candidate.provider === id) ? `${t('routeRuntimeRejected')} · ${id === 'codex-cli-agent' ? 'reserved-agent-mode' : 'legacy-route-conflict'}` : t(id === 'codex-cli-agent' && !rejectedRows.some(candidate => candidate.provider === id) ? 'routeAgentHelp' : route?.mode === 'agent' ? 'routeDelegatedOnlyHelp' : id === 'codex-cli-work' || (id === 'codex-cli-chat' && legacyMapped) ? 'routeWorkHelp' : 'routeCustomHelp'))),
+              h('div', { style: desc }, rejectedRows.some(candidate => candidate.provider === id) ? `${t('routeRuntimeRejected')} · ${id === 'codex-cli-agent' ? 'reserved-agent-mode' : 'legacy-route-conflict'}` : t(id === builtin?.provider && planned !== false ? 'routeUnifiedHelp' : id === 'codex-cli-agent' && !rejectedRows.some(candidate => candidate.provider === id) ? 'routeAgentHelp' : route?.mode === 'agent' ? 'routeDelegatedOnlyHelp' : id === 'codex-cli-work' || (id === 'codex-cli-chat' && legacyMapped) ? 'routeWorkHelp' : 'routeCustomHelp'))),
             h('div', { style: { textAlign: 'end', fontSize: 11, color: T.tertiary } }, h('div', null, t('configured')), h('div', { 'data-dsh-cx-runtime': id }, runtimeText(id, route))))
         })
       const removedNodes = removedRows.map(row => h('div', { key: `runtime-${row.provider}`, className: 'dsh-cx023-row', style: row }, h('div', null, h('div', { style: { fontSize: 14, fontWeight: 550 } }, row.displayName, ' ', h('code', { style: { fontSize: 11.5, color: T.tertiary } }, row.provider)), h('div', { style: desc }, `${t('routeRuntimeRemoved')} · ${row.mode}`)), h('span', { style: { fontSize: 11, color: T.tertiary } }, row.mode)))
@@ -3684,7 +3995,7 @@ exports.CatalogViewGate = CatalogViewGate;
       const modelsChecking = engine.modelPrepare !== undefined
       const modelsPending = modelsSaving || modelsChecking
       const pendingReason = modelsChecking ? t('modelChecking') : modelsSaving ? t('modelSaving') : undefined
-      const modelSwitchesLocked = modelsLocked || modelsPending
+      const modelSwitchesLocked = modelsLocked || modelsPending || protection?.pending === true
       const profileOn = state.optimistic.profile !== undefined ? Boolean(state.optimistic.profile) : Boolean(snapshot.value.injectThirdPartyProfile)
       const cli = state.cliDraft !== undefined ? state.cliDraft : (snapshot.value.codexBin ?? '')
       const cliRestoreState = snapshot.cliOrigin === undefined ? 'unknown' : SETTINGS_RUNTIME.controller.cliRestoreKind(snapshot)
@@ -3811,13 +4122,14 @@ exports.CatalogViewGate = CatalogViewGate;
       h('div', { style: { marginTop: 8, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
         h('button', {
           type: 'button', className: 'dsh-cx023-control dsh-cx023-button', 'data-dsh-cx-legacy-restore': true,
-          disabled: !writable || engine.legacyRestoreBusy,
+          disabled: !writable || engine.legacyRestoreBusy || protection?.pending === true,
           onClick: () => { void engine.restoreLegacy(legacy) },
         }, engine.legacyRestoreBusy ? t('legacyRestoreBusy') : t('legacyRestoreAction').replace('{models}', () => legacyModelsText))),
       engine.legacyRestoreError === undefined ? null : h('div', {
         'data-dsh-cx-legacy-error': true, role: 'alert', style: { marginTop: 6, color: T.error },
       }, t(engine.legacyRestoreError)))
       const missingFromLive = id => liveGate !== undefined && shownLiveView !== undefined && !shownLiveView.snapshot.visibleRows.some(r => r.id === id)
+      const dedicated = builtin && routeState.dedicatedRegistered !== false && props.delegation
       const lastProtected = id => {
         if (!isOn(id) || modelsLocked || missingFromLive(id)) return false
         if (unrestricted) return fullEvidence && engine.confirmedIds.length <= 1 && engine.confirmedIds.includes(id)
@@ -3833,16 +4145,17 @@ exports.CatalogViewGate = CatalogViewGate;
         section(t('models'), h('div', { role: 'group', 'aria-labelledby': modelsTitleId, 'aria-describedby': modelsHelpId, 'data-dsh-cx-models': true },
           h('div', { id: modelsHelpId, className: 'dsh-cx023-models-note', 'data-dsh-cx-note': modelsErrorView === null ? 'help' : 'error', style: { color: modelsErrorView === null ? T.secondary : T.error } },
             h('span', null, noteText),
-            canRetryModels ? h('button', { type: 'button', className: 'dsh-cx023-link', onClick: () => controller.retry('models') }, t('retry')) : null),
+            canRetryModels ? h('button', { type: 'button', className: 'dsh-cx023-link', disabled: protection?.pending, onClick: () => controller.retry('models') }, t('retry')) : null),
           legacyView,
           rowIds.length > 0 ? h('div', { id: listId }, shownIds.map(id => {
             const checked = isOn(id)
             const missing = missingFromLive(id)
             const unconfirmed = liveGate !== undefined && !liveTrusted && !shownLiveView?.snapshot?.visibleRows?.some(r => r.id === id)
             const unavailableHistorical = missing || (unrestricted && !checked && fullEvidence && !engine.confirmedIds.includes(id))
-            const soft = missing ? false : (unavailableHistorical ? true : lastProtected(id))
-            const softReason = modelsPending ? modelsHelpId : unconfirmed ? unconfirmedId : missing ? unavailableId : unavailableHistorical ? unavailableId : soft ? keepOneId : undefined
-            const softTitle = modelsPending ? pendingReason : unconfirmed ? t('modelUnconfirmed') : unavailableHistorical ? t('modelUnavailable') : soft ? t('modelKeepOne') : undefined
+            const reserved = dedicated && checked && id === protection?.model && !lastProtected(id)
+            const soft = missing ? false : Boolean(unavailableHistorical || reserved || lastProtected(id))
+            const softReason = modelsPending ? modelsHelpId : unconfirmed ? unconfirmedId : missing ? unavailableId : unavailableHistorical ? unavailableId : reserved ? instanceId + '-dedicated-keep' : soft ? keepOneId : undefined
+            const softTitle = modelsPending ? pendingReason : unconfirmed ? t('modelUnconfirmed') : unavailableHistorical ? t('modelUnavailable') : reserved ? t('dedicatedKeep') : soft ? t('modelKeepOne') : undefined
             const lockTitle = modelsLocked ? t('modelsTemporarilyReadOnly') : modelsPending ? pendingReason : undefined
             return h('div', { key: id, className: 'dsh-cx023-row', style: row },
               h('div', { style: { minWidth: 0 } }, h('code', { style: { fontFamily: T.code, fontSize: 13.5 } }, id)),
@@ -3850,10 +4163,15 @@ exports.CatalogViewGate = CatalogViewGate;
           })) : null,
           collapsible ? h('div', { style: { padding: '10px 0', borderBottom: `${T.hairline} solid ${T.border}` } },
             h('button', { type: 'button', className: 'dsh-cx023-link', 'aria-expanded': engine.modelsExpanded, 'aria-controls': listId, onClick: () => { engine.modelsExpanded = !engine.modelsExpanded; forceView() } }, engine.modelsExpanded ? t('modelsShowLess') : t('modelsShowAll').replace('{n}', String(rowIds.length)))) : null,
+          h('span', { id: instanceId + '-dedicated-keep', style: srOnly }, t('dedicatedKeep')),
           h('span', { id: keepOneId, style: srOnly }, t('modelKeepOne')),
           h('span', { id: unavailableId, style: srOnly }, t('modelUnavailable')),
           h('span', { id: unconfirmedId, style: srOnly }, t('modelUnconfirmed'))
         ), undefined, refreshButton, modelsTitleId),
+        dedicated ? h(DelegationRows, {
+          key: JSON.stringify([engine.connectionGen, snapshotContextKey, snapshotToken, snapshotModels, shownLiveView?.snapshot.snapshotGeneration]),
+          t, section, row, desc, protect: engine.protect, writable, busy: modelsBusy || modelsPending, delegation: dedicated, generation: props.generation,
+        }) : null,
         section(t('profile'), h('div', null,
           h('div', { className: 'dsh-cx023-row', style: row },
             h('div', { style: { minWidth: 0 } }, h('div', { style: { fontSize: 14, fontWeight: 550 } }, t('thirdPartyProfile'), pending('profile')), h('div', { id: profileHelpId, style: desc }, t('thirdPartyProfileHelp'))),
@@ -3973,9 +4291,37 @@ exports.CatalogViewGate = CatalogViewGate;
             if (typeof disposeCatalogMount === 'function') void disposeCatalogMount()
           }, 'codex-cli catalogue remote')
         }
-        const readActivity = (request, signal) => activityReady.then(() => activityFace === undefined
-          ? { ok: false, error: { code: 'gateway/internal', message: 'agent activity is unavailable' } }
-          : activityFace.read(request, signal))
+        const generation = ctx.get?.('connection')?.generation
+        const reader = activityReader(async (request, signal) => {
+          await activityReady
+          signal.throwIfAborted()
+          return activityFace?.readTurn(request, signal)
+        }, generation)
+        const readActivity = reader.read
+        ctx.effect(() => () => reader.dispose(), 'codex-cli activity reader')
+
+        let delegation
+        if (typeof ctx.remote?.$mount === 'function' && typeof ctx.inject === 'function') {
+          let face, release, unmount, unplug
+          const ready = new Promise(resolve => { release = resolve })
+          void ctx.remote.$mount(DELEGATION_REMOTE).then(dispose => {
+            if (disposedClient) { dispose?.(); return }
+            unmount = dispose
+            unplug = ctx.inject(['remote.' + DELEGATION_SERVICE], scope => {
+              face = scope.remote[DELEGATION_SERVICE]
+              release()
+            })
+          }).catch(() => release())
+          delegation = async (request, signal) => {
+            await ready
+            signal.throwIfAborted()
+            if (!face) throw new Error('Delegation unavailable')
+            const result = request ? await face.save(request, signal) : await face.read(signal)
+            if (result?.ok !== true) throw result?.error
+            return result.value
+          }
+          ctx.effect(() => () => { face = undefined; release(); unplug?.(); unmount?.() }, 'codex-cli delegation view')
+        }
         ctx.effect(() => () => {
           disposedClient = true
           activityFace = undefined
@@ -4026,7 +4372,7 @@ exports.CatalogViewGate = CatalogViewGate;
           // The client half cannot see the Host plugin's variables: provider
           // ids come from the settings value, not from `config`.
           inject: () => ({
-            t, settings: settingsFace, models: modelsFace, ...(readCatalog === undefined ? {} : { readCatalog }),
+            t, generation, delegation, settings: settingsFace, models: modelsFace, ...(readCatalog === undefined ? {} : { readCatalog }),
             onSettingsUpdated: handler => {
               try {
                 if (typeof ctx.remote?.$on === 'function') return ctx.remote.$on('settings/document-updated', (ns, revision) => { if (ns === ROW_ID) handler(revision) })
@@ -4047,8 +4393,12 @@ exports.CatalogViewGate = CatalogViewGate;
           id: NS,
           order: 30,
           label: () => t('agentSteps'),
-          inject: () => ({ t, readActivity }),
+          inject: () => ({ t, generation, readActivity }),
         }, AgentStepsTail)), 'codex-cli agent activity turn tail')
+        ctx.effect(() => ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
+          name: 'conversation.input.dock', id: NS, order: 30,
+          inject: () => ({ t, generation, readActivity }),
+        }, LiveSteps)), 'codex-cli live activity')
       },
     }
   },

@@ -156,8 +156,10 @@ export class AgentActivityStore {
     return this.enqueue(input.sessionId, async () => {
       const key = keyOf(input.sessionId, input.turn)
       const existing = this.records.get(key)
-      if (existing !== undefined && existing.codexTurnId === input.codexTurnId
-        && existing.codexThreadId === input.codexThreadId && existing.state === 'running') return
+      // A delayed start cannot resurrect a finished attempt or replace a
+      // newer one. Distinct attempts in the same DSH turn keep the latest.
+      if (existing !== undefined && (existing.startedAt > input.startedAt
+        || (existing.codexTurnId === input.codexTurnId && existing.codexThreadId === input.codexThreadId))) return
       await this.put(key, createActivityTurn(input))
       this.omittedSeen.set(key, new Set())
     })
@@ -235,6 +237,11 @@ export class AgentActivityStore {
       await this.put(key, finishActivityTurn(existing, input.state, input.at))
       this.omittedSeen.delete(key)
     })
+  }
+
+  readTurn(sessionId: string, turn: number): AgentActivityView {
+    const record = this.records.get(keyOf(sessionId, turn))
+    return { available: true, turns: record ? [structuredClone(record)] : [] }
   }
 
   readSession(sessionId: string): AgentActivityView {

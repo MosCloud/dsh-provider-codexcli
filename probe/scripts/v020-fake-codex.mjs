@@ -47,7 +47,7 @@ rl.on('line', line => {
     return
   }
   if (method === 'model/list') {
-    send({ id, result: { data: [model], nextCursor: null } })
+    send({ id, result: { data: process.env.V020_MISSING ? [] : [model], nextCursor: null } })
     return
   }
   if (method === 'thread/start') {

@@ -6,23 +6,24 @@
 
 ## 1. 系统定位
 
-`dsh-provider-codexcli` 是 DeepSeek Harness（DSH）的一个 bundle 插件，默认注册两条模型路由：
-`codex-cli-work`（普通模型路由）与 `codex-cli-agent`（只供 DSH 委派的本地 Codex CLI 子会话执行）。
+0.3.0 的默认 bundle 只注册一个公开 provider：`codex-cli`。主会话和子会话共用目录，
+按 DSH Session 决定执行职责；下文 Work / Agent 指两种答复规则，不代表两个默认 provider。
 
 - 复用本机已登录的 `codex` CLI 和订阅；
 - 不创建新的 OAuth/API key，不自行刷新 token；
 - 把 DSH 的 `LlmAdapter.stream()` 请求翻译成 `codex app-server --listen stdio://` 的 NDJSON
   JSON-RPC；
-- 两条路由都是**模型路由**，不是 DSH 工具型 agent：不读取 `options.tools`/`toolHistory`，不发送
+- 它是**模型路由**，不读取 `options.tools`/`toolHistory`，不发送
   `dynamicTools`，没有 DSH 工具回调循环；Codex CLI 自己的原生命令工具仍可能在 Codex 沙箱里
   运行，且不进入 DSH 审批/会话工具日志。
-- `codex-cli-agent` 的产品能力还依赖能调用 DSH 工具的父 Agent、`subagent_codex_local`
-  委派工具、DSH 本地 spawn 和 `codex-agent` preset；父用 `codex-cli-work` 时不能调用该工具。
-- `codex-cli-agent` 保留 adapter 注册、严格解析和执行身份，但其 `listModels()` 不发布模型，
-  因此不出现在普通模型选择器、搜索、`/model` 或全局公共模型目录。固定委派直接使用
-  `resolveModel()`；不再保证可续聊子 Agent 从模型菜单重新选模。schema 保留省略的 `mode`
-  为 undefined（不物化 `'chat'` 默认值）；apply 按已求值对象判断：省略 mode 仍按 Agent 执行，
-  静态/字段/整行/整表/根 `!!js` 解析出显式非 Agent mode 的冲突都会告警拒绝，且不重新执行或写回表达式。
+- 固定委派需要支持 DSH 工具的父模型或用户显式提交的 `/codex-cli` 命令，以及
+  `subagent_codex_local`、本地 spawn 和 `codex-agent` preset。Codex CLI 父模型仍不能
+  直接调用 DSH 工具。固定工具等待预设服务和经迁移证据
+  确认的内置注册；同名自定义 provider 不满足依赖。旧工具显式覆盖不会被自动改写。
+  接管时按宿主顺序核对 bundle、profile、home 和 overlay 的旧名覆盖。适配器注册要等
+  重载才改变，但专用执行器每次读取快照都用当前原始配置和生效值复核内置路由归属。
+- 保留旧版/自定义 `mode: agent` 的隐藏和仅子会话限制。旧 `codex-cli-agent` 未填 mode 时按
+  agent 处理，显式冲突则拒绝；只使用宿主已求值配置，不重执行 `!!js`。
 
 插件的公开/随包文件名包括 `cordis.patch.yml`、`locale/*.json`、`icon.svg`、
 `client.js`、`lib/`、`docs/DETAIL.md`、`docs/CHANGELOG.md` 以及中英文 README。
@@ -30,6 +31,10 @@
 ## 2. 模块职责
 
 ```text
+src/delegation.ts   仅在随包专用工具行注册，依赖内置路由、预设、工具与子会话服务；
+                    实际父作用域定义、执行函数、代次、宿主限制和目录均须吻合
+src/delegation-selection.ts  单次选型规则、profile 独立记录与条件写入
+src/delegation-settings.ts   Owner 专属 read/save，版本、权限与生效复核；旧 witness 不作写授权
 src/index.ts        Bundle 入口：注册 model route/adapter、解析配置、共享 durable store/
                     coordinator/placement manager 与进程/目录生命周期；对外发布设置与连接状态
 src/adapter.ts      CodexChatAdapter（LlmAdapter）：模型路由、历史快照/摘要、
@@ -37,8 +42,8 @@ src/adapter.ts      CodexChatAdapter（LlmAdapter）：模型路由、历史快�
                     每个普通请求读取一次可选的第三方 profile 注入开关快照
 src/request-projection.ts 无 RPC 的请求投影：system/route/subagent 契约、可选第三方 profile
                     精确过滤、runtime/time 动态分区、输入分类与 TurnEnvironment 文案，输出 v3 语义 frontier
-src/route-migration.ts 版本化 built-in route defaults（Work v1 继承旧 Chat / agent v2，
-                    v3 重命名迁移）、运行时规划、CAS 冲突重读与动态表达式保守跳过
+src/route-migration.ts 版本化内置表（v4 合并 v1/v2/v3 出厂表）、原始/有效配置判定、
+                    写前版本与归属复核、写后回读和冲突处理
 src/binding-store.ts 绑定+placement ledger 的原子存储、per-session CAS、journal/Durable ack、
                     文件级只读保护、严格 v1 兼容/首次写前 0600 原字节备份与实例级迁移围栏
 src/placement.ts    持久 placement/scope/pending/journal 类型与严格校验
@@ -51,8 +56,8 @@ src/agent-activity.ts 纯归一化：commandExecution/fileChange → 安全受�
                     名称/数量、状态回退保护、未完成降级、50步/256字符/64KiB边界）
 src/agent-activity-store.ts storageDomain 插件自有 KV（zod schema、串行写、flush、按 session
                     读取、Codex thread/turn 身份校验）；不写 Session 日志/模型/绑定摘要
-src/agent-activity-remote.ts TypertRemoteService `codexCliAgentActivity/read`：按 session
-                    resource 授权的只读 Remote；读取前 flush，无 store 返回 unavailable
+src/agent-activity-remote.ts TypertRemoteService `codexCliAgentActivity/readTurn`：按 session
+                    resource 授权；只等待当前会话已排队的写入，无 store 返回 unavailable
 src/appserver.ts    单个长驻 codex app-server 子进程：启动参数、JSON-RPC 帧/请求关联、
                     反向请求默认拒绝、detached 请求终态观察、超时/退出清理
 src/catalog.ts      将 codex model/list + 本机 models_cache.json 映射为 DSH 模型/推理档位；source/
@@ -69,16 +74,15 @@ src/settings-client-bridge.ts Remote settings/models 适配：精确 ns/revision
                     gateway 载波错误归一、动态目录过滤
 src/bindings.ts     v2 绑定类型/规范历史指纹与旧文件兼容工具（探针仍用）；
                     生产端持久化与 CAS 统一走 src/binding-store.ts
-client.js           v0.2.3 Flat Ledger 设置页（即时写、无 Save/Revert；每模型一开关、无 All/Custom
-                    范围控件；稳定 inventory、固定说明位、证明校验与完整目录核验）+ conversation.chat.turnTail
-                    已完成回合摘要（按 Tab 合并/取消读取，仅 subagent、按 session+turn 绑定、仅展示
-                    受限摘要）；含构建期静态嵌入的 settings runtime 与同步版本号
+client.js           Flat Ledger 设置页：模型逐项开关；专用委派组合单独保存，冲突或回执不明先回读。
+                    conversation.input.dock 运行中状态 → conversation.chat.turnTail 结束后可折叠摘要；
+                    按 session + turn 合并/取消读取；含构建期静态嵌入的 settings runtime 与同步版本号
 scripts/embed-client-runtime.mjs 将编译后的四个 settings-*.js 转译为模块局部 CommonJS 嵌入
                     client.js 唯一生成区（无动态 import/eval/外部 require）
 scripts/check-client-runtime.mjs 只读校验嵌入区与当前 TS 源码逐字节同源
 scripts/sync-client-version.mjs  构建时幂等同步 client.js 的 PLUGIN_VERSION 常量
-cordis.patch.yml    Bundle 默认 patch：挂载 provider、codex-cli-work/codex-cli-agent routes、
-                    codex-agent（native registry allow:[]）与 subagent_codex_local（inject agentPresets）
+cordis.patch.yml    默认 codex-cli、codex-agent 预设（native registry allow:[]）、
+                    subagent_codex_local（inject agentPresets + codexCliBuiltin）
 ```
 
 `scripts/`、`probe/`、`compat/` 属于开发/验证基础设施，详见 §5。
@@ -104,7 +108,7 @@ DSH Agent loop
        ├─ 已有受管 A 的替代候选 B 未确认：只向现有 placement.unresolved 追加 target_not_confirmed（S3，无 schema 升级）
        ├─ 09c：请求入口 SectionGuard 冻结规范化 threadSection+sectionEpoch，只可撤销；create/stage/promote/retire/commit 各门按原请求 authority 复核，已发送 token 原样回读但撤销不授 clean/active
        ├─ 10a：activity step 队列按身份合批，逐事件 trial reduce/校验，整批一次 put 成功后发布 records/omittedSeen
-       ├─ 10b：每 session tail Promise，Remote.read seal+capture 该会话尾并仅等待它；取消/等待后复查授权与store；readSession O(N) 深拷贝，无索引
+       ├─ 10b：每 session tail Promise，Remote 捕获该会话写入尾并等它；取消/等待后复查授权与 store；readTurn 按键取一条副本，兼容 readSession 仍 O(N)
        └─ 产出 DSH StreamChunk（block-start、text-delta、block-end、usage、finish）
 ```
 
@@ -136,32 +140,36 @@ DSH Agent loop
   停止共享 child。辅助调用保留 producer system/messages，强制 read-only/no-network surface 和
   TurnEnvironment，不读取/修改 chat binding；sessionless 普通聊天也 ephemeral 且仍走 chat 路径
   （包括其取消/超时行为），不因无 `sessionId` 就当作辅助 purpose，但不持久绑定。
-- **Agent 模式终态答复与全局零自动重试**：`mode:'agent'` 在普通请求上要求 `sessionRole==='subagent'`（含
-  sessionless 拒绝），辅助 purpose 仍 ephemeral；`resolveModel()` 严格检查 Codex catalog 与启用
-  模型。agent turn 不向 DSH 提前发文本，成功终态后按 Work/Agent 共用的 `AgentAnswerCollector` 选唯一最终答案；自动
-  重试 `maxRetries:0`。所有 chat/agent 路由的 provider 自动重试均为零（原生工具可能已产生
-  副作用）；派发后失败提示先核对改动，保留取消分类与 CLI `willRetry` 中间帧。agent-only
-  `codex-cli-agent` capability base 进入 frontier digest，同
-  Session 在 chat/agent route 切换时安全重建而不向旧 route 线程追加。
-- **公共目录边界**：Agent adapter 的 `listModels()` 返回空，普通选择器与 `/model` 只见 Work；
-  `resolveModel()`、固定 `subagent_codex_local`、续聊/停止和活动摘要仍走真实 CLI 目录。
-  设置页按保留 id 与 mode 双重判定公共路由；Agent-only 显示委派专属说明（没有健康指示器）
-  并忽略历史模型缓存，不发起无效目录请求或刷新写入。
-- **原生活动展示**：adapter 在 agent mode 以当前 DSH `turnBoundaryOf(session).lastTurn` 为锚，
-  将 item started/completed 归一到 command/fileChange 摘要交给可选 sink；sink 调用/存储失败只降
-  日志，不影响答案/finish/binding。展示数据由 client turnTail 通过授权 Remote 读取；不进入模型
-  消息、DSH 工具循环、Session 日志或 binding digest。活动存储域与 Remote 仅在配置中存在
-  `mode:'agent'` route 时初始化；纯 chat 配置不请求 `storageDomain`/Typert 设施，旧模拟 Context
-  仍可加载。
+- **身份和请求**：辅助 purpose 优先隔离。正常带 sid 请求只判定一次 Session 来源；只有
+  `subagent` 在投影中加入委派职责并走 Agent 答复规则。side、rewind 和主会话走普通规则。
+  从其他模型切入时只接受来源和引用完整的既有 persona 替换，不移动其他中段系统指令。
+  无 sid 普通请求和辅助请求临时、只读，不占用持久绑定；找不到已声明的 sid 则拒绝。
+- **目录与派发**：内置路由在创建子会话前可独立精确解析，不要求提前知道身份。
+  仅接受当前源新鲜完整目录内的启用模型。确认空或全隐藏与读取失败分开处理。
+  启动/恢复线程和发送前复核 Session 对象、cwd、策略、目录来源、模型、档位和允许范围。
+  `routeState.registered[].builtin` 标记已注册的内置实例。Owner 目录可另带
+  `routeState.builtinPlanned`，说明当前配置是否仍选用内置路由。仅当两者均为真时，
+  设置页才把继承项或已识别的旧默认项合并显示；这不代表已写回配置，也不是写入授权。
+- **答复与提交**：成功终态后只交付一次选定正文。普通规则兼容单项纯 delta，显式空完成项
+  不恢复增量；子会话必须有完成项，空 final 可沿用该项累计文本。失败、取消不发布半截或
+  自动重放。首次交付、finish 和消费完毕提交绑定或 placement 前，复核请求开始时的 Session
+  引用及当时可确认的开放回合。失效不报成功；若 finish 已交付，则跳过提交。
+- **原生活动**：主子共用可选 sink。只用请求开始时确认的 DSH turn；Codex ACK 返回后
+  归属仍匹配才以该回合和 Codex 线程/回合 ID 开始采集，不改挂新回合；
+  步骤按 itemId 归并，终态不重开。存储或授权 Remote 不可用不影响回答。主子会话各看本轮，
+  可见且运行中立即读一次，返回后至少 520 ms 再读；本地计时，隐藏、断连、结束或失权停止。
+  同一会话串行，按键合并，连接换代清缓存。单次 Codex 执行结束只撤临时显示，DSH 开放回合
+  可因插话继续执行；实时读取不填历史缓存。运行中步骤分行显示，超过三行滚动。整轮结束由
+  可见的 turnTail 按需读一次，只显示最后一次执行有步骤的终态；不写模型历史或绑定摘要。
 - **协议升级**：Codex app-server 的协议 schema 由生成的证据锚定；更新 CLI 不靠猜字段。
   流程见 [`CODEX-UPGRADE.md`](CODEX-UPGRADE.md)。
-- **路由默认值升级**：`ROUTE_DEFAULTS_VERSION` 当前为 3。v3 把旧 `codex-cli-chat` 作为重命名
-  迁移到 `codex-cli-work`：旧默认标签改 Work、自定义保留、旧 disabled id 映射，缺省 routes
-  初始化 canonical Work+Agent；显式删除/当前版本权威不复活。settings 可用时按 key 粒度写入
-  变更并把 marker 用 `mutate(ns, ops, revision)` 原子持久化，冲突读取最新 user 形状后重算；
-  无路由时跳过空 configurable-provider 注册。动态 `!!js` routes/disabled/受影响旧路由无法无损
-  转换时告警并跳过持久化，运行时仍使用解析值；双键冲突不覆盖 profile，且不注册 legacy chat id。
-  完整语义由纯迁移/冲突测试和真实 DSH v1/v2、省略 routes、空/禁用配置集成固定。
+- **路由默认值升级**：v4 只合并准确出厂表（v1 Chat、v2 Chat + Agent、v3 Work + Agent）。
+  旧 Chat 和旧版迁移生成的 Work 仅允许省略 `mode: chat`，其他字段和 Agent 仍须精确匹配。
+  未声明 routes 继承随包配置，不制造 override；空表和全禁用保持关闭。非路由字段含表达式
+  不妨碍静态路由归属证明，但整份配置禁止自动写回。部分/冲突、根或路由动态、
+  同名自定义、未来版本或来源不明不强写、不抢占。写入要求原始配置与有效配置一致，
+  目标 profile 可证明，锁内复核 revision、实例和原树，单次更新并回读。旧会话、绑定和
+  全局选择不迁移；旧 ID 失效需重选。各自定义 provider 仍使用独立 adapter。
 
 ## 4. 当前边界
 
@@ -174,9 +182,29 @@ DSH Agent loop
   assistant 摘要仍覆盖最终单文本回答。旧 v2-digest binding 仍可 load/resume/verify，摘要不匹配时
   经既有 placement 生命周期安全重建；文件损坏/未知 placement 保留原样并禁用管理。完整原子语义由
   `src/binding-store.ts`、`src/placement.ts` 与对应探针固定。
-- Agent route 只处理 DSH subagent 的普通请求，显式委派出的父工具是 Host 工具；无 preset
-  registry 的 profile 中两条 agent 组合行等待服务，chat 仍可加载运行。活动摘要首版只覆盖
-  command/fileChange 的已完成 turn 折叠展示，不做实时刷新、完整日志或通用工作流状态机；真实
+- **专用新建**：插件持有工具，DSH 持有审批、预设、spawn 和会话。无覆盖只读专用记录；
+  显式选择另查宿主允许表，关闭时只允许匹配父当前路由。只给模型也清除原档位。
+  `agentOptions.reasoningEffort` 在 Auto 时是自有的 `undefined`，只在交给 manager
+  前构造。服务深度为上限，工具行可用数值 `depthLimit` 收紧，不沿用旧 `maxDepth`。
+  旧模块名限定的覆盖即使被 Cordis 跳过也要识别，升级按停旧重启处理。
+- **显式命令**：仅真实内置路由随宿主服务注册 `src/delegation-commands.ts`。
+  Gateway 负责指定会话的命令权限；handler 核对在线普通根、模型和父作用域内的实际工具，
+  通过 `tools.execute` 走宿主审批与策略。`/codex-cli` 复用专用工具；`/delegate` 只走
+  启用显式选模的原生本地 spawn 和获准的其他模型。审批后复核，命令不直连 manager。
+  受理需同时确认 activation、名称解析和本父目录。断连或回执不明不重发。
+- **任务关联**：`src/delegation-task.ts` 从本 Session 自有事件增量关联命令 ID、
+  目录子会话和结构化通知来源；冷恢复重建，无额外持久表。仅内置普通父的输入投影在
+  指纹计算前为匹配通知标注原短标题、任务名、事件序号和结算状态，不另发消息。
+  子主动发言不是终态；已建立的关联不因迟到的失败回执而丢失。
+- **配置边界**：`profileContext.dir/codex-cli-delegation.json` 为单一私有记录，
+  未配置才用出厂值；保存意图而非当前默认档。跨进程文件锁内复核版本、归属和授权并原子替换。
+  写后由同一派发逻辑重新解析，未确认不能报生效。通用 settings 不持有该记录，仍能改变模型范围。
+  Owner 目录读取随内置路由报告 `routeState.dedicatedRegistered`（`codexCliDedicated` 的实际注册）。
+  本页范围收窄在开关首写、冲突重试、手动重试和旧范围恢复前复核目标，不从网络失败推断工具缺席。
+  `DelegationSettings` 的 read/save 与委派共用 prepare/resolve，设置访问不主动预热目录。
+  只有运行中的解析器确认同一保存版本才报告已生效。普通委派、全局默认、已创建 Session 不读此记录。
+- 无预设服务时模型路由仍可运行。活动界面只覆盖
+  command/fileChange 安全摘要，不做正文增量、完整日志或通用工作流状态机；真实
   桌面视觉走查与完整 live verify 仍需授权。
 
 ## 5. 验证与证据
@@ -192,12 +220,11 @@ DSH Agent loop
 - v0.2 离线探针：agent route policy/最终答复聚合/答案与状态归约、真实 storageDomain + Gateway
   授权读、隔离 DSH 运行时 + fake Codex 的完整委派/续聊/停止/模型拒绝/断连不重放、客户端
   turnTail 渲染与真实 Cordis Client Gateway namespace 注入；
-- v0.2.3 + 8S 设置页探针：controller（31）、controller events（19）、refresh 决策（13）、
-  refresh coordinator（9，停写零 IO）、client bridge（19）为独立离线探针（共 91 项）；
-  verify 直接调用真实 ReactDOM/jsdom Flat Ledger 生产交互（146，8S 保留非 lift 回归并改为
-  只读/显式恢复断言）、双标签集成（21）、catalogue refresh 代际与有界冷启动（17），共 184 项；
-  离线合计 275 项。d0 源级烟测/反向注入；
-  v020 Agent UI/activity/integration 回归；
+- 统一路由、专用委派与显式命令的 `v030-*` 探针由 `v020-agent-route-check.mjs` 导入。
+  设置页独立探针覆盖控制器、事件、目录刷新与客户端桥接；离线门禁直接运行真实 ReactDOM/jsdom
+  的 Flat Ledger 交互、双标签设置集成和目录刷新代际检查。d0 源级烟测不能替代真实交互；
+- `v024-package-gate-check.mjs` 独立校验实际包与错误变体。`v024-package-host-smoke.mjs`
+  另需显式提供 `V024_TGZ`，通过隔离宿主安装该包，核对统一目录、专用工具、续聊与回传；
 - 假/真实 CLI 冒烟、模型策略、会话输入、绑定恢复/持久化、策略应用、RPC deadline；
 - 4b 调度探针 `v024-verify-schedule-check.mjs`：参数/授权矩阵、分层调度、注入 runner 模拟成功/失败/超时/信号/缺前置与 live 预检 BLOCKED（65 项）。
 - 客户端渲染烟测、设置页实时检查、安装包形态、fixture 摘要。

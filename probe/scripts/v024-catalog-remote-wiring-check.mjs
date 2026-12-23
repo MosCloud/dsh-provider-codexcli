@@ -3,6 +3,7 @@
 import { Context, Service } from '@deepseek-ai/cordis'
 import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
 import RemoteAccess from '@deepseek-ai/dsh-api-remote-access'
+import CommandRuntime from '@deepseek-ai/dsh-commands'
 import Gateway from '@deepseek-ai/dsh-api-gateway'
 import { appendFileSync, chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -62,7 +63,14 @@ const gateway = parent.get('typertGateway')
 const invokeOwner = (ctx) => gateway.invoke({ namespace: CATALOG_REMOTE_SERVICE, method: 'read', args: {}, peer: { id: 'owner-wire', ctx: parent, principal: { kind: 'owner' }, signal: new AbortController().signal, interactions: 'none', dispose: async () => {} } })
 const invokeDelegation = (ctx, peer = {}) => (peer.gateway ?? gateway).invoke({ namespace: DELEGATION_DEFAULTS_REMOTE_SERVICE, method: 'read', args: {}, peer: { id: 'owner-delegation', ctx, principal: { kind: 'owner' }, signal: new AbortController().signal, interactions: 'none', dispose: async () => {}, ...peer } })
 const registerPlugin = async (llm, config) => {
-  const plugin = { name: 'codex-cli-wire-test', apply: (ctx, cfg) => { apply(ctx, cfg) } }
+  const plugin = { name: 'codex-cli-wire-test', apply: (ctx, cfg) => {
+    if (Object.hasOwn(cfg.routes.get(), 'codex-cli')) {
+      const config = {routes: cfg.routes.get(), routeDefaultsVersion: 4}
+      Object.defineProperty(ctx.fiber, 'entry', { configurable: true, value: { options: {id:'llm-codex-cli', config} } })
+      cfg.routeDefaultsVersion = { get: () => 4 }
+    }
+    apply(ctx, cfg)
+  } }
   return await parent.plugin(plugin, config)
 }
 const llm = makeLlm()
@@ -112,9 +120,43 @@ try {
     check(ddFresh.availability === 'unverified' && ddFresh.reason === 'runtime-services-missing', 'same-host reload registers fresh DelegationDefaultsRemote')
     await fiber2.dispose(); await sleep(10)
   }
-  // 34B-3 real Cordis Service public evidence for Agent-only positive arm.
+  // The installed adapter stays put while the configuration changes.
+  {
+    const raw = { routeDefaultsVersion: 4 }
+    const config = makeConfig({}, cliWork)
+    config.routes.get = () => raw.routes ?? {}
+    config.routeDefaultsVersion = { get: () => raw.routeDefaultsVersion }
+    config.disabledDefaultRoutes = { get: () => raw.disabledDefaultRoutes ?? [] }
+    const fiber = await parent.plugin({ name: 'codex-cli-plan-test', apply(ctx, cfg) {
+      Object.defineProperty(ctx.fiber, 'entry', { configurable: true, value: { options: { id: 'llm-codex-cli', config: raw } } })
+      apply(ctx, cfg)
+    } }, config)
+    try {
+      await llm.adapters[0].adapter.listModels('codex-cli')
+      const before = entries().length
+      const expectPlan = async (expected, label) => {
+        const { routeState } = await invokeOwner(parent)
+        check(routeState.builtinPlanned === expected && routeState.registered.length === 1
+          && routeState.registered[0].builtin === true, 'Owner current plan: ' + label, JSON.stringify(routeState))
+      }
+      await expectPlan(true, 'omitted v4 routes inherit')
+      const common = { tools: false, serviceTier: 'default' }
+      Object.assign(raw, { routeDefaultsVersion: 3, cwd: { __jsExpr: 'null' }, routes: {
+        'codex-cli-work': { ...common, displayName: 'OpenAI (Codex CLI) · Work', mode: 'chat' },
+        'codex-cli-agent': { ...common, displayName: 'OpenAI (Codex CLI) · Agent', mode: 'agent' },
+      } })
+      await expectPlan(true, 'factory v3 with dynamic cwd')
+      raw.routes = {}
+      await expectPlan(false, 'explicit empty table')
+      delete raw.routes
+      raw.disabledDefaultRoutes = ['codex-cli']
+      await expectPlan(false, 'disabled despite omitted routes')
+      check(entries().length === before, 'plan reads add zero CLI calls')
+    } finally { await fiber.dispose() }
+  }
+  // 34B-3 real Cordis Service public evidence for Unified positive arm.
   const witnessCounts = { loader: 0, editor: 0, tool: 0, spawn: 0, preset: 0 }
-  const fixedConfig = { provider: 'spawn', toolName: 'subagent_codex_local', agentPreset: 'codex-agent', modelSelection: false, modelDiscovery: false, agentOptions: { provider: 'codex-cli-agent', model: 'agent-model', reasoningEffort: 'low', maxTokens: 321 } }
+  const fixedConfig = { provider: 'spawn', toolName: 'subagent_codex_local', agentPreset: 'codex-agent', modelSelection: false, modelDiscovery: false, agentOptions: { provider: 'codex-cli', model: 'agent-model', reasoningEffort: 'low', maxTokens: 321 } }
   const fixedEntry = { options: { id: 'tool-subagent-codex-local', name: '@deepseek-ai/dsh-tool-subagent' }, disabled: false, fiber: { state: 2, uid: 42, rawConfig: fixedConfig, effectiveConfig: fixedConfig } }
   class SyntheticLoader extends Service { constructor(ctx) { super(ctx, 'loader') } *entries() { witnessCounts.loader += 1; yield fixedEntry } }
   class SyntheticEditor extends Service { constructor(ctx) { super(ctx, 'configEditor') } entries() { witnessCounts.editor += 1; return [fixedEntry] } configuration() { witnessCounts.editor += 1; return [{ entry: fixedEntry, inherited: {}, override: {}, inserted: true }] } edit() { throw new Error('unexpected edit write') } }
@@ -122,29 +164,35 @@ try {
   class SyntheticSubagents extends Service { constructor(ctx) { super(ctx, 'subagents') } getProvider(name) { witnessCounts.spawn += 1; return name === 'spawn' ? {} : undefined } }
   class SyntheticPresets extends Service { constructor(ctx) { super(ctx, 'agentPresets'); this.mode = 'ok'; this.pending = undefined } resolve(id) { witnessCounts.preset += 1; if (this.mode === 'pending') return this.pending.then(() => ({ id, broken: false })); return Promise.resolve({ id, broken: false }) } }
   new SyntheticLoader(parent); new SyntheticEditor(parent); new SyntheticTools(parent); new SyntheticSubagents(parent); const syntheticPresets = new SyntheticPresets(parent)
-  // 2. Agent-only real apply: production resolveModel warms actual catalogue; Gateway read returns agent mode.
+  parent.provide('agents', {})
+  parent.provide('sessions', {})
+  await parent.plugin(CommandRuntime)
+  const hasCommand = name => !!parent.commands.find({}, name)
+  // 2. Unified real apply: production resolveModel warms actual catalogue; Gateway read returns built-in evidence.
   {
     clearLog()
-    const fiber = await registerPlugin(llm, makeConfig({ 'codex-cli-agent': { displayName: 'Agent', mode: 'agent', tools: false, serviceTier: 'default' } }, cliAgent))
+    const fiber = await registerPlugin(llm, makeConfig({ 'codex-cli': { displayName: 'OpenAI (Codex CLI)', mode: 'chat', tools: false, serviceTier: 'default' } }, cliAgent))
     await sleep(20)
     const adapter = llm.adapters[0].adapter
-    check(llm.adapters.length === 1 && (await adapter.listModels('codex-cli-agent')).length === 0, 'Agent-only public listModels stays empty')
-    const resolved = await adapter.resolveModel('codex-cli-agent', 'agent-model')
-    check(resolved.id === 'agent-model', 'Agent-only resolveModel warms real catalogue via strict path', JSON.stringify(resolved))
+    check(hasCommand('codex-cli') && hasCommand('delegate'), 'Unified registers both commands on the host')
+    check(llm.adapters.length === 1 && (await adapter.listModels('codex-cli')).length === 1, 'Unified lists one public model')
+    const resolved = await adapter.resolveModel('codex-cli', 'agent-model')
+    check(resolved.id === 'agent-model', 'Unified resolveModel warms real catalogue via strict path', JSON.stringify(resolved))
     await sleep(30)
     const before = entries()
     const out = await invokeOwner(parent); await sleep(20)
     const after = entries()
-    check(out.snapshot.routes.length === 1 && out.snapshot.routes[0].provider === 'codex-cli-agent' && out.snapshot.routes[0].mode === 'agent'
+    check(out.snapshot.routes.length === 1 && out.snapshot.routes[0].provider === 'codex-cli' && out.snapshot.routes[0].mode === 'chat'
       && out.snapshot.status === 'ready' && out.snapshot.visibleRows.some(r => r.id === 'agent-model'),
-    'Agent-only real apply Remote returns actual agent route and rows', JSON.stringify({ routes: out.snapshot.routes, status: out.snapshot.status }))
-    check(after.length === before.length, 'post-warm Agent-only Remote read adds zero invocations')
-    check(JSON.stringify(out.routeState?.registered) === JSON.stringify([{ provider: 'codex-cli-agent', displayName: 'Agent', mode: 'agent' }]) && out.routeState?.rejected.length === 0,
-      'routeState reports actual registered Agent-only evidence', JSON.stringify(out.routeState))
+    'Unified real apply Remote returns actual agent route and rows', JSON.stringify({ routes: out.snapshot.routes, status: out.snapshot.status }))
+    check(after.length === before.length, 'post-warm Unified Remote read adds zero invocations')
+    check(JSON.stringify(out.routeState?.registered) === JSON.stringify([{ provider: 'codex-cli', displayName: 'OpenAI (Codex CLI)', mode: 'chat', builtin: true }]) && out.routeState?.rejected.length === 0,
+      'routeState reports actual registered Unified evidence', JSON.stringify(out.routeState))
+    check(out.routeState?.dedicatedRegistered === false, 'Unified without plugin-owned delegation reports an absent dedicated tool')
     const ddBefore = { ...witnessCounts }; const cliBeforeDD = entries().length
     const ddOut = await invokeDelegation(parent); const ddAfter = { ...witnessCounts }
     check(ddOut.protocolVersion === 1 && ddOut.availability === 'unverified' && ddOut.reason === 'tool-registration-origin-unverified' && ddOut.configured === true && ddOut.active === true && ddOut.registrationVerified === false && ddOut.candidates.length === 0,
-      'Agent-only production apply Remote+real Cordis Services returns configured/active but registration still unverified', JSON.stringify(ddOut))
+      'Unified production apply Remote+real Cordis Services returns configured/active but registration still unverified', JSON.stringify(ddOut))
     check(ddAfter.loader > ddBefore.loader && ddAfter.editor > ddBefore.editor && ddAfter.tool > ddBefore.tool && ddAfter.spawn > ddBefore.spawn && ddAfter.preset === ddBefore.preset + 2,
       'owner read collects two snapshots and two exact preset resolves from real public Services', JSON.stringify({ before: ddBefore, after: ddAfter }))
     check(entries().length === cliBeforeDD, 'owner DelegationDefaultsRemote read after warm adds zero CLI invocations')
@@ -161,7 +209,8 @@ try {
     let releasePending; syntheticPresets.mode = 'pending'; syntheticPresets.pending = new Promise(resolve => { releasePending = resolve })
     const abortCtl = new AbortController(); const countsPending = { ...witnessCounts }
     const pendingPromise = gateway.invoke({ namespace: DELEGATION_DEFAULTS_REMOTE_SERVICE, method: 'read', args: {}, peer: { id: 'owner-dd-pending', ctx: parent, principal: { kind: 'owner' }, signal: abortCtl.signal, interactions: 'none', dispose: async () => {} } })
-    while (witnessCounts.preset === countsPending.preset) await sleep(5)
+    const waitUntil = Date.now() + 1000
+    while (witnessCounts.preset === countsPending.preset && Date.now() < waitUntil) await sleep(5)
     const abortStart = Date.now(); abortCtl.abort(); let abortRejected = false
     try { await pendingPromise } catch (e) { abortRejected = /cancelled|abort/i.test(String(e?.message ?? e?.code ?? '')) }
     releasePending(); await sleep(20)
@@ -169,11 +218,12 @@ try {
       'cancel during real Service preset pending returns promptly and late resolve does not start second snapshot/preset', JSON.stringify({ elapsed: Date.now() - abortStart, before: countsPending, after: witnessCounts }))
     syntheticPresets.mode = 'ok'
     await fiber.dispose(); await sleep(10)
+    check(!hasCommand('codex-cli') && !hasCommand('delegate'), 'Unloading the provider removes both commands')
     let ddOldErr; try { await invokeDelegation(parent) } catch (e) { ddOldErr = e }
-    const fiberReload = await registerPlugin(llm, makeConfig({ 'codex-cli-agent': { displayName: 'Agent', mode: 'agent', tools: false, serviceTier: 'default' } }, cliAgent)); await sleep(20)
-    await llm.adapters[0].adapter.resolveModel('codex-cli-agent', 'agent-model'); await sleep(20)
+    const fiberReload = await registerPlugin(llm, makeConfig({ 'codex-cli': { displayName: 'OpenAI (Codex CLI)', mode: 'chat', tools: false, serviceTier: 'default' } }, cliAgent)); await sleep(20)
+    await llm.adapters[0].adapter.resolveModel('codex-cli', 'agent-model'); await sleep(20)
     const ddReload = await invokeDelegation(parent)
-    check(ddOldErr !== undefined && ddReload.reason === 'tool-registration-origin-unverified' && ddReload.configured === true, 'Agent-only service: unload old Remote stops serving; same-host reload registers fresh Remote', JSON.stringify({ oldErr: ddOldErr?.code ?? ddOldErr?.message, reload: ddReload }))
+    check(ddOldErr !== undefined && ddReload.reason === 'tool-registration-origin-unverified' && ddReload.configured === true, 'Unified service: unload old Remote stops serving; same-host reload registers fresh Remote', JSON.stringify({ oldErr: ddOldErr?.code ?? ddOldErr?.message, reload: ddReload }))
     await fiberReload.dispose(); await sleep(10)
   }
   // 3. Zero-route production apply on an isolated fresh host: read returns empty routes/not-ready and starts nothing.

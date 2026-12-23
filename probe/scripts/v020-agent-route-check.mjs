@@ -28,11 +28,15 @@ const {
   LEGACY_ROUTE_DEFAULTS_VERSION,
   ROUTE_DEFAULTS_VERSION,
   mergeRouteDefaults,
-  migrateRouteDefaults,
-  planRouteDefaults,
+  migrateRouteDefaults: migrate,
+  planRouteDefaults: plan,
   routeDefaultsMigrationOps,
 } = await import('../../lib/index.js')
 
+// Keep the historical v3 migration algorithm tested at its explicit target.
+// Current migration and execution cases run at the end of this same verify step.
+const planRouteDefaults = (routes, from, disabled, to = 3) => plan(routes, from, disabled, to)
+const migrateRouteDefaults = (settings, ns, logger, options) => migrate(settings, ns, logger, options, 3)
 let failed = 0
 const check = (ok, label, detail = '') => {
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}${detail === '' ? '' : `  ${detail}`}`)
@@ -262,10 +266,10 @@ rmSync(bindDir, { recursive: true, force: true })
   const oldDefault = { displayName: 'OpenAI (Codex CLI) · Chat', mode: 'chat', tools: false, serviceTier: 'default' }
   const customChat = { displayName: 'My Codex Chat', mode: 'chat', tools: false, serviceTier: 'flex' }
   const customAgent = { displayName: 'My Own Agent', mode: 'agent', tools: false, serviceTier: 'priority' }
-  check(ROUTE_DEFAULTS_VERSION === 3 && BUILT_IN_ROUTE_DEFAULTS[0]?.id === 'codex-cli-work'
-    && BUILT_IN_ROUTE_DEFAULTS[0]?.config.displayName === 'OpenAI (Codex CLI) · Work'
-    && BUILT_IN_ROUTE_DEFAULTS[1]?.id === 'codex-cli-agent',
-  'v3 canonical built-ins are Work and unchanged Agent', JSON.stringify(BUILT_IN_ROUTE_DEFAULTS.map(entry => entry.id)))
+  check(ROUTE_DEFAULTS_VERSION === 4 && BUILT_IN_ROUTE_DEFAULTS.length === 1
+    && BUILT_IN_ROUTE_DEFAULTS[0]?.id === 'codex-cli'
+    && BUILT_IN_ROUTE_DEFAULTS[0]?.config.displayName === 'OpenAI (Codex CLI)',
+  'v4 canonical built-in is the unified provider')
   const legacyDefault = planRouteDefaults({ 'codex-cli-chat': oldDefault }, 2)
   check(legacyDefault.conflicts.length === 0
     && legacyDefault.routes['codex-cli-work']?.displayName === 'OpenAI (Codex CLI) · Work'
@@ -345,7 +349,7 @@ rmSync(bindDir, { recursive: true, force: true })
   JSON.stringify({ first, second, calls: opsSeen.length, state }))
   const verifyOps = (user, value, options) => routeDefaultsMigrationOps({
     ns: 'llm-codex-cli', revision: 9, user, value,
-  }, ROUTE_DEFAULTS_VERSION, options)
+  }, 3, options)
   check(verifyOps({ routes: state.user.routes, routeDefaultsVersion: 3, disabledDefaultRoutes: ['codex-cli-agent'] }, state.value).length === 0,
     'current-version profile stays authoritative even if it removes a built-in later')
   const disabledOps = verifyOps({
@@ -559,7 +563,7 @@ rmSync(bindDir, { recursive: true, force: true })
     }
     const result = await migrateRouteDefaults(dynamicSettings, 'llm-codex-cli')
     check(result === 'failed' && mutateCalls === 0
-      && routeDefaultsMigrationOps({ ns: 'llm-codex-cli', revision: 1, user: sample.user, value: sample.value }, ROUTE_DEFAULTS_VERSION)
+      && routeDefaultsMigrationOps({ ns: 'llm-codex-cli', revision: 1, user: sample.user, value: sample.value }, 3)
         .length === 0,
     `dynamic configuration is not rewritten: ${sample.label}`, JSON.stringify({ result, mutateCalls }))
   }
@@ -691,6 +695,33 @@ rmSync(bindDir, { recursive: true, force: true })
   check(applied && adapterCalls === 0 && directoryCalls === 0,
     'explicit empty route set loads without empty-directory registration',
     JSON.stringify({ applyError: applyError instanceof Error ? applyError.message : applyError, adapterCalls, directoryCalls }))
+
+  // The adapter stays registered until reload. Its dedicated source must still
+  // check the current raw and effective route, not just the activation plan.
+  const stock = { displayName: 'OpenAI (Codex CLI)', mode: 'chat', tools: false, serviceTier: 'default' }
+  const options = { id: 'llm-codex-cli', config: { routes: { 'codex-cli': stock }, routeDefaultsVersion: 4 } }
+  let builtin
+  apply({
+    ...emptyCtx, fiber: { entry: { options } },
+    reflect: { provide: () => {} },
+    inject: (names, cb) => names.includes('storageDomain') ? undefined : emptyCtx.inject(names, cb),
+    provide: (key, value) => { if (key === 'codexCliBuiltin') builtin = value },
+  }, {
+    ...getters,
+    routes: { get: () => options.config.routes },
+    routeDefaultsVersion: { get: () => options.config.routeDefaultsVersion },
+    disabledDefaultRoutes: { get: () => options.config.disabledDefaultRoutes ?? [] },
+  })
+  check(!!builtin.snapshot().catalog, 'built-in route supplies the dedicated tool at activation')
+  for (const [label, routes, disabledDefaultRoutes] of [
+    ['disabled', {}, ['codex-cli']],
+    ['replaced', { 'codex-cli': { ...stock, displayName: 'Custom' } }, []],
+  ]) {
+    options.config = { routes, disabledDefaultRoutes, routeDefaultsVersion: 4 }
+    let reason
+    try { builtin.snapshot() } catch (error) { reason = error.message }
+    check(/route.*reload/i.test(reason), 'dedicated source refuses a ' + label + ' route before reload', reason)
+  }
   for (const dispose of disposers.reverse()) {
     try { dispose?.() } catch { /* best effort */ }
   }
@@ -806,5 +837,9 @@ rmSync(bindDir, { recursive: true, force: true })
   JSON.stringify({ error: dynamicChat.error?.message, providers: dynamicChat.registered.map(entry => entry.providers), logs: dynamicChat.logs }))
 }
 
+await import('./v030-unified-check.mjs')
+await import('./v030-delegation-check.mjs')
+await import('./v030-commands-check.mjs')
+if (process.exitCode) failed += 1
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)
 process.exitCode = failed === 0 ? 0 : 1

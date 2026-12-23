@@ -6,15 +6,27 @@
 
 ## 1. 核心不变量
 
+- **进度不是答复。** 输入区只读当前可见的运行回合；历史按需读单键，不把 `readSession` 放进计时器。
+  以实发输入、最终正文和绑定对照开/关，不以出现一张步骤卡代替验收。专用默认仍从同一解析器读；
+  隔离写验证要在同一页面连续保存两次并核对下一次派发，确认一次成功发现不了残留的保存锁。
+
 - **历史 v1 绑定只读兼容、首次写前原字节保全。** `BindingStore` 生产路径对 `v:1` 做严格校验：四必需字段（`lastUsed` 为 0..MAX_SAFE_INTEGER 安全整数，`sentUserMessages` 非负安全整数、`threadId` 非空、`awaitingFirstTurn` boolean）或完整 `cwd`+`mode`（`read-only|workspace-write|danger-full-access`）六字段，混合表/空表/过期行可接受；任何坏行/半套扩展/未知顶层或字段/v99/坏 UTF-8 整表 `storeReadable=false` 且给 sanitized diagnostic。合法 v1 以空绑定起步，不恢复旧线程、不推算摘要/placement；首次任意持久写（含 journal/其他会话排队）统一在 `writeDocument` 前独占创建 `${file}.legacy-v1.orig`（`wx` 0600、sync、逐字节读回；已存在须普通文件/私有权限/归属可信且字节相同才复用），temp 写后 rename 前复核源字节；成功后写 v2 且不带旧行。备份冲突/权限/符号链接、临时写失败、源变/消失、rename 失败或未知、超时后迟到失败都设 `migrationFailure` 实例永久围栏（`isReadable()=false`，覆盖所有排队会话含普通 write_failed），只能停写人工核查后新建 store 重载恢复；不自动用备份覆盖 v2。不要把备份检查移到 `commitBinding` 之外或删除统一写入口的校验；外部改动在单写者契约之外。
 
-- `codex-cli-work` 是**模型路由**，不转发 DSH 工具、skill loader、PTC、workflow 或 schedule 工具；
-  Codex 原生命令工具仍运行在 Codex 自己的沙箱中，不经过 DSH 审批或会话工具日志。
-- `codex-cli-agent` 的保留 id 本身就是执行身份：schema 不物化省略的 `mode` 默认值，apply
-  用已求值配置区分“省略”与“显式非 Agent”；缺省按 Agent 注册，静态/字段/整行/整表/根
-  `!!js` 解析出显式非 Agent 要告警拒绝，绝不能为判断再执行表达式或改写 raw 配置。Agent 的
-  `listModels()` 返回空、不发布公共目录，但固定委派仍走严格解析；设置页必须按保留 id 与 mode
-  双重识别非公共路由，不能把空目录/缓存当作 Agent 健康或当前模型。
+- `codex-cli` 是主子共用的**模型路由**。不要枚举整份请求选项或读取 DSH 工具配置；
+  Codex 原生命令仍在其沙箱内运行。身份取自真实 Session；只检查最终文字会漏掉子职责丢失，
+  必须对照基础指令、输入、差异化答复、活动步骤和正确父会话收到的结算。
+- 专用委派 Auto 不是省略参数：同模时缺少自有 `reasoningEffort: undefined` 会继承父档，
+  JSON 往返也会丢失它。验 manager 入参、Session 初选、首轮 `turn/start` 三处。
+  Cordis 会跳过限定旧模块名的覆盖；用宿主 `readProfilePatches` 取有序补丁，
+  区分工具插入前的无效覆盖和后置 bundle 的有效禁用。共享设置更新后，注册仍可见、
+  上下文已更新都不证明内置路由仍可用；要验新调用未进入 manager。DSH rc.4 `defineTool`
+  默认参数对象是开放的，额外字段要用真实工具执行链验证拒绝。
+- 用户命令不是模型工具调用。只认 Gateway 对目标会话的授权和父作用域实际工具。
+  同一 commandId 核对 guard、done.kind 和目录：调用前拒绝必须零创建，受理后断连却可能
+  已经结算。验乱序同文要看父模型实际输入，不能只看回执或 Session。子主动发言与结算
+  可各触发一次续轮；不要为了去重吞掉后一条，也不要自行补发。
+- 旧版 `codex-cli-agent` 只保留兼容语义：省略 mode 时为 agent，显式非 agent 拒绝。
+  旧版/自定义 agent 模式不发布公共目录，不能因为与内置 provider 同名就供专用工具使用。
 - **每个有 sessionId 的普通会话同时维护一个当前受管 Codex thread 绑定，必要时按既有证据换代**。
   不同子代理各自拥有独立 DSH Session 和独立 Codex thread；同一子代理的后续消息才复用其自身
   thread。`threadSection` 只是 Codex 客户端的分组展示，不是共享上下文。
@@ -27,11 +39,10 @@
   有效投影 base 改变，以及 dirty、恢复不可验证、原始 assistant 摘要不符、畸形 runtime 屏障等
   既有安全条件仍会触发重建。本版按**单插件实例、单写者**假设：热追加不查询最新 turn，不能保证
   发现其他 Codex 客户端的外部推进；外部改动保护只在冷恢复/恢复校验或移组前实际回读发现异常时生效。
-- 内置 route defaults 是版本化的（当前 v3）：v3 把旧 `codex-cli-chat` 按重命名迁移为
-  `codex-cli-work`，默认标签/自定义/禁用映射分开处理，legacy v1/v2 仍只补各自新增默认。
-  保留用户主动删除及当前 marker 权威；settings 按 key 粒度写，CAS 冲突必须读最新 user 声明，
-  包括“声明→未声明”。零路由不得调用空 provider 目录注册。`!!js` 动态配置无法无损转换时告警
-  跳过写入且不推进 marker，运行时继续用解析值；不要用 resolved value 回写 raw 配置。
+- 内置表当前为 v4。只合并已确认的旧出厂快照，不先补缺失路由。缺省继承与显式空表
+  不等价；动态、定制、冲突和部分禁用不自动合并。注册与专用工具必须消费同一归属判定，
+  同名旧自定义 `codex-cli` 不能获得固定工具。核对原始与有效配置，在锁内复核来源、
+  版本和实例，写后核对全表；不可重执行或静态化 `!!js`。零路由不注册空目录。
   修改内置路由必须同步 bump `ROUTE_DEFAULTS_VERSION`、bundle patch marker、迁移纯测试与真实
   DSH 旧 profile 集成；不要退回“只改 bundle defaults 让旧 profile 手改”。
 
@@ -137,7 +148,7 @@
   递增代际并丢弃在途旧结果；`settingsRefresh` 绑定 token 代际（不是固定时间窗），adapter
   `listModels()` 等待 fresh probe，失败后可在共享 6 s 预算内 `ensureServer` 重试，仍失败抛
   `SERVER` 而不是返回旧缓存；bounded 必须惰性检查预算，耗尽后不得再调用 `ensureServer`。
-  Agent `listModels()` 仍先返回 `[]`，零启动、零等待。
+  仅旧版或自定义 agent 模式的 `listModels()` 仍先返回 `[]`，零启动、零等待。
 - 设置控件必须受 `!writable` 与对应 pending/lock 状态控制；Profile 帮助、CLI 输入与模型组
   （标题 h2 + 固定说明位）都用每实例唯一（`React.useId` 或等价）的 `aria-id` 关联；模型 switch
   的最后一项/不可用原因也用实例唯一 sr-only id；不要丢掉 aria-describedby。Refresh 忙碌
@@ -150,19 +161,12 @@
   用原生 disabled。常驻 sr-only polite status 只在主动成功获取后播报固定数量；assertive alert
   承载合并错误。长列表 >12 先显示 8 项，展开后切换开关不收起；固定说明位 min-height 不裁切，
   英文/中文状态句切换不得移动模型行（真实坐标由 S5 Chromium 验收）。
-- `scripts/check-locale.mjs` 检查双语键集合、重复键及英文混入中文（当前 zh/en 各 93 键）。
-  `d0-client-render-smoke.mjs` 与 `d0-inject-check.mjs` 是源级/反向注入守卫，**不运行 React**；
-  真正挂载生产 slot 的语义与交互由 `v023-ui-react-check.mjs`（真实 ReactDOM + jsdom，假
-  Host/models/storage/Web Locks，当前 274 项）覆盖；真实浏览器与隔离 DSH 的验收脚本属于本地
-  开发区证据，不是默认 verify 步骤。模型控件按 `role=switch` + `aria-label`（`启用模型 <id>`、
-  `第三方 Profile 提示词注入`）或控件身份定位，不要依赖固定位置或 `checkboxes[0]`；新增文案
-  不要硬编码布局顺序；`tests/v023-ui-react-check` 禁止 stderr 噪声。
 - `scripts/check-locale.mjs` 检查双语键集合、重复键及英文混入中文。`d0-client-render-smoke.mjs`
   与 `d0-inject-check.mjs` 现在是源级/反向注入守卫，**不运行 React**；真正挂载生产 slot 的语义与
   交互由 `v023-ui-react-check.mjs`（真实 ReactDOM + jsdom，假 Host/models/storage/Web Locks）
   覆盖；真实浏览器与隔离 DSH 的验收脚本属于本地开发区证据，不是默认 verify 步骤。模型控件按
   `role=switch` + `aria-label`（`启用模型 <id>`、`第三方 Profile 提示词注入`）或控件身份定位，
-  不要依赖固定位置或 `checkboxes[0]`；新增文案不要硬编码布局顺序。
+  不要依赖固定位置或 `checkboxes[0]`；新增文案不要硬编码布局顺序；React 探针不得出现意外 stderr。
 
 ## 4. 测试策略与常见反模式
 

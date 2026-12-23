@@ -10,12 +10,13 @@
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | 当前真实代码架构、模块职责、请求/线程/权限边界 | **当前架构的入口** |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | 新人贡献入口：依赖矩阵、无账号离线复现、构建/检查/交付 | 当前流程页面 |
 | [`MAINTAINER-GUIDE.md`](MAINTAINER-GUIDE.md) | 工程经验、维护原则与常见反模式 | 当前维护实践，供后续开发参考 |
-| [`DETAIL.md`](DETAIL.md) | DSH 插件详情页展示的内容、已知限制与配置 | 随安装包发布 |
+| [`DETAIL.md`](DETAIL.md) | DSH 插件详情页，含命令、模型设置、路由注册状态和使用限制 | 随安装包发布 |
 | [`ROADMAP.md`](ROADMAP.md) | 公开的高层计划 | 只放高层目标；不写详细设计或内部状态 |
 | [`KNOWN-ISSUES.md`](KNOWN-ISSUES.md) | 已定位但暂缓处理的公开遗留问题、根因与候选方案 | 不代表修复承诺；处理前复核 |
 | [`CHANGELOG.md`](CHANGELOG.md) | 版本变化 | 随发布更新 |
 | [`CODEX-UPGRADE.md`](CODEX-UPGRADE.md) | Codex CLI 升级的 audit → review → promote 流程和风险矩阵 | 操作手册 |
 | [`P2-7-MANUAL-WALK.md`](P2-7-MANUAL-WALK.md) | 自动化门禁之外的真实渲染/打包人工走查 | 发布前操作 |
+| [`CUTOVER-RUNBOOK.md`](CUTOVER-RUNBOOK.md) | 验证旧版页面能否在升级后继续修改共享配置 | 仅限隔离实验；个人升级见 [README](../README.md#升级与回退) |
 | [`FIX-LOG.md`](FIX-LOG.md) | 修复/验收证据账本（含前置失败断言） | 持续追加的验证记录，不是现行路线 |
 | [`../AGENTS.md`](../AGENTS.md) | 面向代码代理/维护者的仓库规则与命令 | 仓库操作入口 |
 
@@ -42,6 +43,3 @@
    `scripts/verify.mjs` 的 docs 扫描与包形态检查。
 4. 详细版本设计、内部状态与待办清单保存在仓库外的本地开发区，不提交到公开仓库；
    `ROADMAP.md` 只保留高层公开计划。不要新增顶层 `STATUS.md`。
-
-
-- `DETAIL.md` → “Runtime registration metadata (Step 13 / 05d)”：catalog Remote 可选 routeState、运行态/待重载/不可核验展示与帮助规则。

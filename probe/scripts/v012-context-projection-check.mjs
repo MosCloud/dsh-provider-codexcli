@@ -978,6 +978,7 @@ const identityChild = (parent, self, root = 'lead') =>
         const threadId = params.threadId
         setTimeout(() => {
           this.emit('item/agentMessage/delta', { threadId, turnId, itemId: 'item-1', delta: answer })
+          this.emit('item/completed', { threadId, turnId, item: { type: 'agentMessage', id: 'item-1', phase: 'final_answer', text: answer } })
           this.latestByThread.set(threadId, { id: turnId, status: 'completed' })
           this.emit('turn/completed', { threadId, turn: { id: turnId, status: 'completed', items: [] } })
         }, 0)

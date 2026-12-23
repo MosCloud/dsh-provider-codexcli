@@ -1,6 +1,73 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 — Personal evaluation build
+
+**For one user switching versions with DSH stopped. This is not a public release.**
+
+- **Use the same model menu in main and child sessions.** Look for **OpenAI (Codex CLI)**.
+  The new `codex-cli` provider replaces the separate Work and Agent routes.
+  In a child session that accepts follow-ups, you can change the model and reasoning
+  effort for its next request without changing the parent or other children.
+- **Set defaults for new Codex tasks.** In **Settings → Codex CLI → Codex delegation**,
+  the Owner can save a model and effort together. Auto uses the target model's default,
+  not the parent's effort. Existing sessions and ordinary DSH delegation keep their
+  own choices.
+- **Delegate without switching your main model.** In a Codex main session, type
+  `/codex-cli` for a Codex task or `/delegate` for another authorized provider.
+  DSH checks tool permissions and approvals. The parent receives the task title with
+  matched replies. These are [commands you enter](DETAIL.md#dispatching-from-a-codex-main-session);
+  Codex itself still can't call DSH tools.
+- **See progress while you wait.** Main and child sessions show elapsed time and
+  concurrent steps above the input. If you steer a running turn, the summary follows
+  the latest run. The final answer still appears once, after success.
+
+### Upgrading from 0.2.x
+
+1. Finish tasks, close old pages and stop every DSH instance using the profile.
+   Back up the plugin and configuration together, including `codex-cli-delegation.json`
+   if present.
+2. Install the new version and restart DSH. Check that `codex-cli` is registered,
+   review enabled models and dedicated defaults, and update allowlists or reselect
+   a model in old chats if needed. Global and session selections aren't rewritten.
+3. To roll back, stop DSH and restore the matching plugin and configuration.
+   Older versions won't convert v4 routes back for you.
+
+**Don't run both versions together.** An old Owner page can reconnect and change
+the shared model list. This still blocks public release (33B / 8R-C2).
+See [which custom settings need attention](DETAIL.md#route-configuration-upgrade).
+
+### Other changes in 0.3.0
+
+- The v4 upgrade merges recognized factory routes from v1–v3,
+  including older Work rows without `mode`. It preserves unrelated routes and
+  explicit opt-outs. Expressions outside the route settings don't disable a
+  verified route, but the plugin won't write back a dynamic configuration.
+- Settings no longer warns that reloading will remove `codex-cli` when
+  you're using inherited defaults or an unchanged pair of legacy routes.
+- The bundle now registers `subagent_codex_local` itself. It respects previous
+  tool overrides, including those from later bundles. Disabling or replacing the
+  built-in route blocks new dedicated tasks even before reload. A same-name custom
+  provider can't take over that tool.
+- The tool accepts `model` and `reasoning_effort` for one task, subject to DSH
+  policy and depth limits. `/codex-cli 使用模型` rejects blank names rather than
+  dispatching on the default model. If you specify a disabled model's ID,
+  `/codex-cli` no longer sends the task to a different model with that display name.
+- Saving checks that the running plugin can use the saved pair. Model switches,
+  retries and restores protect both the dedicated default and the last usable
+  model. A failed read no longer lets you disable the default.
+- The progress panel reads one authorized turn at a time, not the entire session. Late
+  confirmations can't attach steps to another turn or save an obsolete thread
+  binding or group change. A fresh, complete but empty model list no longer
+  triggers a second lookup at startup.
+
+## Earlier development notes (formerly Unreleased)
+
+These entries were already in **Unreleased** before the 0.3.0 work began.
+They describe earlier builds and checks. They aren't new features in 0.3.0
+or part of the 0.2.3 notes. For current behavior, see the [plugin guide](DETAIL.md).
+
+<details>
+<summary>Original Unreleased entries, including PR #23 and its follow-ups</summary>
 
 - **Fix activity Remote authorization on real plugin contexts.** `AgentActivityRemote.read` now resolves `remoteAccess` only through `Context.get("remoteAccess")`; direct `ctx.remoteAccess` access from the plugin context without a declared inject threw `cannot get property "remoteAccess" without inject`, surfacing as `gateway/internal` and “Codex 执行步骤不可用” in the child session UI. Added a real Cordis plugin-context regression covering owner, bound guest and unbound guest denial; activity probe 33/33, UI probe 26/26, revoke probe 5/5.
 - **Settings UX optimization (post-PR #23): on-demand model validation and four-state CLI path editing.** Healthy model display evidence now stays operable after the local 5 s write-proof TTL; natural local expiry no longer greys out switches or shows a stale warning, and idle time performs no polling. A click while the local proof is expired first performs one on-demand read-only catalogue read, verifies context/selection/permissions/evidence and then synchronously checks existing evidence and asynchronously re-reads the latest catalogue for the existing write validation (one extra read on the expired-click path). Each click creates one target modification intent and never flips direction on repeated clicks; an unrelated settings change causing a revision conflict may still be revalidated and retried once under the existing controller rule (one successful commit is not one physical write request). Natural TTL expiry during settings pre-read or catalogue validation with unchanged evidence completes; refresh-first and validation-first same-context reads coordinate instead of cancelling each other; revoke/selection ABA cancels pending prepare; real catalogue read failure or lost Remote authorization clears live rows, a non-writable settings snapshot disables editing without necessarily clearing displayed rows, and partial/stale/empty, changed evidence, revoke and context change remain zero-write with accurate classification. Errors distinguish read failure, incomplete/stale/empty list, updated catalogue, settings conflict, forbidden write, read-only and uncertain write; a successful re-fetch clears only resolved catalogue-class errors while preserving real write errors and retry targets; checking/saving states are visible and announced. CLI path settings use four states (inherited/base-value/explicit/unknown), a below-input secondary action “Restore base value” / “Try restoring inheritance”, and local “Cancel edit”; mouse and keyboard focus transitions to restore/cancel do not commit the draft being abandoned, restore sends only unset, and the restored-base result appears only after a confirmed readback (never on revoke/cancel/late rejection). Controller additions are limited to `cancelCliDraft()` and the confirmed-restore serial; existing B5 unset/conflict/readback/draft contracts and write safety gates remain. Related probes: React UI 397, React draft 70, controller 99, events 19; Step 6 offline/host verification and Candidate evidence will be recorded after verification in the local review report.
@@ -90,6 +157,8 @@
   paths are unchanged; fresh installs from the default npm registry no longer fail npm 12's
   remote-source policy. Mirror users can pass `--registry=https://registry.npmmirror.com`;
   older lockfiles can pass `--replace-registry-host=registry.npmmirror.com`.
+
+</details>
 
 ## 0.2.3
 

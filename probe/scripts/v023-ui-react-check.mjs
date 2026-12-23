@@ -221,6 +221,7 @@ async function mount(options = {}) {
   const plugin = record.factory(id => { if (id === 'react') return reactImpl; throw new Error('require ' + id) })
   plugin.apply(ctx)
   const props = registration.meta.inject()
+  if (options.delegation) props.delegation = options.delegation
   if (options.readCatalog !== undefined) props.readCatalog = options.readCatalog
   const container = document.createElement('div')
   document.body.appendChild(container)
@@ -1512,6 +1513,61 @@ await test('Step 10 05c queued CLI/restore rejects external reversion after own 
     } finally { await m.cleanup() }
   }
 })
+await test('Step 13 route display follows the current builtin plan, not the marker', async () => {
+  const { planRawRouteMigration } = await import('../../lib/route-migration.js')
+  const row = (suffix, mode = 'chat') => ({ displayName: 'OpenAI (Codex CLI)' + suffix, mode, tools: false, serviceTier: 'default' })
+  const agent = row(' · Agent', 'agent')
+  const cwd = { __jsExpr: 'null' }
+  for (const [label, raw] of [
+    ['inherited v4', { routeDefaultsVersion: 4 }],
+    ['v3 with dynamic cwd', { routeDefaultsVersion: 3, cwd, routes: { 'codex-cli-work': row(' · Work'), 'codex-cli-agent': agent } }],
+    ['v2 with extra route', { routeDefaultsVersion: 2, routes: { 'codex-cli-chat': row(' · Chat'), 'codex-cli-agent': agent, extra: row(' · Other') } }],
+  ]) {
+    const settings = new FakeSettings({ routes: raw.routes ?? {}, models: ['a'] })
+    Object.assign(settings.value, { routeDefaultsVersion: raw.routeDefaultsVersion, disabledDefaultRoutes: [] })
+    const plan = () => planRawRouteMigration({ rawConfig: raw, effectiveConfig: settings.value, layerProven: false, targetLayer: 'unknown' })
+    const initial = plan()
+    check(initial.builtin && (!raw.cwd || initial.persistence.reason === 'dynamic-raw-config'), label + ': runtime ownership from raw + effective plan')
+    // Registration is fixed for the lifetime of this mount, not recalculated on edits.
+    const registered = Object.entries(initial.runtimeRoutes).map(([provider, r]) => ({
+      provider, mode: r.mode, displayName: r.displayName, ...(provider === 'codex-cli' && initial.builtin ? { builtin: true } : {}),
+    }))
+    let reads = 0
+    const m = await mount({ settings, readCatalog: async () => ({
+      protocolVersion: 1, routeState: { registered, rejected: [], builtinPlanned: plan().builtin },
+      snapshot: { instanceId: 'route-display', sourceEpoch: 1, snapshotGeneration: ++reads,
+        routes: registered.map(({ provider, mode }) => ({ provider, mode })), status: 'ready', complete: true, fresh: true,
+        visibleRows: [{ id: 'a', name: 'a', efforts: ['low'], defaultEffort: 'low' }] },
+    }) })
+    const rows = () => m.all('[data-dsh-cx-runtime]').map(el => [el.dataset.dshCxRuntime, el.textContent])
+    const update = async patch => {
+      Object.assign(raw, patch)
+      settings.external(patch)
+      await act(async () => { m.emit('settings/document-updated', NS, settings.revision) })
+    }
+    try {
+      const shown = new Map(rows())
+      check(shown.size === registered.length && registered.every(r => shown.get(r.provider) === '当前已注册')
+        && m.text().includes('主会话和子会话共用模型目录') && !/未配置路由|待重载|重载后移除/.test(m.text()),
+        label + ': only planned rows render as registered', { rows: rows(), removed: m.text().includes('重载后移除') })
+      if (!raw.routes) {
+        await update({ routes: {}, disabledDefaultRoutes: ['codex-cli'] })
+        check(!rows().length && m.text().includes('当前仍运行，重载后移除') && reads === 2,
+          'hot disable with unchanged empty effective routes rechecks ownership once', { rows: rows(), reads })
+      } else if (raw.cwd) {
+        await update({ routes: { ...raw.routes, 'codex-cli-work': row(' · Custom') } })
+        check(rows().length === 2 && rows()[0][1].includes('待重载') && m.text().includes(' · Custom')
+          && m.text().includes('当前仍运行，重载后移除'), 'customized Work survives same-ID edit after mount', rows())
+        await update({ routes: { 'codex-cli': row('') } })
+        check(rows()[0]?.[1].includes('待重载') && !m.text().includes('主会话和子会话共用模型目录'),
+          'same-name v3 collision cannot borrow builtin status', rows())
+        await update({ routes: {} })
+        check(!rows().length && m.text().includes('当前仍运行，重载后移除'), 'explicit v3 empty table does not inherit', rows())
+      }
+      check(settings.ops.length === 0, label + ': display never writes settings')
+    } finally { await m.cleanup() }
+  }
+})
 await test('Step 13 routeState runtime status and mode-aware help', async () => {
   const mkView = routeState => ({ protocolVersion: 1, ...(routeState === undefined ? {} : { routeState }), snapshot: { instanceId: 'i-13', sourceEpoch: 1, snapshotGeneration: 1, routes: [{ provider: 'codex-cli-work', mode: 'chat' }, { provider: 'old-extra', mode: 'chat' }], status: 'ready', complete: true, fresh: true, visibleRows: [{ id: 'a', name: 'a', efforts: ['low'], defaultEffort: 'low' }] } })
   {
@@ -1564,6 +1620,17 @@ await test('Step 13 rejected legacy chat beats alias and running Work is alias n
 })
 await test('Step 13 rename shows still-running Work and reserved Agent omitted mode stays registered', async () => {
   const mk = (registered, rejected, routes) => ({ protocolVersion: 1, routeState: { registered, rejected }, snapshot: { instanceId: 'i-13c', sourceEpoch: 1, snapshotGeneration: 1, routes, status: 'ready', complete: true, fresh: true, visibleRows: [{ id: 'a', name: 'a', efforts: ['low'], defaultEffort: 'low' }] } })
+  for (const builtin of [true, false]) {
+    const row = { displayName: 'OpenAI (Codex CLI)', mode: 'chat' }
+    const settings = new FakeSettings({ routes: { 'codex-cli': row }, models: ['a'], refreshToken: 1 })
+    const registered = { provider: 'codex-cli', ...row, ...(builtin ? { builtin: true } : {}) }
+    const m = await mount({ settings, readCatalog: async () => mk([registered], [], [{ provider: 'codex-cli', mode: 'chat' }]), settle: 80 })
+    try {
+      check(m.query('[data-dsh-cx-runtime="codex-cli"]')?.textContent === '当前已注册'
+        && m.text().includes('主会话和子会话共用模型目录') === builtin,
+      'v4 unified help requires registered ownership, not the provider name: ' + builtin)
+    } finally { await m.cleanup() }
+  }
   {
     const settings = new FakeSettings({ routes: { 'my-custom-route': { displayName: 'Custom', mode: 'chat' } }, models: ['a'], refreshToken: 1 })
     const m = await mount({ settings, readCatalog: async () => mk([{ provider: 'codex-cli-work', displayName: 'Work', mode: 'chat' }], [], [{ provider: 'codex-cli-work', mode: 'chat' }]), settle: 80 })
@@ -1576,7 +1643,7 @@ await test('Step 13 rename shows still-running Work and reserved Agent omitted m
     const m = await mount({ settings, readCatalog: async () => mk([{ provider: 'codex-cli-agent', displayName: 'Agent', mode: 'agent' }], [], [{ provider: 'codex-cli-agent', mode: 'agent' }]), settle: 80 })
     try {
       const t = m.query('[data-dsh-cx-runtime="codex-cli-agent"]')?.textContent ?? ''
-      check(t === '当前已注册' && m.text().includes('保留委派路由') && !m.text().includes('固定工具不会自动使用'), 'B6 reserved Agent omitted mode defaults to agent only when mode is undefined', JSON.stringify({ t }))
+      check(t === '当前已注册' && m.text().includes('旧版委派路由') && !m.text().includes('固定工具不会自动使用'), 'B6 reserved Agent omitted mode defaults to agent only when mode is undefined', JSON.stringify({ t }))
     } finally { await m.cleanup() }
   }
   {
@@ -2848,6 +2915,216 @@ await test('Step4 CLI restore result requires confirmed write and blur protectio
         'Step4 ordinary blur to unrelated target still commits CLI draft once', { ops: settings.ops })
     } finally { await m.cleanup() }
   }
+})
+
+await test('S6 dedicated settings: one saved pair, new default and shared range', async () => {
+  const row = { displayName: 'OpenAI (Codex CLI)', mode: 'chat' }
+  const candidates = ['a', 'b'].map((id, i) => {
+    const defaultEffort = i ? 'medium' : 'low'
+    return { id, name: id, efforts: [defaultEffort, 'high'], defaultEffort }
+  })
+  const settings = new FakeSettings({ routes: { 'codex-cli': row }, models: ['a', 'b'], refreshToken: 1 })
+  const dto = { protocolVersion: 1, routeState: { registered: [{ provider: 'codex-cli', ...row, builtin: true }], rejected: [] },
+    snapshot: { instanceId: 's6', sourceEpoch: 1, snapshotGeneration: 1, routes: [{ provider: 'codex-cli', mode: 'chat' }],
+      status: 'ready', fresh: true, complete: true, visibleRows: candidates } }
+  const base = { context: 'c1', revision: 0, selection: { model: 'a', effort: { kind: 'auto' } }, candidates, writable: false }
+  const writes = []
+  let view = base
+  let outcome
+  const delegation = async req => {
+    if (!req) return view
+    writes.push(req)
+    if (outcome) return outcome()
+    view = { ...view, revision: req.revision + 1, selection: req.selection }
+    return { status: 'applied', revision: view.revision }
+  }
+  const m = await mount({ settings, readCatalog: async () => dto, delegation })
+  const choice = field => m.query('[data-codex-choice=' + field + ']')
+  const change = (field, value) => act(async () => {
+    const select = choice(field)
+    select.value = value
+    select.dispatchEvent(new window.Event('change', { bubbles: true }))
+  })
+  const save = () => m.query('[data-codex-save]')
+  const reload = () => m.click(m.query('[data-codex-reload]'))
+  const status = () => m.query('[data-codex-delegation]')?.dataset.codexDelegation
+  try {
+    await m.tick()
+    check(choice('model')?.disabled && choice('effort')?.disabled && !save() && m.text().includes('出厂默认 · 已生效 · 只读'),
+      'a read-only delegation response never exposes save, even to a shared settings owner')
+    view = { ...base, writable: true }
+    await reload()
+    await change('effort', 'low')
+    await change('model', 'b')
+    check(choice('effort').value === '' && save().disabled && m.text().includes('不支持原档位') && writes.length === 0,
+      'no implicit Auto fallback or save for unsupported effort')
+    await change('effort', 'high')
+    await m.click(save())
+    check(writes[0]?.selection.model === 'b' && writes[0]?.selection.effort.id === 'high' && writes[0]?.revision === 0
+      && m.text().includes('已保存 · 已生效') && m.byLabel('启用模型 b').title.includes('专用委派默认'), 'applied pair becomes the protected default')
+    await change('effort', 'auto')
+    await m.click(save())
+    check(writes.length === 2 && writes[1].revision === 1 && writes[1].selection.effort.kind === 'auto'
+      && save().disabled && m.text().includes('自动 · medium'), 'second save on the same mount uses current revision and Auto intent')
+    view = { ...base, writable: true, revision: 3 }
+    await m.click(m.byLabel('启用模型 a'))
+    check(!settings.ops.length && choice('model').value === 'a' && m.byLabel('启用模型 a').title.includes('专用委派默认'),
+      'a newly promoted default in another tab is not disabled on stale display')
+    view = { ...view, candidates: [candidates[1]], invalid: 'unavailable' }
+    await reload()
+    check(choice('model').value === 'a' && choice('effort').disabled && save().disabled && m.text().includes('默认模型不可用'),
+      'unavailable saved target is visible but not silently replaced')
+    view = { ...base, writable: true, revision: 4 }
+    for (const [expected, result] of [
+      ['dedicatedConflict', () => ({ status: 'conflict' })],
+      ['dedicatedReload', () => ({ status: 'reload-required' })],
+      ['dedicatedUnknown', () => { throw Error('lost reply') }],
+      ['dedicatedDenied', () => { throw { code: 'remote-access/denied' } }],
+    ]) {
+      await reload()
+      await change('effort', 'high')
+      outcome = result
+      const n = writes.length
+      await m.click(save())
+      check(writes.length === n + 1 && status() === expected && !m.text().includes('已保存 · 已生效')
+        && (expected === 'dedicatedDenied' ? !choice('model') : save().disabled), expected + ': no blind retry or false confirmation')
+    }
+  } finally { await m.cleanup() }
+})
+
+await test('S6 shared range: guard every narrowing, not just the switch click', async () => {
+  const row = { displayName: 'OpenAI (Codex CLI)', mode: 'chat' }
+  const candidates = ['a', 'b'].map(id => ({ id, name: id, efforts: ['low'], defaultEffort: 'low' }))
+  const dto = { protocolVersion: 1, routeState: { registered: [{ provider: 'codex-cli', ...row, builtin: true }], rejected: [] },
+    snapshot: { instanceId: 's6', sourceEpoch: 1, snapshotGeneration: 1, routes: [{ provider: 'codex-cli', mode: 'chat' }],
+      status: 'ready', fresh: true, complete: true, visibleRows: candidates } }
+  for (const mode of ['failed', 'enable', 'absent', 'retry', 'conflict', 'restore']) {
+    let model = 'a', failure
+    dto.routeState.dedicatedRegistered = mode !== 'absent'
+    const delegation = async () => {
+      if (failure) throw { code: failure }
+      return { context: 'c', revision: 1, selection: { model, effort: { kind: 'auto' } }, candidates, writable: false }
+    }
+    const models = mode === 'restore' ? [] : mode === 'enable' ? ['a'] : ['a', 'b']
+    const settings = new FakeSettings({ routes: { 'codex-cli': row }, models, user: { models }, refreshToken: 1 })
+    const seedStorage = mode === 'restore' ? { ['dsh-codexcli.pending.' + NS]: JSON.stringify({ models: ['b'], token: 1 }) } : undefined
+    const m = await mount({ settings, readCatalog: async () => dto, delegation, seedStorage })
+    const toggle = id => m.click(m.byLabel('启用模型 ' + id))
+    const reload = () => m.click(m.query('[data-codex-reload]'))
+    const restore = () => m.click(m.query('[data-dsh-cx-legacy-restore]'))
+    try {
+      await m.tick()
+      if (mode === 'restore') {
+        await restore()
+        check(!settings.ops.length && m.query('[data-dsh-cx-legacy-error]')?.textContent.includes('专用委派默认模型'), 'legacy restore cannot drop the current default')
+        if (!settings.ops.length) {
+          model = 'b'
+          await restore()
+          check(settings.ops.length === 1 && settings.value.models.join() === 'b', 'safe legacy restore remains possible after default changes')
+        }
+      } else if (mode === 'retry' || mode === 'conflict') {
+        settings.hook = { mutate: async self => {
+          self.hook = null
+          model = 'b'
+          if (mode === 'conflict') self.external({ cwd: '/other' })
+          return { ok: false, error: { code: mode === 'retry' ? 'settings/rejected' : 'settings/conflict' } }
+        } }
+        await toggle('b')
+        if (mode === 'retry') {
+          await reload()
+          await m.click(m.buttonsByText('重试')[0])
+        }
+        check(settings.ops.length === 1 && settings.value.models.join() === 'a,b' && m.query('[data-dsh-cx-note]')?.textContent.includes('专用委派默认模型'),
+          mode + ': no second write after another tab promotes the target')
+      } else {
+        failure = 'transport/unknown'
+        if (mode !== 'absent') await reload()
+        else check(!m.query('[data-codex-delegation]'), 'no misleading unavailable panel for a confirmed absent tool')
+        await toggle(mode === 'failed' ? 'a' : 'b')
+        if (mode === 'failed') {
+          check(!settings.ops.length && settings.value.models.join() === 'a,b', 'unconfirmed default blocks narrowing after a failed reload')
+          failure = undefined
+          await reload()
+          await toggle('b')
+          check(settings.ops.length === 1 && settings.value.models.join() === 'a', 'safe narrowing recovers after reload')
+        } else {
+          check(settings.ops.length === 1 && settings.value.models.join() === (mode === 'enable' ? '' : 'a'),
+            mode + ': expansion or confirmed absence of dedicated tool does not lock the range')
+        }
+      }
+    } finally { await m.cleanup() }
+  }
+})
+
+await test('S6 live dock: requests, cancellation, stale data and fallback', async () => {
+  let dock
+  record.factory(() => React).apply({
+    effect: fn => fn(), locale: { register() {}, bind: () => key => key },
+    remote: {}, slots: { inject: (_, fn) => fn(), register(meta, component) {
+      if (meta.name === 'conversation.input.dock') dock = component
+    } },
+  })
+  const container = document.createElement('div')
+  const root = createRoot(container)
+  const calls = []
+  const readActivity = (req, signal) => new Promise(resolve => calls.push({ req, signal, resolve }))
+  const show = (sessionId, number, running = true, provider = 'codex-cli') => act(async () => {
+    const turn = { turn: number, status: running ? 'open' : 'closed' }
+    root.render(React.createElement(dock, {
+      sessionId, session: { running }, t: key => key, readActivity,
+      useChat: fn => fn({ timeline: { turnOrder: [number], turns: new Map([[number, turn]]) } }),
+      useProjection: () => ({ lastUsed: { provider } }),
+    }))
+  })
+  const resolve = (i, label, state = 'running') => act(async () => {
+    const call = calls[i]
+    call.resolve({ ok: true, value: { available: true, turns: [{
+      ...call.req, state, startedAt: Date.now(), omittedSteps: 0,
+      steps: [label].flat().filter(Boolean).map((name, id) => ({ id, kind: 'command', label: name, state })),
+    }] } })
+  })
+  const delay = ms => act(async () => { await new Promise(r => setTimeout(r, ms)) })
+  try {
+    await show('p', 1, false)
+    await show('p', 1, true, 'other')
+    check(!calls.length, 'idle and non-Codex turns do not poll')
+    await show('p', 1)
+    await show('c', 2)
+    await resolve(1)
+    await resolve(0, 'STALE')
+    check(calls[0].signal.aborted && container.textContent.includes('activityRunning') && !container.textContent.includes('STALE'),
+      'switch aborts pending read; a late response cannot replace current no-step status')
+    await delay(560)
+    await resolve(2, 'echo /private/SECRET')
+    check(container.textContent.includes('command') && !container.textContent.includes('SECRET'), 'unsafe raw label never appears')
+    await show('c', 2, false)
+    await delay(570)
+    check(calls.length === 3 && !container.textContent, 'finish removes dock and cancels polling')
+    await show('c', 3)
+    await act(async () => calls[3].resolve({ ok: false, error: { code: 'remote-access/denied' } }))
+    await delay(570)
+    check(calls.length === 4 && !container.textContent, 'denied read stops rather than retrying indefinitely')
+    await show('c', 4)
+    await show('c', 4, false)
+    await resolve(4, 'LATE')
+    check(calls[4].signal.aborted && !container.textContent, 'closed turn cannot be relit by an old response')
+    await show('c', 5)
+    await resolve(5, ['earlycmd', 'latecmd'])
+    check(container.textContent.includes('earlycmd') && container.textContent.includes('latecmd'),
+      'both overlapping commands are visible during execution')
+    await delay(560)
+    await resolve(6, 'earlycmd', 'completed')
+    await delay(560)
+    check(!container.textContent && calls.length === 8 && calls[7].req.turn === 5,
+      'Codex completion clears the dock but an open DSH turn continues sampling')
+    if (calls[7]) {
+      await resolve(7, 'nextcmd')
+      check(container.textContent.includes('nextcmd') && !container.textContent.includes('earlycmd'), 'steer updates the same turn')
+      await show('c', 5, false)
+      await delay(560)
+      check(!container.textContent && calls.length === 8, 'DSH close stops even the second execution')
+    }
+  } finally { await act(async () => root.unmount()) }
 })
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)
 process.exitCode = failed === 0 ? 0 : 1

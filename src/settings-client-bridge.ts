@@ -99,7 +99,7 @@ export interface RemoteModelsFace { catalog(): Promise<RemoteReply<{
 export function createRefreshCatalog(face: RemoteModelsFace | undefined, ns: string, getPublicIds?: () => readonly string[]): RefreshCatalog {
   return {
     async read() {
-      const publicIds = getPublicIds === undefined ? [ns, 'codex-cli-work'].filter((id, index, all) => all.indexOf(id) === index) : [...new Set(getPublicIds())]
+      const publicIds = getPublicIds === undefined ? [ns, 'codex-cli', 'codex-cli-work'].filter((id, index, all) => all.indexOf(id) === index) : [...new Set(getPublicIds())]
       if (publicIds.length === 0) return { ok: true, models: [] }
       if (face === undefined) return { ok: false }
       try {

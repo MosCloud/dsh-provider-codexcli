@@ -18,6 +18,20 @@ const raced = (promise, ms = 40) => Promise.race([promise.then(() => 'resolved')
 try {
   const d = makeDomain(); const store = new AgentActivityStore(d.domain)
   await store.startTurn({ ...id('A'), startedAt: 1 }); await store.startTurn({ ...id('B'), startedAt: 1 })
+  // Real map, count keyed lookups and fail any history iteration even at one turn.
+  for (const size of [1, 3, 1000]) {
+    const sample = new AgentActivityStore(makeDomain().domain)
+    for (let turn = 1; turn <= size; turn++) await sample.startTurn({ ...id('many'), turn, startedAt: turn })
+    const records = sample.records
+    let gets = 0
+    records.get = key => { gets++; return Map.prototype.get.call(records, key) }
+    records[Symbol.iterator] = records.values = records.entries = records.forEach = () => { throw Error('unexpected history scan') }
+    const first = sample.readTurn('many', size)
+    first.turns[0].steps.push({})
+    const next = sample.readTurn('many', size)
+    check(gets === 2 && next.turns.length === 1 && next.turns[0].turn === size && next.turns[0].steps.length === 0,
+      'single-turn read uses one map lookup and returns an isolated record; history ' + size)
+  }
   // B blocked; A with no pending returns immediately.
   const hb = d.hold('B:1'); const pfB = store.finishTurn({ ...id('B'), state: 'completed', at: 2 }); await hb.entered
   check(await raced(store.captureReadBarrier('A')) === 'resolved', 'A read barrier resolves immediately while B session write is blocked')

@@ -4,13 +4,13 @@ import { parseRemoteCatalogView, sameCatalogEvidence } from './settings-catalog-
 import type { CatalogSnapshotLike } from './settings-controller.js'
 import { catalogSets } from './settings-controller.js'
 
-export const FIXED_DELEGATION_TOOL = Object.freeze({ id: 'tool-subagent-codex-local', plugin: '@deepseek-ai/dsh-tool-subagent', provider: 'spawn', toolName: 'subagent_codex_local', preset: 'codex-agent', agentProvider: 'codex-cli-agent' })
+export const FIXED_DELEGATION_TOOL = Object.freeze({ id: 'tool-subagent-codex-local', plugin: '@deepseek-ai/dsh-tool-subagent', provider: 'spawn', toolName: 'subagent_codex_local', preset: 'codex-agent', agentProvider: 'codex-cli' })
 export interface DelegationRuntimeRegistration {
   readonly active: boolean
   readonly reloaded: boolean
   readonly toolRegistered: boolean
   readonly registeredPresets: readonly string[]
-  readonly registeredRoutes?: readonly { readonly provider: string; readonly mode: 'chat' | 'agent' }[]
+  readonly registeredRoutes?: readonly { readonly provider: string; readonly mode: 'chat' | 'agent'; readonly builtin?: true }[]
   readonly source?: string
 }
 export interface DelegationCandidate extends RemoteCatalogRow { readonly efforts: readonly string[]; readonly defaultEffort: string }
@@ -35,7 +35,7 @@ export function inspectEffectiveFixedTool(rows: unknown, registration: Delegatio
   if (registration === undefined || registration === null || typeof registration !== 'object') return { ok: false as const, reason: 'registration-unverified' as Reason }
   if (registration.active !== true || registration.reloaded !== true || registration.toolRegistered !== true) return { ok: false as const, reason: 'tool-registration-unverified' as Reason }
   if (!Array.isArray(registration.registeredPresets) || !registration.registeredPresets.includes(FIXED_DELEGATION_TOOL.preset)) return { ok: false as const, reason: 'preset-registration-unverified' as Reason }
-  const agentRoute = Array.isArray(registration.registeredRoutes) && registration.registeredRoutes.some(r => r?.provider === FIXED_DELEGATION_TOOL.agentProvider && r?.mode === 'agent')
+  const agentRoute = Array.isArray(registration.registeredRoutes) && registration.registeredRoutes.some(r => r?.provider === FIXED_DELEGATION_TOOL.agentProvider && r?.mode === 'chat' && r.builtin === true)
   if (!agentRoute) return { ok: false as const, reason: 'agent-route-registration-unverified' as Reason }
   return { ok: true as const, row: structuredClone(row), options: structuredClone(options) as DelegationAgentOptions, evidence: { source: typeof registration.source === 'string' && registration.source.length > 0 ? registration.source : 'runtime-unlabelled' } }
 }
@@ -43,7 +43,7 @@ export function inspectEffectiveFixedTool(rows: unknown, registration: Delegatio
 export function deriveDelegationCandidates(rawView: unknown, models?: readonly string[], previousView?: RemoteCatalogView) {
   const parsed = parseRemoteCatalogView(rawView)
   if (parsed === undefined) return { ok: false as const, reason: 'catalog-dto-invalid' as Reason, candidates: [] as DelegationCandidate[] }
-  const trusted = (v: RemoteCatalogView | undefined): v is RemoteCatalogView => v !== undefined && v.snapshot.status === 'ready' && v.snapshot.complete === true && v.snapshot.fresh === true && v.snapshot.failure === undefined && v.routeState !== undefined && v.routeState.registered.some(r => r.provider === FIXED_DELEGATION_TOOL.agentProvider && r.mode === 'agent')
+  const trusted = (v: RemoteCatalogView | undefined): v is RemoteCatalogView => v !== undefined && v.snapshot.status === 'ready' && v.snapshot.complete === true && v.snapshot.fresh === true && v.snapshot.failure === undefined && v.routeState !== undefined && v.routeState.registered.some(r => r.provider === FIXED_DELEGATION_TOOL.agentProvider && r.mode === 'chat' && r.builtin === true)
   if (!trusted(parsed)) return { ok: false as const, reason: 'catalog-route-registration-or-evidence-untrusted' as Reason, candidates: [] as DelegationCandidate[] }
   if (previousView !== undefined && !trusted(previousView)) return { ok: false as const, reason: 'previous-catalog-evidence-untrusted' as Reason, candidates: [] as DelegationCandidate[] }
   if (previousView !== undefined && !sameCatalogEvidence(previousView, parsed)) return { ok: false as const, reason: 'catalog-evidence-changed' as Reason, candidates: [] }

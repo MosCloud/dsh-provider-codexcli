@@ -12,15 +12,17 @@
 
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
 import { projectedHistoryDigest } from './bindings.ts'
+import type { readTasks } from './delegation-task.ts'
 
 export const PROJECTION_POLICY_VERSION = 1
 
 export type SessionRole = 'subagent' | 'ordinary' | 'side' | 'rewind'
 
 /** Route whose prompt contract is being projected. */
-export type ProjectionRoute = 'chat' | 'agent'
+export type ProjectionRoute = 'chat' | 'agent' | 'unified'
 
 export interface ProjectionContext {
+  readonly tasks?: Awaited<ReturnType<typeof readTasks>>
   /** Known Session header; undefined means metadata unavailable. */
   readonly sessionRole?: SessionRole
   /** Only isolated unit tests may let the strict identity template imply a role. */
@@ -151,14 +153,19 @@ type ParsedIdentity =
   | { readonly role: 'root'; readonly self: string }
   | { readonly role: 'subagent'; readonly parent: string; readonly self: string; readonly root: string }
 
-export const ROUTE_CAPABILITIES = [
+const chatCapabilities = (provider: string): string => [
   '[Codex route capabilities]',
-  'This request uses the codex-cli-work route inside DeepSeek Harness. DSH tools,',
+  `This request uses the ${provider} route inside DeepSeek Harness. DSH tools,`,
   'the DSH skill loader, DSH workflows, goals, schedules, and DSH-side approval or',
   'sandbox escalation are not available in this request. Codex-native tools operate',
   'only under the Codex sandbox policy sent for this turn. If an operation is denied,',
   'report the limitation instead of attempting to work around it.',
 ].join('\n')
+
+// Changing the model or effort must not change this stable prefix. Delegated
+// responsibilities are added independently by buildRoleContract.
+export const ROUTE_CAPABILITIES = chatCapabilities('codex-cli-work')
+export const UNIFIED_ROUTE_CAPABILITIES = chatCapabilities('codex-cli')
 
 /** Capability contract for the agent route; a distinct digest from the chat route. */
 export const AGENT_ROUTE_CAPABILITIES = [
@@ -525,11 +532,18 @@ export function projectChatRequest(
     const content = contentOf(message)
     if (content === undefined) throw new ProjectionError('codex-cli: a message carries invalid content blocks')
     if (role === 'system') {
-      if (!seenConversation) {
-        const source = sourceOf(message)
-        const parsed = source?.kind === 'system-prompt' && Array.isArray(source.sections)
-          ? parseSystemSections(source, content)
-          : undefined
+      const source = sourceOf(message)
+      const parsed = source?.kind === 'system-prompt' && Array.isArray(source.sections)
+        ? parseSystemSections(source, content)
+        : undefined
+      // The standard preset updates its model-specific persona when switching
+      // providers. Fold that exact replacement into the base (and its digest).
+      // Other retained mid-history instructions still cannot be relocated.
+      const replacement = parsed?.sections.length === 1 ? parsed.sections[0] : undefined
+      const personaUpdate = context.route === 'unified' && source?.reset !== true && source?.complete !== true
+        && replacement?.name === 'deployment:persona-prefix' && replacement.state === 'active'
+        && activeSections.has(replacement.name) && parsed?.referenced.size === content.length
+      if (!seenConversation || personaUpdate) {
         const unreferenced = parsed === undefined
           ? []
           : content.map((_, index) => index).filter(index => !parsed.referenced.has(index))
@@ -611,9 +625,11 @@ export function projectChatRequest(
       if (kind === 'skill-catalog') continue
       if (kind === 'ptc-mode' && isPtcResetMessage(content)) continue
       const actionable = kind === undefined || !PASSIVE_USER_SOURCES.has(kind)
+      const notification = context.route === 'unified' && context.sessionRole === 'ordinary'
+        && source && (kind === 'agent-message' || kind === 'subagent-settled')
       messages.push({
         role: 'user',
-        text,
+        text: notification ? context.tasks?.annotate(record(message)?.id, source, text) ?? text : text,
         ...kind === undefined ? {} : { sourceKind: kind },
         actionable,
       })
@@ -670,7 +686,8 @@ export function projectChatRequest(
   for (const text of opaqueLeading) baseParts.push(text)
   const roleContract = buildRoleContract(context, latestSnapshotSections)
   if (roleContract !== undefined && roleContract.length > 0) baseParts.push(roleContract)
-  baseParts.push(context.route === 'agent' ? AGENT_ROUTE_CAPABILITIES : ROUTE_CAPABILITIES)
+  baseParts.push(context.route === 'unified' ? UNIFIED_ROUTE_CAPABILITIES
+    : context.route === 'agent' ? AGENT_ROUTE_CAPABILITIES : ROUTE_CAPABILITIES)
   const baseInstructions = baseParts.filter(part => part.length > 0).join('\n\n')
 
   const lastAssistantIndex = (() => {

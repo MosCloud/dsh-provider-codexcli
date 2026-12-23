@@ -99,6 +99,10 @@ review and required live checks, follow the promote steps in
 [`docs/CODEX-UPGRADE.md`](../docs/CODEX-UPGRADE.md) and replace each whole directory together;
 a mixed tree would leave citations resolving against schema the reports never saw.
 
+The unified routing, dedicated delegation and command checks in `v030-unified-check.mjs`,
+`v030-delegation-check.mjs` and `v030-commands-check.mjs` are also imported by the
+offline `agent-route` probe. They run in the same process, not as a new verify step.
+
 <!-- probe-index:start (generated from scripts/lib/verify-plan.mjs; manual refresh: node scripts/check-probe-index.mjs --write) -->
 ## 探针索引（单源生成）
 
@@ -134,7 +138,7 @@ a mixed tree would leave citations resolving against schema the reports never sa
 - `g0-settings-live-check.mjs` — settings-live [live] BLOCKED（Step 25 real lifecycle authorization/isolation not open; live entry remains disabled） deps=version-host,build
 - `g0-settings-live-check.mjs` — settings-live-host-arm [host] 可运行 args=--fake-path deps=version-host
 
-### 独立维护探针（非默认 verify；共 80 个）
+### 独立维护探针（非默认 verify；共 83 个）
 
 - `9b-upgrade-compat-check.mjs`
 - `i6-apply-persistence-check.mjs`
@@ -216,6 +220,9 @@ a mixed tree would leave citations resolving against schema the reports never sa
 - `v024-v1-bindings-compat-check.mjs`
 - `v024-verify-schedule-check.mjs`
 - `v024-work-answer-collector-check.mjs`
+- `v030-commands-check.mjs`
+- `v030-delegation-check.mjs`
+- `v030-unified-check.mjs`
 
 ### 历史快照/其他非默认辅助（共 52 个；保留取证用途，不接入默认 verify）
 

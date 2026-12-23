@@ -65,10 +65,11 @@ try {
   const llmRow = byId('llm-codex-cli')
   const preset = byId('preset-codex-agent')
   const tool = byId('tool-subagent-codex-local')
-  check(llmRow?.config?.routes?.['codex-cli-work']?.mode === 'chat' && llmRow?.config?.routes?.['codex-cli-agent']?.mode === 'agent'
-    && preset?.config?.id === 'codex-agent' && tool?.config?.toolName === 'subagent_codex_local'
-    && tool?.config?.agentPreset === 'codex-agent' && tool?.config?.agentOptions?.provider === 'codex-cli-agent' && tool?.config?.agentOptions?.model === 'gpt-6.3-astra',
-  'installed patch structurally binds fixed tool name, codex-agent preset and codex-cli-agent provider', JSON.stringify({ tool: tool?.config, preset: preset?.config?.id }))
+  check(llmRow?.config?.routeDefaultsVersion === 4 && Object.keys(llmRow.config.routes).join() === 'codex-cli'
+    && llmRow.config.routes['codex-cli'].mode === 'chat' && llmRow.config.routes['codex-cli'].tools === false
+    && preset?.config?.id === 'codex-agent' && tool?.name === 'dsh-provider-codexcli/delegation'
+    && tool.inject?.includes('agentPresets') && tool.inject.includes('codexCliBuiltin') && Object.keys(tool.config).length === 0,
+  'installed patch binds the dedicated plugin and preset to one built-in v4 route', JSON.stringify({ tool, preset: preset?.config?.id }))
   const zh = JSON.parse(readFileSync(join(installedPkg, 'locale/zh.json'), 'utf8'))
   const en = JSON.parse(readFileSync(join(installedPkg, 'locale/en.json'), 'utf8'))
   check(zh?.meta?.title === '通过 codex CLI 使用 OpenAI 模型' && en?.meta?.title === 'OpenAI models via codex CLI'
@@ -82,20 +83,20 @@ try {
       cwd: work, env: { ...baseEnv, DSH_HOME: homeOverride, CODEX_HOME: codexHome, DSH_CODEXCLI_BINDINGS: join(tmp, 'bindings.json'), ...envExtra }, encoding: 'utf8', timeout: 30_000,
     })
   }
-  // Work direct runtime against the installed tarball.
+  // Main session against the installed tarball.
   const workTrace = join(tmp, 'work-codex.jsonl')
   const installedConfig = { ...structuredClone(llmRow.config), codexBin: fakeCodexBin, threadSection: '' }
   const workRun = run([
     { id: 'llm-codex-cli', config: installedConfig },
-    { id: 'agent-default-model', config: { provider: 'codex-cli-work', model: 'gpt-6.3-astra' } },
+    { id: 'agent-default-model', config: { provider: 'codex-cli', model: 'gpt-6.3-astra' } },
   ], 'codex-chat-negative', { V020_CODEX_TRACE: workTrace })
   const workEvents = workRun.stdout.split('\n').filter(Boolean).map(line => { try { return JSON.parse(line) } catch { return undefined } }).filter(Boolean)
   const workFinal = workEvents.findLast(e => e?.type === 'final')
   const workTurns = lines(workTrace).filter(e => e.kind === 'turn-start')
   check(workRun.status === 0 && workFinal?.text === 'CHAT_OK' && workTurns.some(e => !e.helper && e.answer === 'CHAT_OK') && workTurns.some(e => e.helper),
-    'installed package boots Work, reads helper title and streams CHAT_OK from fake CLI', JSON.stringify({ status: workRun.status, final: workFinal?.text, turns: workTurns.length, stderr: workRun.stderr.slice(-160) }))
+    'installed package boots the main session, reads helper title and streams CHAT_OK from fake CLI', JSON.stringify({ status: workRun.status, final: workFinal?.text, turns: workTurns.length, stderr: workRun.stderr.slice(-160) }))
 
-  // Fixed tool -> codex-agent preset -> codex-cli-agent provider, actual runtime.
+  // Fixed tool -> codex-agent preset -> unified provider, actual runtime.
   const parentTrace = join(tmp, 'parent.jsonl'); const agentTrace = join(tmp, 'agent-codex.jsonl'); const catalogTrace = join(tmp, 'catalog.jsonl')
   const agentRun = run([
     { id: 'llm-codex-cli', config: installedConfig },
@@ -117,10 +118,11 @@ try {
   'installed fixed tool delegates through codex-agent preset and continues with send_message', JSON.stringify({ status: agentRun.status, calls, final: agentFinal?.text, stderr: agentRun.stderr.slice(-200) }))
   check(starts.length === 1 && starts[0].ephemeral === false && starts[0].model === 'gpt-6.3-astra' && starts[0].dynamicTools === undefined
     && turns.length === 2 && turns[0].threadId === turns[1].threadId && turns[0].answer === 'CHILD_OK' && turns[1].answer === 'CHILD_FOLLOWUP_OK',
-  'installed Agent provider drives child fake CLI turns on one thread', JSON.stringify({ starts: starts.length, turns: turns.map(t => [t.threadId, t.answer]) }))
-  check(catalog?.providers?.includes('codex-cli-agent') && catalog?.providers?.includes('codex-cli-work')
-    && catalog?.agentModels?.length === 0 && catalog?.workModels?.includes('codex-cli-work/gpt-6.3-astra'),
-  'installed runtime registers Agent provider with empty public catalogue while Work exposes its model', JSON.stringify(catalog))
+  'installed unified provider drives child fake CLI turns on one thread', JSON.stringify({ starts: starts.length, turns: turns.map(t => [t.threadId, t.answer]) }))
+  check(catalog?.providers?.includes('codex-cli') && catalog.configurable.includes('codex-cli')
+    && !catalog.providers.some(id => ['codex-cli-work', 'codex-cli-agent'].includes(id))
+    && catalog.models.includes('codex-cli/gpt-6.3-astra'),
+  'installed main and child sessions share one configurable public provider', JSON.stringify(catalog))
   // Session evidence for preset/provider and settled notices.
   const sessionsRoot = join(dshHome, 'sessions')
   const summaries = existsSync(sessionsRoot) ? readdirSync(sessionsRoot, { recursive: true }).filter(name => name.endsWith('session.v4.jsonl.zstd')).map(relative => {
@@ -136,8 +138,8 @@ try {
     }
   }) : []
   const child = summaries.find(s => s.preset === 'codex-agent')
-  check(child !== undefined && child.turns.join(',') === '1,2' && child.selections.some(s => s.provider === 'codex-cli-agent' && s.model === 'gpt-6.3-astra'),
-    'child session records codex-agent preset and codex-cli-agent provider', JSON.stringify(summaries.map(s => ({ preset: s.preset, turns: s.turns, selections: s.selections }))))
+  check(child !== undefined && child.turns.join(',') === '1,2' && child.selections.some(s => s.provider === 'codex-cli' && s.model === 'gpt-6.3-astra'),
+    'child session records codex-agent preset and codex-cli provider', JSON.stringify(summaries.map(s => ({ preset: s.preset, turns: s.turns, selections: s.selections }))))
   const noticeText = entry => entry.content.map(block => block.text).join('\n')
   const parentSession = summaries.find(s => s.settled.length === 2)
   check(parentSession !== undefined && child !== undefined
@@ -153,13 +155,13 @@ try {
   const linkedTrace = join(tmp, 'linked-codex.jsonl')
   const linkedRun = run([
     { id: 'llm-codex-cli', config: installedConfig },
-    { id: 'agent-default-model', config: { provider: 'codex-cli-work', model: 'gpt-6.3-astra' } },
+    { id: 'agent-default-model', config: { provider: 'codex-cli', model: 'gpt-6.3-astra' } },
   ], 'codex-chat-negative', { V020_CODEX_TRACE: linkedTrace }, linkedDshHome)
   const linkedEvents = linkedRun.stdout.split('\n').filter(Boolean).map(line => { try { return JSON.parse(line) } catch { return undefined } }).filter(Boolean)
   const linkedFinal = linkedEvents.findLast(e => e?.type === 'final')
   const linkedTurns = lines(linkedTrace).filter(e => e.kind === 'turn-start')
   check(linkedRun.status === 0 && linkedFinal?.text === 'CHAT_OK' && linkedTurns.some(e => !e.helper && e.answer === 'CHAT_OK') && !existsSync(join(linkedProfile, 'node_modules/@deepseek-ai')),
-    'directory-link checkout arm boots Work with fake CLI CHAT_OK and no manual host link', JSON.stringify({ status: linkedRun.status, final: linkedFinal?.text, turns: linkedTurns.length, stderr: linkedRun.stderr.slice(-160) }))
+    'directory-link checkout arm boots the main session with fake CLI CHAT_OK and no manual host link', JSON.stringify({ status: linkedRun.status, final: linkedFinal?.text, turns: linkedTurns.length, stderr: linkedRun.stderr.slice(-160) }))
 
   const hostRealpath = realpathSync(dshBin)
   const hostVersion = spawnSync(dshBin, ['--version'], { env: baseEnv, encoding: 'utf8', timeout: 15_000 }).stdout.trim()

@@ -8,17 +8,12 @@
       name: dsh-provider-codexcli
       config:
         routes:
-          codex-cli-work:
-            displayName: OpenAI (Codex CLI) · Work
+          codex-cli:
+            displayName: OpenAI (Codex CLI)
             mode: chat
             tools: false
             serviceTier: default
-          codex-cli-agent:
-            displayName: OpenAI (Codex CLI) · Agent
-            mode: agent
-            tools: false
-            serviceTier: default
-        routeDefaultsVersion: 3
+        routeDefaultsVersion: 4
         codexBin: null
         cwd: null
         modelCacheTtlMinutes: 60
@@ -49,14 +44,7 @@
             config:
               allow: []
     - id: tool-subagent-codex-local
-      name: '@deepseek-ai/dsh-tool-subagent'
-      inject: [agentPresets]
-      config:
-        provider: spawn
-        toolName: subagent_codex_local
-        agentPreset: codex-agent
-        modelSelection: false
-        modelDiscovery: false
-        agentOptions:
-          provider: codex-cli-agent
-          model: gpt-6.3-astra
+      name: dsh-provider-codexcli/delegation
+      # Keep the old row id so disabled rows stay disabled. Never inherit old tool options.
+      inject: [agentPresets, codexCliBuiltin]
+      config: {}

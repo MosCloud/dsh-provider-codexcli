@@ -16,6 +16,10 @@ class ParentFixture extends LlmAdapter {
       purpose: options.purpose, tools,
     }) + '\n')
     if (options.purpose !== undefined) { yield* text('S0'); return }
+    if (!tools.includes('subagent_codex_local') && process.env.V020_PARENT_MODE === 'check-absence') {
+      yield* text('NO_FIXED_TOOL')
+      return
+    }
     const key = options.sessionId ?? 'sessionless'
     const count = this.calls.get(key) ?? 0
     this.calls.set(key, count + 1)
@@ -68,19 +72,16 @@ export function apply(ctx) {
     const record = async () => {
       if (recorded || attempts > 20) return
       const providers = ctx.llm.listProviders()
-      if (!providers.some(provider => provider.id === 'codex-cli-work')
-        || !providers.some(provider => provider.id === 'codex-cli-agent')) return
+      if (!providers.some(provider => provider.id === 'codex-cli')) return
       attempts += 1
       try {
-        const agentModels = await ctx.llm.listModels('codex-cli-agent')
-        const workModels = await ctx.llm.listModels('codex-cli-work')
+        const models = await ctx.llm.listModels('codex-cli')
         const directories = ctx.llm.listConfigurableProviders()
         recorded = true
         appendFileSync(catalogTrace, JSON.stringify({
           providers: providers.map(provider => provider.id),
           configurable: directories.map(provider => provider.provider),
-          agentModels: agentModels.map(model => `${model.provider}/${model.id}`),
-          workModels: workModels.map(model => `${model.provider}/${model.id}`),
+          models: models.map(model => `${model.provider}/${model.id}`),
         }) + '\n')
       } catch (error) {
         if (attempts > 20) appendFileSync(catalogTrace, JSON.stringify({ error: error instanceof Error ? error.message : String(error) }) + '\n')
