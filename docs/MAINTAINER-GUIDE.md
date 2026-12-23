@@ -6,8 +6,13 @@
 
 ## 1. 核心不变量
 
-- **进度不是答复。** 输入区只读当前可见的运行回合；历史按需读单键，不把 `readSession` 放进计时器。
-  以实发输入、最终正文和绑定对照开/关，不以出现一张步骤卡代替验收。专用默认仍从同一解析器读；
+- **进度不是答复。** 对话节点只轮询当前可见的运行回合；历史按需读单键，不把 `readSession` 放进计时器。
+  用同负载对照实发输入、最终正文和绑定。回合节点不等于原生折叠成员，别只看 foldable。
+  rc.4 已出现的投影节点要保留键，改选时按实际执行调整可见性，不能直接撤回。单次执行
+  结束不代表回合关闭。用可见帧验证并行、插话和上翻，不能把裁掉的 DOM 行算作已显示。
+  长明细要核对实际末项 ID 和省略数，单看长度会漏掉只保留头部的错误。
+
+- 专用默认仍从同一解析器读；
   隔离写验证要在同一页面连续保存两次并核对下一次派发，确认一次成功发现不了残留的保存锁。
 
 - **历史 v1 绑定只读兼容、首次写前原字节保全。** `BindingStore` 生产路径对 `v:1` 做严格校验：四必需字段（`lastUsed` 为 0..MAX_SAFE_INTEGER 安全整数，`sentUserMessages` 非负安全整数、`threadId` 非空、`awaitingFirstTurn` boolean）或完整 `cwd`+`mode`（`read-only|workspace-write|danger-full-access`）六字段，混合表/空表/过期行可接受；任何坏行/半套扩展/未知顶层或字段/v99/坏 UTF-8 整表 `storeReadable=false` 且给 sanitized diagnostic。合法 v1 以空绑定起步，不恢复旧线程、不推算摘要/placement；首次任意持久写（含 journal/其他会话排队）统一在 `writeDocument` 前独占创建 `${file}.legacy-v1.orig`（`wx` 0600、sync、逐字节读回；已存在须普通文件/私有权限/归属可信且字节相同才复用），temp 写后 rename 前复核源字节；成功后写 v2 且不带旧行。备份冲突/权限/符号链接、临时写失败、源变/消失、rename 失败或未知、超时后迟到失败都设 `migrationFailure` 实例永久围栏（`isReadable()=false`，覆盖所有排队会话含普通 write_failed），只能停写人工核查后新建 store 重载恢复；不自动用备份覆盖 v2。不要把备份检查移到 `commitBinding` 之外或删除统一写入口的校验；外部改动在单写者契约之外。
@@ -194,9 +199,9 @@
     Remote 方法读取授权服务应使用安全的 `ctx.get('remoteAccess')`（若改为显式 `static inject`，
     必须同步所有最小宿主与无 gateway 探针的契约，不能只改生产代码）。
   - **症状与定位顺序。** 子 Agent 正常回答且宿主 `codex_cli_agent_activity.json` 已有 completed
-    记录，但 UI 显示“Codex 执行步骤不可用”时，先确认是客户端/Remote 读取失败而不是执行失败；
-    桌面端可用 DevTools 在子会话 DOM 的 `AgentStepsTail` fiber 取 `memoizedProps.readActivity`
-    直接调用并打印 `error.message`。`gateway/internal` 可能是宿主插件上下文的属性访问异常，
+    记录，但没有步骤时，先确认是否展开了正确回合、节点是否可见，再检查 Network 中
+    `codexCliAgentActivity/readTurn` 的会话键、回合号、返回及连接状态。不要用当前选型推断
+    过去的执行。读取失败时客户端保留原生答复；`gateway/internal` 可能是插件上下文访问异常，
     不要直接归因于网络、Gateway 或权限策略；`remote-access/denied` 才是策略拒绝。
   - **必须保留真实插件作用域回归。** `v020-agent-activity-check.mjs` 在真实 Cordis 子插件
     `apply(scope => new AgentActivityRemote(scope, ...))` 内构造服务，并用真实 Gateway 验证

@@ -266,7 +266,8 @@ for (const [label, plan] of [
     finishTurn: input => { seen.finishes.push(input) },
   }
   const runningCommand = { ...command('cmd-a'), status: 'inProgress', aggregatedOutput: null, exitCode: null, durationMs: null }
-  const doneCommand = { ...command('cmd-a'), status: 'completed' }
+  const doneCommand = { ...command('cmd-a'), status: 'completed',
+    commandActions: [{ type: 'read', command: runningCommand.command, name: 'answer.ts', path: '/private/answer.ts' }] }
   const runningFile = { type: 'fileChange', id: 'file-a', changes: [{ path: '/x', kind: { type: 'add' }, diff: '+x' }], status: 'inProgress' }
   const doneFile = { ...runningFile, status: 'completed' }
   const r = await run(t => [
@@ -274,7 +275,8 @@ for (const [label, plan] of [
     completed(t, msg('m', 'ACTIVITY_OK', 'final_answer')), done(t),
   ], 'agent', { sessionTurn: () => 2, activity: sink })
   check(r.error === undefined && r.text === 'ACTIVITY_OK' && seen.starts.length === 1 && seen.starts[0].turn === 2
-    && seen.steps.length === 4 && seen.steps[0].step.kind === 'command' && seen.steps[0].step.label === 'echo'
+    && seen.steps.length === 4 && seen.steps[0].step.kind === 'command' && seen.steps[0].step.label === '@1:command'
+    && seen.steps[1].step.label === '@1:read:answer.ts'
     && seen.steps[2].step.kind === 'fileChange' && seen.steps[2].step.label === '1 file changed'
     && seen.finishes.length === 1 && seen.finishes[0].state === 'completed',
   'agent reports normalized command/file activity and completed turn to sink', JSON.stringify({ seen, text: r.text }))
