@@ -1098,6 +1098,20 @@ export class CodexChatAdapter extends LlmAdapter {
       readonly codexTurnId: string
     } | undefined
     let activityFinished = false
+    let codexHasSteps = false
+
+    const recordActivityStep = (item: unknown): void => {
+      const sink = this.runtime.activity
+      if (!sink || !activityTurn) return
+      const step = activityStepFromItem(item)
+      if (!step) return
+      try {
+        // A short turn can finish before even the first store write is visible.
+        if (sink.step({ ...activityTurn, step, at: Date.now() }) !== false) codexHasSteps = true
+      } catch (error) {
+        this.logger?.warn(`codex-cli: agent activity sink failed: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
 
     const finishActivity = (state: Exclude<ActivityTurnState, 'running'>, at: number): void => {
       if (!collectActivity || activityTurn === undefined || activityFinished) return
@@ -1176,14 +1190,7 @@ export class CodexChatAdapter extends LlmAdapter {
               answers.noteCompleted(itemId, completedText, phase)
             }
           }
-          const step = collectActivity ? activityStepFromItem(item) : undefined
-          if (step !== undefined && activityTurn !== undefined) {
-            try {
-              this.runtime.activity?.step({ ...activityTurn, step, at: Date.now() })
-            } catch (error) {
-              this.logger?.warn(`codex-cli: agent activity sink failed: ${error instanceof Error ? error.message : String(error)}`)
-            }
-          }
+          recordActivityStep(item)
           return
         }
         case 'item/started': {
@@ -1193,14 +1200,7 @@ export class CodexChatAdapter extends LlmAdapter {
           if (startedRecord?.['type'] === 'agentMessage' && typeof startedRecord['id'] === 'string') {
             answers.noteStarted(startedRecord['id'], agentMessagePhase(startedRecord['phase']))
           }
-          const step = collectActivity ? activityStepFromItem(startedItem) : undefined
-          if (step !== undefined && activityTurn !== undefined) {
-            try {
-              this.runtime.activity?.step({ ...activityTurn, step, at: Date.now() })
-            } catch (error) {
-              this.logger?.warn(`codex-cli: agent activity sink failed: ${error instanceof Error ? error.message : String(error)}`)
-            }
-          }
+          recordActivityStep(startedItem)
           return
         }
         case 'thread/tokenUsage/updated': {
@@ -1494,7 +1494,7 @@ export class CodexChatAdapter extends LlmAdapter {
     yield {
       type: 'finish',
       reason,
-      replayState: { response: { threadId, turnId } },
+      replayState: { response: { threadId, turnId, ...(codexHasSteps ? { codexHasSteps } : {}) } },
     }
 
     // Commit only after the complete answer has reached the consumer. A consumer

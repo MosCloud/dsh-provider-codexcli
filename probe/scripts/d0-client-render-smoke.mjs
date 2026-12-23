@@ -66,7 +66,7 @@ check(!/const loadCatalogue\s*=/.test(src) && !/refreshCatalogue\s*=/.test(src),
 // 10. Activity has exactly one home in the transcript, never a separate clock.
 check(src.includes('function TurnActivity(props)') && src.includes('AGENT_ACTIVITY_REMOTE')
   && src.includes('remote.$mount') && src.includes('const readActivity =')
-  && src.includes("name: 'conversation.chat.node'") && src.includes("groupTree: 'turn'"),
+  && src.includes("name: 'conversation.chat.node'") && src.includes("groupTree: marked ? 'process' : 'turn'"),
 'turn node and dynamic activity remote preserved')
 check(!/conversation\.chat\.turnTail|conversation\.input\.dock|data-codex-(live|tail)|\b(?:LiveSteps|AgentStepsTail|elapsed)\b/.test(src),
   'no legacy activity dock, answer tail or second clock')

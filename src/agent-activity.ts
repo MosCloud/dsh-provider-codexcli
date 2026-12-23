@@ -68,7 +68,8 @@ export interface ActivityStepSource {
 
 export interface AgentActivitySink {
   startTurn(input: ActivityStartInput): void
-  step(input: ActivityStepInput): void
+  /** Return false when no store is available to accept the step. */
+  step(input: ActivityStepInput): void | false
   finishTurn(input: ActivityFinishInput): void
 }
 

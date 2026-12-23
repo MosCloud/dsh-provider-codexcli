@@ -3369,14 +3369,18 @@ await test('Transcript activity: ownership, disclosure, sampling and cancellatio
     check(!text(), 'DSH close folds even when live was open')
     await show('c', 6, { ...closed, open: true })
     await resolve(calls.at(-1), ['@1:read:目录 A.ts', '@1:read:/SECRET', '@1:read:-SECRET', '@1:search:SECRET', 'zsh'], 'completed')
-    check(button()?.getAttribute('aria-expanded') === 'true' && button().getAttribute('aria-label').includes('收起')
-      && text().includes('已执行 5 步') && text().includes('目录 A.ts') && !/SECRET|zsh/.test(container.innerHTML),
-      'native disclosure owns history; complete tags only, old executable stays generic')
-    await act(async () => button()?.click())
-    check(hostChanges.length === 1 && hostChanges[0] === false && text().includes('目录 A.ts'),
-      'step heading delegates to the host without locally hiding the list')
+    check(button()?.getAttribute('aria-expanded') === 'false' && text().includes('已执行 5 步') && !text().includes('目录 A.ts'),
+      'opening duration shows count only, even after expanded live activity')
+    await toggle()
+    check(!hostChanges.length && text().includes('目录 A.ts') && !/SECRET|zsh/.test(container.innerHTML),
+      'step toggle is local; complete tags only, old executable stays generic')
     await show('c', 6, closed)
     check(!text() && !button(), 'closed native process leaves no second entry')
+    await show('c', 6, { ...closed, open: true })
+    await resolve(calls.at(-1), ['@1:read:目录 A.ts'], 'completed')
+    check(button()?.getAttribute('aria-expanded') === 'true' && text().includes('目录 A.ts'), 'outer reopen retains details')
+    await toggle()
+    check(!hostChanges.length && !text().includes('目录 A.ts'), 'closing details leaves host alone')
     for (const reason of ['error', 'interrupted', 'aborted']) {
       await show(reason, 1, { ...closed, open: true, reason })
       await resolve(calls.at(-1), ['@1:listFiles:src'], 'failed')
@@ -3427,9 +3431,13 @@ await test('Transcript activity: ownership, disclosure, sampling and cancellatio
       'failures still separate retained commands after omissions')
     await show('commands', 1, { ...closed, open: true })
     await resolve(calls.at(-1), batch, 'completed')
+    check(!lines().length, 'closed details do not leak from another turn or live mode')
+    await toggle()
     check(lines().length === 7 && lines().join('|') === grouped.join('|'), 'native history uses the same command groups')
     await show('commands', 2, { ...closed, open: true })
     await resolve(calls.at(-1), Array(31).fill(command), 'completed')
+    check(!lines().length, 'closed details do not leak from another turn or live mode')
+    await toggle()
     check(lines().length === 1 && lines()[0] === '运行了 31 条命令' && text().includes('已执行 31 步'),
       'all successful commands collapse within just this turn')
     // jsdom has no layout. Supply geometry only; the real turn node owns scroll policy.
