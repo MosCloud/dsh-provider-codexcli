@@ -41,7 +41,7 @@ The menu shows your current selection, not what a past or running request used. 
 The built-in **OpenAI (Codex CLI)** provider starts on Standard. The DSH Owner can change the profile default in **Settings → Codex CLI → Default speed**. New child tasks follow that default, not the parent's override.
 
 - **Change one session.** Open the model menu at the bottom right of a main chat or a child chat that accepts follow-ups. Click the lightning row to switch between Standard and Fast. If Ultrafast is available, the row opens a list instead. Only speeds supported by the current account, workspace and model appear.
-- **Follow the default again.** Choosing Standard keeps this session on Standard even if the default changes to Fast. Click the curved arrow to follow the default again.
+- **Stay on Standard or follow the default.** Choosing Standard keeps this session on Standard even if the default changes to Fast. When acceleration is temporarily unavailable, choose **Use Standard for this session**. Click the curved arrow to follow the default again.
 - **Check the next request.** A lightning mark by the model means you've selected acceleration. Changing speed doesn't change the model, reasoning effort or a running request. Faster speeds may use more credits and aren't guaranteed to save time.
 
 If the plugin can't confirm the selected speed before sending, it requests Standard and shows a notice. It won't substitute another paid speed. If the service rejects a request, the plugin won't resend it. Switch to Standard and retry manually. See [available speeds and recovery](docs/DETAIL.md#choosing-a-response-speed).

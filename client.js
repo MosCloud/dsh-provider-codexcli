@@ -1977,6 +1977,7 @@ exports.CatalogViewGate = CatalogViewGate;
       speedTitle: '回答速度', speedDefault: '默认速度', speedStandard: '标准',
       speedScope: '用于跟随默认的主、子会话', speedLocal: '仅本会话', speedFollow: '跟随默认',
       speedCost: '加速可能消耗更多额度', speedReset: '恢复跟随默认',
+      speedPinStandard: '本会话使用标准速度',
       speedChoose: '选择速度', speedOff: '切回标准', speedOn: '切换到 Fast',
       speedFallback: '上次请求未能加速，已改用标准速度。',
       speedUnavailable: '加速不可用，已使用标准速度。', speedRejected: '加速请求被拒绝，可切回标准后重试。',
@@ -2105,6 +2106,7 @@ exports.CatalogViewGate = CatalogViewGate;
       speedTitle: 'Response speed', speedDefault: 'Default speed', speedStandard: 'Standard',
       speedScope: 'Main and child sessions following the default', speedLocal: 'This session only', speedFollow: 'Following default',
       speedCost: 'Faster speeds may use more credits', speedReset: 'Follow default',
+      speedPinStandard: 'Use Standard for this session',
       speedChoose: 'Choose speed', speedOff: 'Switch to Standard', speedOn: 'Switch to Fast',
       speedFallback: 'The last request used Standard because acceleration was unavailable.',
       speedUnavailable: 'Using Standard because acceleration is unavailable.', speedRejected: 'Request rejected. Switch to Standard and try again.',
@@ -2379,11 +2381,13 @@ exports.CatalogViewGate = CatalogViewGate;
                 if (ctl.signal.aborted || invalidated) return
                 if (view?.writable !== true || !Array.isArray(view.available) || !view.available.includes('default')
                   || !view.available.includes(view.effective)) throw new Error('Invalid speed view')
+                // Focus hides the old view while reading. Keep only the intent for turn-end invalidation.
+                entry.wantsAcceleration = view.wantsAcceleration
                 entry.updated = Date.now()
                 publish({ view, error })
                 return !error
               } catch {
-                if (!ctl.signal.aborted) publish(saving || previous ? { error: 'speedFailed' } : undefined)
+                if (!ctl.signal.aborted && !invalidated) publish(saving || previous ? { error: 'speedFailed' } : undefined)
               } finally {
                 controller = undefined
                 if (invalidated) { invalidated = false; void entry.load() }
@@ -2406,6 +2410,10 @@ exports.CatalogViewGate = CatalogViewGate;
           },
           snapshot: () => entries.get(key)?.state,
           reload: () => entries.get(key)?.load(),
+          turnEnded() {
+            const entry = entries.get(key)
+            if (entry?.wantsAcceleration) entry.invalidate()
+          },
           open() {
             const entry = entries.get(key)
             if (entry && !entry.back && (!entry.updated || Date.now() - entry.updated > 1000)) void entry.load()
@@ -2489,15 +2497,15 @@ exports.CatalogViewGate = CatalogViewGate;
       const store = React.useMemo(() => speed.target(identity, sessionId), [speed, identity, sessionId])
       const state = React.useSyncExternalStore(store.subscribe, store.snapshot)
       const view = state?.view
-      const wasRunning = React.useRef(false)
+      const runningStore = React.useRef()
       const panel = React.useRef()
       React.useEffect(() => {
         if (kind === 'options') store.open()
         if (kind === 'pane') return store.back
       }, [kind, store])
       React.useEffect(() => {
-        if (kind === 'right' && wasRunning.current && !running && view?.wantsAcceleration) store.reload()
-        wasRunning.current = running
+        if (kind === 'right' && !running && runningStore.current === store) store.turnEnded()
+        runningStore.current = running ? store : undefined
       }, [kind, store, running])
       const settings = kind === 'settings'
       const pane = kind === 'pane'
@@ -2522,7 +2530,8 @@ exports.CatalogViewGate = CatalogViewGate;
         role: 'img', title: label, 'aria-label': label,
         style: { display: 'flex', flex: 'none', color: T.label, marginInlineEnd: -6 },
       }, speedIcon('bolt', 12)) : null
-      if (tiers.length === 1 && !warning && !retry && (settings || !custom)) return null
+      const canPin = !settings && tiers.length === 1 && view.wantsAcceleration
+      if (tiers.length === 1 && !canPin && !warning && !retry && (settings || !custom)) return null
       const choose = async id => {
         if (state.busy || locked) return
         const current = panel.current
@@ -2537,7 +2546,7 @@ exports.CatalogViewGate = CatalogViewGate;
       const scope = settings ? t('speedScope') : t('speedLocal')
       const reset = t('speedReset') + ' · ' + name(view.defaultSpeed)
       const choices = tiers.map(id => {
-        const checked = view.effective === id
+        const checked = !canPin && view.effective === id
         const info = scope + (id === 'default' ? '' : ' · ' + t('speedCost'))
         return button({ key: id, tip: info, 'aria-label': name(id) + ' · ' + info,
           ...(settings ? { 'aria-pressed': checked } : {
@@ -2558,6 +2567,7 @@ exports.CatalogViewGate = CatalogViewGate;
               : { role: 'switch', 'aria-checked': active, onClick: () => choose(active ? 'default' : 'priority') }),
           }, speedIcon('bolt', 13, active ? 'var(--dsw-alias-state-business-primary)' : T.tertiary),
           name(view.effective), details ? speedIcon('next', 12, T.tertiary) : null)
+            : canPin ? button({ role: 'menuitem', style: { flex: 1 }, onClick: () => choose('default') }, t('speedPinStandard'))
             : custom ? h('span', { style: { flex: 1, fontSize: 13, paddingInline: 8, color: T.secondary } }, name('default')) : null,
           custom ? button({ role: 'menuitem', 'aria-label': reset, tip: reset, onClick: () => choose('follow'),
             style: { width: 34, justifyContent: 'center', color: T.secondary } }, speedIcon('reset', 16)) : null)

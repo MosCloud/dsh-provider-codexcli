@@ -3060,7 +3060,7 @@ await test('R7 real slots: one snapshot, direct save, stale completion and tier 
   const assert = (await import('node:assert/strict')).default
   const slots = new Map(), writes = [], reads = []
   const S = 'default', F = 'priority', U = 'ultrafast'
-  let strings, resolveLate, finishSave, turnView, connection = { id: 1 }
+  let strings, resolveLate, finishSave, turnView, readGate, connection = { id: 1 }
   const listeners = new Set()
   const selection = new Map()
   const face = {
@@ -3068,12 +3068,14 @@ await test('R7 real slots: one snapshot, direct save, stale completion and tier 
       reads.push(sessionId)
       if (sessionId === 'slow') await new Promise(resolve => { resolveLate = resolve })
       const selected = selection.get(sessionId) ?? (sessionId === 'slow' ? F : 'follow')
-      return { ok: true, value: {
+      const effective = selected === 'follow' ? turnView?.defaultSpeed ?? S : selected
+      const value = {
         context: sessionId, revision: writes.length, writable: true, status: 'ready',
         available: sessionId === 'none' ? [S] : sessionId === 'ultra' ? [S, U] : [S, F],
-        effective: selected === 'follow' ? S : selected, selection: selected, defaultSpeed: S,
-        wantsAcceleration: selected === F || selected === U, ...turnView,
-      } }
+        effective, selection: selected, defaultSpeed: S, wantsAcceleration: effective !== S, ...turnView,
+      }
+      if (readGate) await readGate.promise
+      return { ok: true, value }
     },
     async save(request) {
       writes.push(request)
@@ -3182,6 +3184,53 @@ await test('R7 real slots: one snapshot, direct save, stale completion and tier 
     }
     turnView = undefined
     check(true, 'R7 inherited and explicit acceleration: one fallback, automatic recovery, quiet Standard')
+    const focus = () => act(async () => window.dispatchEvent(new Event('focus')))
+    const fast = { defaultSpeed: F }
+    const lost = { available: [S], status: 'unknown', notice: 'unavailable', wantsAcceleration: true }
+    for (const [id, from, to] of [['fallback', fast, lost], ['recovery', lost, fast], ['standard', {}, {}]]) {
+      turnView = from
+      await render(id, false, true)
+      const n = reads.length
+      const stale = readGate = Promise.withResolvers()
+      await focus()
+      turnView = to
+      await render(id)
+      assert.equal(reads.length, n + 1, 'no parallel read at turn end')
+      const fresh = readGate = Promise.withResolvers()
+      await act(async () => stale.resolve())
+      const pending = !get('[role=img],[role=status]')
+      await act(async () => fresh.resolve())
+      readGate = undefined
+      const notices = [...container.querySelectorAll('[role=status]')].map(x => x.textContent)
+      const bolt = !!get('[role=img]')
+      check(pending && reads.length === n + (id === 'standard' ? 1 : 2) && bolt === (to === fast)
+        && (to === lost ? notices.length === 1 && notices[0] === strings.speedFallback : !notices.length),
+        'R7 focus overlaps turn end: ' + id, { pending, reads: reads.length - n, bolt, notices })
+    }
+    for (const source of ['follow', F]) {
+      const id = 'pin-' + source
+      const n = writes.length
+      turnView = { ...lost, selection: source === 'follow' ? 'follow' : null }
+      await render(id)
+      assert.equal(writes.length, n)
+      assert(!get('[role=img]') && !/Fast|Ultrafast/.test(container.innerHTML))
+      const pin = [...container.querySelectorAll('button[role=menuitem]')].find(b => b.textContent.includes('标准'))
+      check(!!pin, 'R7 can explicitly select Standard while unavailable: ' + source)
+      if (!pin) continue
+      turnView = { available: [S], status: 'unknown', notice: 'unavailable' }
+      const before = reads.length
+      await act(async () => pin.click())
+      assert.deepEqual(writes.slice(n), [{ sessionId: id, selection: S, context: id, revision: n }])
+      assert.equal(reads.length, before + 1)
+      assert(!get('[role=img],[role=status]') && get('[role=menuitem]'))
+      turnView = fast
+      await focus()
+      assert.equal(get('[role=switch]').getAttribute('aria-checked'), 'false')
+      await press('[role=menuitem]')
+      assert.equal(writes.at(-1).selection, 'follow')
+      assert(get('[role=img]') && !get('[role=menuitem]'))
+    }
+    turnView = undefined
     const n = reads.length
     state.current = { provider: 'other', model: 'test' }
     await render('a')

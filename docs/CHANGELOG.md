@@ -13,7 +13,10 @@
   speeds may use more credits.
 - **Keep the same thread.** If the chosen speed is unavailable before
   sending, the plugin requests Standard and tells you. A rejected request
-  isn't automatically resent.
+  isn't automatically resent. You can keep just this session on Standard
+  while acceleration is unavailable.
+- **Fixed a stale speed indicator.** Returning to the window as a request
+  ends no longer leaves the wrong lightning mark or fallback notice.
 - **[Upgrading from 0.3.0](DETAIL.md#route-configuration-upgrade)?** Close old
   pages and stop DSH before replacing the plugin. Keep the same route.
   Version 0.3.0 ignores saved speeds if you roll back.

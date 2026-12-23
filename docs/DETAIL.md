@@ -102,7 +102,12 @@ If saving fails or the page can't confirm a change, check again before sending.
 speed can't be confirmed, it requests Standard and shows a notice. It never
 picks a different paid speed. The preference stays saved. After the next
 successful accelerated request, the lightning mark returns and the notice
-clears. A disabled model still needs to be re-enabled or replaced.
+clears, even if you refocused the window as the request finished.
+
+If you chose acceleration but only Standard is available now, choose
+**Use Standard for this session** in the model menu to stay on Standard
+when acceleration returns. This leaves the profile default unchanged.
+A disabled model still needs to be re-enabled or replaced.
 
 **If the service rejects a request**, the plugin doesn't resend it. Check
 the error and any work already done. You can switch to Standard and retry.
