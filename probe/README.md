@@ -107,9 +107,9 @@ offline `agent-route` probe. They run in the same process, not as a new verify s
 <!-- probe-index:start (generated from scripts/lib/verify-plan.mjs; manual refresh: node scripts/check-probe-index.mjs --write) -->
 ## 探针索引（单源生成）
 
-清单源 `scripts/lib/verify-plan.mjs`：**38 项原始职责／41 个调度条目**（offline 34、host 3、cli 2、live 2）。下面的默认/独立分类由当前步骤清单与磁盘文件自动核对；本区由独立只读命令 `node scripts/check-probe-index.mjs` 校验（未接入 verify），仅人工执行 `--write` 更新。
+清单源 `scripts/lib/verify-plan.mjs`：**38 项原始职责／42 个调度条目**（offline 35、host 3、cli 2、live 2）。下面的默认/独立分类由当前步骤清单与磁盘文件自动核对；本区由独立只读命令 `node scripts/check-probe-index.mjs` 校验（未接入 verify），仅人工执行 `--write` 更新。
 
-### 默认 verify 调度（27 个调度步骤，分布在 26 个探针文件）
+### 默认 verify 调度（28 个调度步骤，分布在 27 个探针文件）
 
 - `p0-lost-frame-check.mjs` — lost-frame [offline] 可运行 deps=build
 - `i0-empty-config-check.mjs` — empty-config [offline] 可运行 deps=build
@@ -130,6 +130,7 @@ offline `agent-route` probe. They run in the same process, not as a new verify s
 - `v011-display-lifecycle-check.mjs` — display-lifecycle [offline] 可运行 deps=build,version-offline
 - `e0-model-policy-check.mjs` — model-policy [cli] BLOCKED（Step 25 must first add hard RPC whitelist + independent temporary CODEX_HOME for e0; not executed in 4b） deps=version-cli
 - `f0-turn-input-check.mjs` — turn-input [offline] 可运行 deps=build,version-offline
+- `v033-image-dispatch-check.mjs` — image-dispatch [offline] 可运行 deps=build,version-offline
 - `9c-resume-binding-check.mjs` — resume-binding [offline] 可运行 deps=build,version-offline
 - `9d-binding-persistence-check.mjs` — binding-persistence [offline] 可运行 deps=build,version-offline
 - `9e-session-surface-check.mjs` — session-surface [offline] 可运行 deps=build,version-offline

@@ -35,6 +35,7 @@ export const PRODUCTION_STEPS = Object.freeze([
   spec('version-cli', 'version guard (cli)', 'scripts/check-versions.mjs', 'cli', { extraArgs: ['--cli'], requires: ['version-offline'] }),
   spec('model-policy', 'model policy check', 'probe/scripts/e0-model-policy-check.mjs', 'cli', { blocked: 'Step 25 must first add hard RPC whitelist + independent temporary CODEX_HOME for e0; not executed in 4b', requires: ['version-cli'] }),
   spec('turn-input', 'turn input check', 'probe/scripts/f0-turn-input-check.mjs', 'offline', { requires: LIB_DEPS }),
+  spec('image-dispatch', 'v0.3.3 image dispatch check', 'probe/scripts/v033-image-dispatch-check.mjs', 'offline', { requires: LIB_DEPS }),
   spec('resume-binding', 'resume binding check', 'probe/scripts/9c-resume-binding-check.mjs', 'offline', { requires: LIB_DEPS }),
   spec('binding-persistence', 'binding persistence check', 'probe/scripts/9d-binding-persistence-check.mjs', 'offline', { requires: LIB_DEPS }),
   spec('session-surface', 'session surface check', 'probe/scripts/9e-session-surface-check.mjs', 'offline', { requires: LIB_DEPS }),

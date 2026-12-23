@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.3.3 — Personal evaluation build
+
+**For one user switching versions with DSH stopped. This is not a public release.**
+
+- **Send images to vision-capable models.** In a main session or a child
+  session that accepts follow-ups, paste an image or choose **File**. You can
+  send images alone, with text, several images at once, or the same image more
+  than once. Previews keep their order and can be removed before sending.
+  Image input is offered only for models whose Codex CLI list explicitly
+  declares image support while attachments are readable. Missing or
+  conflicting capability information is treated as text-only.
+- **Continue and rebuild.** A reusable thread receives only the new message;
+  a text-only follow-up doesn't reread or resend earlier images. If you switch
+  to a text-only model, you can keep chatting with text while DSH replaces old
+  images with omission notes. Switching back restores images that remain valid
+  in the current history. After a restart, a verified thread is reused;
+  otherwise a new thread is built from the current valid history and its valid
+  images are resent in order. Omitted or offloaded images aren't reconstructed.
+- **Fail clearly.** A text-only model shows DSH's unsupported-image notice and
+  keeps your draft. An unreadable or invalid image, loss of capability or
+  cancellation before sending produces no turn and doesn't advance the thread
+  binding. Ordinary files are still sent as references or notes.
+
 ## 0.3.2 — Personal evaluation build
 
 **For one user switching versions with DSH stopped. This is not a public release.**

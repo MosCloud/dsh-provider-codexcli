@@ -10,8 +10,10 @@
  * @module dsh-provider-codexcli/request-projection
  */
 
+import { textOnlyImageText } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
 import { projectedHistoryDigest } from './bindings.ts'
+import type { ProjectedDigestImagePart, ProjectedDigestPart } from './bindings.ts'
 import type { readTasks } from './delegation-task.ts'
 
 export const PROJECTION_POLICY_VERSION = 1
@@ -34,9 +36,18 @@ export interface ProjectionContext {
 }
 
 export type ProjectedMessage =
-  | { readonly role: 'user'; readonly text: string; readonly sourceKind?: string; readonly actionable: boolean }
+  | {
+      readonly role: 'user'
+      readonly text: string
+      readonly parts?: readonly ProjectedPart[]
+      readonly sourceKind?: string
+      readonly actionable: boolean
+    }
   | { readonly role: 'assistant'; readonly text: string }
   | { readonly role: 'tool'; readonly text: string; readonly toolCallId: string; readonly isError: boolean }
+
+/** Ordered projection content retained for native transport in the next stage. */
+export type ProjectedPart = ProjectedDigestPart
 
 export interface ProjectedHistory {
   readonly baseInstructions: string
@@ -305,6 +316,100 @@ function textBlockValue(block: unknown): string | undefined {
   return entry?.type === 'text' && typeof entry.text === 'string' ? entry.text : undefined
 }
 
+const PROJECTED_IMAGE_MEDIA_TYPES: ReadonlySet<string> = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+])
+const IMAGE_ATTACHMENT_ID = /^sha256:[0-9a-f]{64}$/
+
+function hasImageBlock(content: readonly unknown[]): boolean {
+  return content.some(block => record(block)?.type === 'image')
+}
+
+function invalidImageReference(scope: string, reason: string): never {
+  throw new ProjectionError(`codex-cli: ${scope} carries an invalid image attachment reference: ${reason}`)
+}
+
+function isPositiveSafeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+}
+
+function parseProjectedImage(entry: Record<string, unknown>, scope: string): ProjectedDigestImagePart {
+  const attachment = record(entry.attachment)
+  if (attachment === undefined) invalidImageReference(scope, 'attachment is missing')
+  const attachmentId = attachment.attachmentId
+  if (typeof attachmentId !== 'string' || !IMAGE_ATTACHMENT_ID.test(attachmentId)) {
+    invalidImageReference(scope, 'attachmentId must be sha256:<64 lowercase hex>')
+  }
+  const mediaType = attachment.mediaType
+  if (typeof mediaType !== 'string' || !PROJECTED_IMAGE_MEDIA_TYPES.has(mediaType)) {
+    invalidImageReference(scope, 'mediaType is unsupported')
+  }
+  const { width, height, bytes } = attachment
+  if (!isPositiveSafeInteger(width)) invalidImageReference(scope, 'width must be a positive safe integer')
+  if (!isPositiveSafeInteger(height)) invalidImageReference(scope, 'height must be a positive safe integer')
+  if (!isPositiveSafeInteger(bytes)) invalidImageReference(scope, 'bytes must be a positive safe integer')
+  if (entry.offloaded !== undefined && entry.offloaded !== true) {
+    invalidImageReference(scope, 'offloaded must be absent or true')
+  }
+  return {
+    type: 'image',
+    attachmentId,
+    mediaType,
+    width,
+    height,
+    bytes,
+    ...entry.offloaded === true ? { offloaded: true } : {},
+  }
+}
+
+/**
+ * Validate and detach one user message's ordered text/image projection.
+ * Only stable identity and geometry are retained: display names, source paths,
+ * encoded bytes, and Data URLs never enter projection or history digests.
+ */
+function projectUserParts(content: readonly unknown[]): ProjectedPart[] {
+  const parts: ProjectedPart[] = []
+  for (const block of content) {
+    const entry = record(block)
+    if (entry === undefined) continue
+    if (entry.type === 'text') {
+      if (typeof entry.text === 'string' && entry.text.length > 0) {
+        parts.push({ type: 'text', text: entry.text })
+      }
+      continue
+    }
+    if (entry.type !== 'image') continue
+    parts.push(parseProjectedImage(entry, 'a user message'))
+  }
+  return parts
+}
+
+/** Tool results never send images natively; reuse the host's existing text-only omission marker. */
+function projectToolText(content: readonly unknown[]): string {
+  const parts: string[] = []
+  for (const block of content) {
+    const entry = record(block)
+    if (entry === undefined) continue
+    if (entry.type === 'text') {
+      if (typeof entry.text === 'string') parts.push(entry.text)
+      continue
+    }
+    if (entry.type !== 'image') continue
+    const image = parseProjectedImage(entry, 'a tool result')
+    parts.push(textOnlyImageText({
+      attachmentId: image.attachmentId as Parameters<typeof textOnlyImageText>[0]['attachmentId'],
+      mediaType: image.mediaType as Parameters<typeof textOnlyImageText>[0]['mediaType'],
+      width: image.width,
+      height: image.height,
+      bytes: image.bytes,
+    }))
+  }
+  return parts.join('\n')
+}
+
 function textOfContent(content: readonly unknown[]): string {
   const parts: string[] = []
   for (const block of content) {
@@ -531,6 +636,9 @@ export function projectChatRequest(
     const role = roleOf(message)
     const content = contentOf(message)
     if (content === undefined) throw new ProjectionError('codex-cli: a message carries invalid content blocks')
+    if (role !== 'user' && role !== 'tool' && hasImageBlock(content)) {
+      throw new ProjectionError('codex-cli: image content is only supported in user messages')
+    }
     if (role === 'system') {
       const source = sourceOf(message)
       const parsed = source?.kind === 'system-prompt' && Array.isArray(source.sections)
@@ -577,11 +685,16 @@ export function projectChatRequest(
 
     seenConversation = true
     if (role === 'user') {
-      if (!hasNonemptyUserText(content)) {
-        throw new ProjectionError('codex-cli: a user message with no text is not supported on this route; this route sends text only and refuses to drop it')
-      }
       const source = sourceOf(message)
       const kind = typeof source?.kind === 'string' ? source.kind : undefined
+      const hasImages = hasImageBlock(content)
+      const imageParts = hasImages ? projectUserParts(content) : undefined
+      if (hasImages && kind !== undefined && PASSIVE_USER_SOURCES.has(kind)) {
+        throw new ProjectionError('codex-cli: image content is only supported in ordinary user messages')
+      }
+      if (!hasNonemptyUserText(content) && !hasImages) {
+        throw new ProjectionError('codex-cli: a user message with no text or image is not supported on this route; refusing to send empty content')
+      }
       const text = textOfContent(content)
       if (kind === 'runtime-context') {
         if (source?.form === 'snapshot' && Array.isArray(source.sections)) {
@@ -627,9 +740,16 @@ export function projectChatRequest(
       const actionable = kind === undefined || !PASSIVE_USER_SOURCES.has(kind)
       const notification = context.route === 'unified' && context.sessionRole === 'ordinary'
         && source && (kind === 'agent-message' || kind === 'subagent-settled')
+      const projectedText = notification ? context.tasks?.annotate(record(message)?.id, source, text) ?? text : text
+      let projectedParts = imageParts
+      if (projectedParts !== undefined && notification && projectedText !== text && projectedText.endsWith(text)) {
+        const prefix = projectedText.slice(0, projectedText.length - text.length)
+        if (prefix.length > 0) projectedParts = [{ type: 'text', text: prefix }, ...projectedParts]
+      }
       messages.push({
         role: 'user',
-        text: notification ? context.tasks?.annotate(record(message)?.id, source, text) ?? text : text,
+        text: projectedText,
+        ...projectedParts === undefined ? {} : { parts: projectedParts },
         ...kind === undefined ? {} : { sourceKind: kind },
         actionable,
       })
@@ -651,7 +771,7 @@ export function projectChatRequest(
       }
       messages.push({
         role: 'tool',
-        text: textOfContent(content),
+        text: projectToolText(content),
         toolCallId,
         isError: entry?.isError === true,
       })
@@ -792,6 +912,9 @@ export function projectAuxiliaryRequest(options: GenerateOptions): AuxiliaryRequ
     const role = roleOf(message)
     const content = contentOf(message)
     if (content === undefined) throw new ProjectionError('codex-cli: a message carries invalid content blocks')
+    if (hasImageBlock(content)) {
+      throw new ProjectionError('codex-cli: image content is not supported in auxiliary requests and will not be dropped')
+    }
     if (role === 'system') {
       if (seenConversation) {
         throw new ProjectionError('codex-cli: system messages after the leading system block are not supported on this route')
@@ -804,7 +927,7 @@ export function projectAuxiliaryRequest(options: GenerateOptions): AuxiliaryRequ
     const text = textOfContent(content)
     if (role === 'user') {
       if (!hasNonemptyUserText(content)) {
-        throw new ProjectionError('codex-cli: a user message with no text is not supported on this route; this route sends text only and refuses to drop it')
+        throw new ProjectionError('codex-cli: a user message with no text or image is not supported on this route; refusing to send empty content')
       }
       lines.push(`User: ${text}`)
       continue

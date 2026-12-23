@@ -1971,7 +1971,7 @@ exports.CatalogViewGate = CatalogViewGate;
     /** The row id this bundle's patch declares; the Host keys its settings entry by it. */
     const ROW_ID = 'llm-codex-cli'
     // @sync package.json version
-    const PLUGIN_VERSION = '0.3.2'
+    const PLUGIN_VERSION = '0.3.3'
 
     const zh = {
       speedTitle: '回答速度', speedDefault: '默认速度', speedStandard: '标准',

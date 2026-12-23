@@ -66,9 +66,25 @@ function speedTiers(raw: unknown): string[] {
 export interface CatalogEntry {
   readonly serviceTiers?: readonly string[]
   readonly info: LlmModelInfo
+  /** Wire model/list explicitly declared image input; runtime availability is applied by current(). */
+  readonly declaredImage: boolean
   readonly contextWindow: number | undefined
   readonly efforts: readonly { readonly id: ReasoningEffortId; readonly name: string }[]
   readonly defaultEffort: ReasoningEffortId | undefined
+}
+
+/** Extract the only request modalities this route can serve from a wire declaration. */
+function declaredInputModalities(raw: unknown): {
+  readonly valid: boolean
+  readonly image: boolean
+  readonly key: string | null
+} {
+  if (raw === undefined) return { valid: true, image: false, key: null }
+  if (!Array.isArray(raw) || raw.some(value => typeof value !== 'string')) {
+    return { valid: false, image: false, key: 'invalid' }
+  }
+  const known = [...new Set(raw.filter((value): value is string => value === 'text' || value === 'image' || value === 'audio'))].sort()
+  return { valid: true, image: known.includes('image'), key: known.join(',') }
 }
 
 /** Filesystem half of the catalog, re-read on TTL expiry. */
@@ -116,9 +132,8 @@ function project(model: WireModel, contextWindow: number | undefined): CatalogEn
     && efforts.some(effort => effort.id === model.defaultReasoningEffort)
     ? brandString<ReasoningEffortId>(model.defaultReasoningEffort)
     : undefined
-  const modalities = (model.inputModalities ?? []).filter(
-    (m): m is 'text' | 'image' | 'audio' => m === 'text' || m === 'image' || m === 'audio',
-  )
+  const declared = declaredInputModalities(model.inputModalities)
+  const inputModalities: readonly ('text' | 'image')[] = declared.image ? ['text', 'image'] : ['text']
   return {
     info: {
       provider: '',
@@ -127,12 +142,9 @@ function project(model: WireModel, contextWindow: number | undefined): CatalogEn
       ...typeof model.description === 'string' && model.description.length > 0
         ? { description: model.description }
         : {},
-      // Text only, whatever the CLI reports for the model: this route's turn input
-      // is a single text block (`startTurn`), so advertising an image modality
-      // would stop request assembly from replacing images with placeholder text
-      // and the bytes would be dropped in silence.
-      inputModalities: ['text'],
+      inputModalities,
     },
+    declaredImage: declared.image,
     contextWindow,
     efforts,
     defaultEffort,
@@ -193,6 +205,8 @@ export interface ModelCatalogOptions {
   readonly sharedBudgetMs?: () => number
   readonly defaultWaitMs?: () => number
   readonly readContextWindows?: () => Promise<Map<string, number>>
+  /** Whether this plugin can currently read and dispatch native images. */
+  readonly imageTransportAvailable?: () => boolean
 }
 
 const isCatalogSource = (value: unknown): value is CatalogSource =>
@@ -237,6 +251,8 @@ export class ModelCatalog {
   private lastCompleteAfterRefresh = false
   private lastAttemptCompleted = false
   private lastSawRows = false
+  private textOnlyEntries: readonly CatalogEntry[] | undefined
+  private textOnlySource: readonly CatalogEntry[] | undefined
 
   constructor(
     private readonly sourceArg: () => CodexAppServer | undefined | CatalogSource,
@@ -281,7 +297,18 @@ export class ModelCatalog {
 
   /** Last known catalog for ordinary selector compatibility (never from an old source). */
   current(): readonly CatalogEntry[] {
-    return this.sourceMatchesLast() ? this.entries : []
+    if (!this.sourceMatchesLast()) return []
+    if (!this.entries.some(entry => entry.declaredImage)) return this.entries
+    let available = false
+    try { available = this.options.imageTransportAvailable?.() === true } catch { available = false }
+    if (available) return this.entries
+    if (this.textOnlySource !== this.entries) {
+      this.textOnlySource = this.entries
+      this.textOnlyEntries = this.entries.map(entry => entry.declaredImage
+        ? { ...entry, info: { ...entry.info, inputModalities: ['text'] } }
+        : entry)
+    }
+    return this.textOnlyEntries!
   }
 
   /** Make sure a snapshot exists before it is served; caller wait is bounded. */
@@ -525,6 +552,7 @@ export class ModelCatalog {
       let sawRows = false
       if (rows.length > 0) sawRows = true
       const byId = new Map<string, WireRowMeta>()
+      const degradedIds = new Set<string>()
       let rowsValid = true
       let conflict = false
       for (const row of rows) {
@@ -549,14 +577,22 @@ export class ModelCatalog {
         } else {
           complete = false; rowValid = false
         }
+        const declared = declaredInputModalities(row.inputModalities)
+        if (!declared.valid) { complete = false; rowValid = false }
         const name = typeof row.displayName === 'string' && row.displayName.length > 0 ? row.displayName : id
-        const signature = JSON.stringify({ hidden, name, efforts: efforts.map(e => String(e.id)), defaultEffort: defaultEffort === undefined ? '' : String(defaultEffort) })
+        const signature = JSON.stringify({
+          hidden, name, efforts: efforts.map(e => String(e.id)),
+          defaultEffort: defaultEffort === undefined ? '' : String(defaultEffort),
+          modalities: declared.key,
+        })
+        const inputModalities: readonly ('text' | 'image')[] = declared.image ? ['text', 'image'] : ['text']
         const entry: CatalogEntry | undefined = hidden ? undefined : {
           info: {
             provider: '', id, name,
             ...typeof row.description === 'string' && row.description.length > 0 ? { description: row.description } : {},
-            inputModalities: ['text'],
+            inputModalities,
           },
+          declaredImage: declared.image,
           serviceTiers: speedTiers(row.serviceTiers),
           contextWindow: windows.get(id),
           efforts,
@@ -564,12 +600,16 @@ export class ModelCatalog {
         }
         const prior = byId.get(id)
         if (prior !== undefined) {
-          if (prior.signature !== signature || prior.hidden !== hidden) conflict = true
+          if (prior.signature !== signature || prior.hidden !== hidden) {
+            conflict = true
+            degradedIds.add(id)
+          }
           if (prior.entry && prior.entry.serviceTiers?.join() !== entry?.serviceTiers?.join()) {
             byId.set(id, { ...prior, entry: { ...prior.entry, serviceTiers: [] } })
           }
           continue
         }
+        if (!rowValid) degradedIds.add(id)
         byId.set(id, { entry, hidden, valid: rowValid, signature })
         if (!rowValid) rowsValid = false
       }
@@ -577,12 +617,15 @@ export class ModelCatalog {
       const visibleRows: CatalogSnapshotRow[] = []
       for (const meta of byId.values()) {
         if (meta.entry === undefined) continue
-        visibleEntries.push(meta.entry)
+        const entry = degradedIds.has(meta.entry.info.id) && meta.entry.declaredImage
+          ? { ...meta.entry, declaredImage: false, info: { ...meta.entry.info, inputModalities: ['text'] as const } }
+          : meta.entry
+        visibleEntries.push(entry)
         visibleRows.push({
-          id: meta.entry.info.id,
-          name: meta.entry.info.name,
-          efforts: meta.entry.efforts.map(e => String(e.id)),
-          defaultEffort: meta.entry.defaultEffort === undefined ? '' : String(meta.entry.defaultEffort),
+          id: entry.info.id,
+          name: entry.info.name,
+          efforts: entry.efforts.map(e => String(e.id)),
+          defaultEffort: entry.defaultEffort === undefined ? '' : String(entry.defaultEffort),
         })
       }
       if (conflict) complete = false

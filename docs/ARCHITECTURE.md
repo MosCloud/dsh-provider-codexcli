@@ -39,12 +39,15 @@ src/speed.ts        内置速度候选、Owner 读写和单次执行前的资格
 src/speed-target.ts 真实选型与会话归属；已卸载子会话只读可续聊投影和父目录
 src/speed-store.ts  profile 私有的默认与会话意图、原子条件写入和主体摘要
 src/index.ts        Bundle 入口：注册 model route/adapter、解析配置、共享 durable store/
-                    coordinator/placement manager 与进程/目录生命周期；对外发布设置与连接状态
+                    coordinator/placement manager 与进程/目录生命周期；对外发布设置与连接状态；
+                    读取宿主 attachments 服务，并仅为自有路由注册投影前新图检查
 src/adapter.ts      CodexChatAdapter（LlmAdapter）：模型路由、历史快照/摘要、
                     文件策略与 cwd 解析、线程绑定/重建/辅助隔离、turn 流式、取消/超时、usage；
-                    每个普通请求读取一次可选的第三方 profile 注入开关快照
+                    每个普通请求读取一次可选的第三方 profile 注入开关快照；图片在 bindThread
+                    实际状态确定后单次准备，readImage 校验字节/媒体类型→去重 image.url，失败/取消不派发
 src/request-projection.ts 无 RPC 的请求投影：system/route/subagent 契约、可选第三方 profile
-                    精确过滤、runtime/time 动态分区、输入分类与 TurnEnvironment 文案，输出 v3 语义 frontier
+                    精确过滤、runtime/time 动态分区、输入分类与 TurnEnvironment 文案；用户图文 parts
+                    保序进入 v3 语义 frontier，历史工具图转纯文本标记
 src/route-migration.ts 版本化内置表（v4 合并 v1/v2/v3 出厂表）、原始/有效配置判定、
                     写前版本与归属复核、写后回读和冲突处理
 src/binding-store.ts 绑定+placement ledger 的原子存储、per-session CAS、journal/Durable ack、
@@ -63,7 +66,8 @@ src/agent-activity-remote.ts TypertRemoteService `codexCliAgentActivity/readTurn
                     resource 授权；只等待当前会话已排队的写入，无 store 返回 unavailable
 src/appserver.ts    单个长驻 codex app-server 子进程：启动参数、JSON-RPC 帧/请求关联、
                     反向请求默认拒绝、detached 请求终态观察、超时/退出清理
-src/catalog.ts      将 codex model/list + 本机 models_cache.json 映射为 DSH 模型/推理档位；source/
+src/catalog.ts      将 codex model/list + 本机 models_cache.json 映射为 DSH 模型/推理档位；按显式
+                    inputModalities 与当前附件可用性开放图片能力，缺失/冲突不开放；source/
                     sourceEpoch/snapshotGeneration 绑定、同源在途合并、只读 CatalogSnapshot
                     （status/complete/fresh/routes/visibleRows/fixed failure，不暴露路径/游标）
 src/settings-controller.ts  纯设置状态机：单一串行写仲裁、意图 generation/baseline、乐观字段、catalogSets(V/E/C) 与 catalog proof 重校验、
@@ -94,15 +98,19 @@ cordis.patch.yml    默认 codex-cli、codex-agent 预设（native registry allo
 
 ```text
 DSH Agent loop
+  └─ llm/stream（自有路由）检查未处理新用户图片：附件不可用或模型不接受图片时，在宿主纯文本投影前拒绝
   └─ CodexChatAdapter.stream(options)
        ├─ raw 快照/preflight → projectChatRequest：投影 base/messages、动态 runtime/time、
-       │                          v3 语义 frontier（messageCount + digest）
+       │                          v3 语义 frontier（messageCount + digest，含用户图文 parts）
        ├─ classifyTurnInput 在做任何 RPC 前拒绝 reminder-only/no-content
        ├─ 解析当前 surface；sessionId 存在时等待 bindingsReady/同步 coordinator，
        │  查/恢复持久化 v2 binding，并校验/重建 Codex thread（raw assistant 原始块匹配）
+       ├─ bindThread 返回实际恢复/换代状态后只算一次 turnPlan：可复用线程只取 fresh，
+       │  重建取当前有效历史；仅对确实要派发的用户图片调用 readImage，按 attachmentId 去重复用
+       │  编码后的 Data URL；派发前复核能力、附件和目录来源，失败/取消不 turn/start、不推进绑定
        ├─ thread/start：projected baseInstructions、model、cwd、runtimeWorkspaceRoots、
        │               sandbox、approvalPolicy:'never'、serviceTier；不带 dynamicTools
-       ├─ turn/start：TurnEnvironment + 当轮动态 runtime/time + fresh/完整 projected transcript，
+       ├─ turn/start：TurnEnvironment + 当轮动态 runtime/time + fresh/完整 projected transcript（原生 image.url 按原位穿插），
        │              model、cwd、sandboxPolicy、effort
        ├─ 消费 Codex 通知：agentMessage delta、token usage、turn completed 等
        ├─ Work/Agent 共用 AgentAnswerCollector（itemId/started phase/delta/completed/空completed；full 终态 items 快照按 itemId/phase 合并、summary/notLoaded 不作权威、冲突 MALFORMED_RESPONSE）
@@ -137,6 +145,12 @@ DSH Agent loop
   SubagentContract 进入 base。当前 cwd/文件策略/网络限制只进入 `turn/start.input` 的 TurnEnvironment；
   runtime/time 只在有效变化时按 raw 边界交付，重建只带最新有效状态，均不进入 v3 digest。
   只有提醒而无新任务的尾部在任何 server/RPC 前被拒绝；畸形快照成为状态屏障并强制安全重建。
+- **图片能力与原生派发**：目录只对 `model/list` 明确声明 `image` 且当前可读附件的模型开放图片，
+  同 ID 模态缺失/冲突收紧为纯文本；`listModels`/`resolveModel` 与派发前校验一致。模型支持时，
+  适配器用宿主 `readImage(ref, signal)` 的校验后字节和实际媒体类型构造内联 `image.url`，不传本机路径、
+  不落临时文件；同一请求内按 `attachmentId` 复用编码，按 projection 的原顺序输出。可复用线程只发
+  fresh，重建才重放当前有效历史中的图片；`offloaded` 的旧图不读字节，沿用宿主省略文字。
+  任何应发图片读取失败、能力不再支持或取消，整批在 `turn/start` 前失败，不推进成功绑定。
 - **并发与辅助隔离**：同一 session 的普通带 `sessionId` turn 由共享 gate 串行；辅助 purpose
   （无论是否携带 `sessionId`）与 sessionless 调用始终使用独立 ephemeral thread，不占 binding、
   pool、session gate 或 placement，也不参与分组；辅助 purpose 取消/超时按所有权 interrupt 而不
@@ -211,7 +225,7 @@ DSH Agent loop
 
 ## 4. 当前边界
 
-- 只支持文本输入；图片/普通文件不向模型发送原生字节。目录已知型号声明 text-only，宿主把图片换成省略标记、文件换成句柄文本（可解析时含只读路径，否则说明不可读）；纯附件经占位后可能作为文本发送。未知/手工 Work 型号尚缺模态声明（混合消息丢图、纯图拒绝），08b 统一与产品确认仍待定。
+- 图片只在模型明确声明支持且 DSH 附件可读时作为原生图片输入发送，支持主会话与可续聊子会话的纯图、图文混排、多图、重复图及移除。文本模型或模态缺失/冲突时不开放图片：新增图片由宿主/插件在投影或派发前拒绝并保留草稿，不静默降级；旧图在纯文本模型下由宿主换成省略说明，仍可纯文字续聊，切回支持图片的模型时按当前有效历史恢复。普通文件仍不发送原始字节，只以文件引用或文字说明处理；辅助请求含图片拒绝。宿主已省略/卸载的旧图不补回，历史恢复与重建只使用当前有效历史。图片不写入插件绑定、设置或活动摘要。
 - CLI 协议不提供采样参数（`temperature`/`top_p`/`max_tokens`/`stop`）；推理内容不透传。
 - 原生工具执行不受 DSH 审批/日志管理；`danger-full-access` 包含 `~/.codex/auth.json`。
 - DSH 的 `options.tools` 当前不发送给 Codex，但 DSH UI/上下文估算仍会记录并统计这些工具定义。
@@ -247,7 +261,7 @@ DSH Agent loop
 
 ## 5. 验证与证据
 
-`scripts/verify.mjs` 是分层交付门禁，保留 38 项职责映射（35 子命令 + 3 尾检），其中 `version guard` 拆成 offline/host/cli、新增 host fake g0 责任。`--offline` 只跑离线层；`--host` 加隔离宿主/假 CLI；`--cli` 加可硬阻断推理的真实 CLI 检查（当前 e0 显式 BLOCKED）；`--live/--full` 需显式 `--authorized-by`/`--budget-turns`，真实 live/full 在 Step 29 共同选型门前仍明确 BLOCKED；裸/仅 quiet/未知/冲突参数退出 2 零子进程。脚本静态导入仅 Node 内置模块，重依赖执行时动态加载。当前不宣称完整 verify 通过：
+`scripts/verify.mjs` 是分层交付门禁，保留 38 项原始职责映射（35 子命令 + 3 尾检），其中 `version guard` 拆成 offline/host/cli，另含 host fake g0 责任与 0.3.3 的 image-dispatch 离线步骤。`--offline` 只跑离线层；`--host` 加隔离宿主/假 CLI；`--cli` 加可硬阻断推理的真实 CLI 检查（当前 e0 显式 BLOCKED）；`--live/--full` 需显式 `--authorized-by`/`--budget-turns`，真实 live/full 在 Step 29 共同选型门前仍明确 BLOCKED；裸/仅 quiet/未知/冲突参数退出 2 零子进程。脚本静态导入仅 Node 内置模块，重依赖执行时动态加载。当前不宣称完整 verify 通过：
 
 - 源码类型检查与构建、`lib/` 与源码一致性；
 - DSH 版本/声明/tarball 兼容基线（`compat/`、`verified-compat.json`）；
@@ -261,7 +275,11 @@ DSH Agent loop
 - `v020-agent-route-check.mjs` 导入统一路由、专用委派与显式命令的 `v030-*` 探针及
   `v031-speed-check.mjs`。速度菜单、失效提示和恢复由 `v023-ui-react-check.mjs` 覆盖。
   设置页独立探针覆盖控制器、事件、目录刷新与客户端桥接；离线门禁直接运行真实 ReactDOM/jsdom
-  的 Flat Ledger 交互、双标签设置集成和目录刷新代际检查。d0 源级烟测不能替代真实交互；
+ 的 Flat Ledger 交互、双标签设置集成和目录刷新代际检查。d0 源级烟测不能替代真实交互；
+- `v033-image-dispatch-check.mjs` 在离线层覆盖显式模态与附件可用性、同 ID 模态冲突两种顺序、
+  原生 `turn/start.input` 顺序与字节/媒体类型、重复图复用、A→文字→B 续聊、冷恢复复用与失效重建、
+  读图失败/取消不推进绑定、投影前排队新图拒绝及辅助请求限制；隔离 DSH Desktop/npm rc.4 宿主与
+  真实 Chrome 验证输入框粘贴、原生文件选择、移除、文字追问、纯文本模型提示和子会话发送；
 - `v024-package-gate-check.mjs` 独立校验实际包与错误变体。`v024-package-host-smoke.mjs`
   另需显式提供 `V024_TGZ`，通过隔离宿主安装该包，核对统一目录、专用工具、续聊与回传；
 - 假/真实 CLI 冒烟、模型策略、会话输入、绑定恢复/持久化、策略应用、RPC deadline；

@@ -243,9 +243,9 @@ function makeAdapter(server, idleTimeoutMs = 2_000, extraRuntime = {}) {
 }
 
 /** Drain one turn and report how it ended; a rejected turn throws. */
-async function turn(adapter, messages, sessionId) {
+async function turn(adapter, messages, sessionId, extra = {}) {
   let reason
-  for await (const chunk of adapter.stream({ model: 'gpt-6.3-astra', messages, sessionId })) {
+  for await (const chunk of adapter.stream({ model: 'gpt-6.3-astra', messages, sessionId, ...extra })) {
     if (chunk.type === 'finish') reason = chunk.reason
   }
   return reason?.kind
@@ -348,8 +348,8 @@ try {
 }
 check(noUserError?.code === 'INVALID_REQUEST', 'no user message is refused', `-> ${noUserError?.code ?? 'no error'}`)
 
-// 10. A user message with no text (an image, a file) is refused: answering "."
-//     would ask a question nobody wrote and drop the attachment in silence.
+// 10. A malformed image reference is refused. The old malformed fixture must stay
+//     rejected even after valid host references become projectable.
 const attachmentOnly = makeAdapter(server)
 let attachmentError
 try {
@@ -357,8 +357,90 @@ try {
 } catch (error) {
   attachmentError = error
 }
-check(attachmentError?.code === 'INVALID_REQUEST' && /text only/.test(String(attachmentError?.message)),
-  'an attachment-only message is refused', `-> ${attachmentError?.code ?? 'no error'}`)
+check(attachmentError?.code === 'INVALID_REQUEST' && /invalid image attachment reference/.test(String(attachmentError?.message)),
+  'a malformed image attachment is refused', `-> ${attachmentError?.code ?? 'no error'}`)
+
+// 10a. Valid host image references need an attachment reader and image capability.
+//      Without one, pure-image, mixed, and historical user-image requests fail before turn/start.
+//      A fresh candidate thread may already be opened before the historical rebuild is planned.
+const legalImage = (hex = '1'.repeat(64)) => ({
+  attachmentId: `sha256:${hex}`,
+  mediaType: 'image/png',
+  width: 320,
+  height: 180,
+  bytes: 3427,
+})
+for (const [label, messages] of [
+  ['pure image', [{ role: 'user', content: [{ type: 'image', attachment: legalImage() }] }]],
+  ['mixed image and text', [{ role: 'user', content: [{ type: 'image', attachment: legalImage() }, { type: 'text', text: 'what is this?' }] }]],
+  ['historical image with text follow-up', [
+    { role: 'user', content: [{ type: 'image', attachment: legalImage() }] },
+    { role: 'assistant', content: [{ type: 'text', text: 'seen' }] },
+    { role: 'user', content: [{ type: 'text', text: 'follow-up' }] },
+  ]],
+]) {
+  const probeAdapter = makeAdapter(server)
+  const turnsBefore = server.turns.length
+  let imageError
+  try {
+    await turn(probeAdapter, messages, `session-3-${label.replaceAll(' ', '-')}`)
+  } catch (error) {
+    imageError = error
+  }
+  check(imageError?.code === 'INVALID_REQUEST' && /image attachments are unavailable/.test(String(imageError?.message))
+    && server.turns.length === turnsBefore && Object.keys(probeAdapter.exportBindings()).length === 0,
+  `the route withholds ${label} turn and binding without a reader`, `-> ${imageError?.code ?? 'no error'}, turns ${turnsBefore}->${server.turns.length}`)
+}
+
+// 10a-tool. Historical tool results may contain images (for example document_render).
+//           They are omitted as text markers and must not block a pure-text follow-up.
+{
+  const probeAdapter = makeAdapter(server)
+  let toolReason
+  let toolFailure
+  try {
+    toolReason = await turn(probeAdapter, [
+      user('render the document'),
+      {
+        role: 'tool', toolCallId: 'call-doc-ok', isError: false,
+        content: [
+          { type: 'text', text: 'Rendered 1 image of /doc/example.pdf (1 in the document) at 144 DPI with local renderer.' },
+          { type: 'text', text: 'Page 1: 320x180 px' },
+          { type: 'image', attachment: legalImage('2'.repeat(64)) },
+        ],
+      },
+      { role: 'assistant', content: [{ type: 'text', text: 'rendered' }] },
+      user('now describe the text'),
+    ], 'session-tool-image')
+  } catch (error) {
+    toolFailure = error
+  }
+  const toolText = last()?.text ?? ''
+  check(toolFailure === undefined && toolReason === 'stop'
+    && toolText.includes('[image omitted because this model accepts text only; attachment sha256:22222222]')
+    && toolText.includes('User: now describe the text'),
+  'tool history image is omitted as a text marker without blocking a text follow-up',
+  `-> ${toolFailure?.code ?? toolReason ?? 'no result'}`)
+}
+
+// 10b. Auxiliary requests with images are refused too, not silently reduced to their text.
+{
+  const probeAdapter = makeAdapter(server)
+  const turnsBefore = server.turns.length
+  let auxiliaryImageError
+  try {
+    await turn(probeAdapter, [{ role: 'user', content: [
+      { type: 'image', attachment: legalImage() },
+      { type: 'text', text: 'title request' },
+    ] }], 'session-3-aux', { purpose: 'session-title' })
+  } catch (error) {
+    auxiliaryImageError = error
+  }
+  check(auxiliaryImageError?.code === 'INVALID_REQUEST'
+    && /not supported in auxiliary requests/.test(String(auxiliaryImageError?.message))
+    && server.turns.length === turnsBefore,
+  'the route refuses images in auxiliary requests before RPC', `-> ${auxiliaryImageError?.code ?? 'no error'}`)
+}
 
 // 11. Without a session id the thread is stateless and gets the flattened history.
 const stateless = makeAdapter(server)

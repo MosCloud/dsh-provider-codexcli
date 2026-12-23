@@ -12,13 +12,14 @@
 
 import type { Speed, SpeedThread } from './speed.ts'
 import {
-  EMPTY_RESPONSE_CODE, LlmAdapter, LlmError, resolveRetryPolicy,
+  EMPTY_RESPONSE_CODE, LlmAdapter, LlmError, offloadedImageText, resolveRetryPolicy,
 } from '@deepseek-ai/dsh-llm'
 import { isAbsolute } from 'node:path'
 import { readTasks } from './delegation-task.ts'
 import type { Session } from '@deepseek-ai/dsh-session'
+import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import type {
-  FinishReason, GenerateOptions, LlmModelInfo, LlmProviderInfo, LlmResolvedModelInfo,
+  FinishReason, GenerateOptions, LlmModelInfo, LlmProviderInfo, LlmResolvedModelInfo, PreparedAdapterCall,
   RequestMessage, StreamChunk, TokenUsage,
 } from '@deepseek-ai/dsh-llm'
 import type { ResolvedRetryPolicy } from '@deepseek-ai/dsh-llm'
@@ -48,6 +49,7 @@ import {
   type InputDisposition,
   type ProjectedChatRequest,
   type ProjectedMessage,
+  type ProjectedPart,
   type SessionRole,
 } from './request-projection.ts'
 import type { SessionCoordinator, SessionLease } from './session-coordinator.ts'
@@ -136,6 +138,14 @@ export const DEFAULT_IDLE_TIMEOUT_MS = 1_800_000
 /** Explicit execution contract for a registered route. */
 export type RouteMode = 'chat' | 'agent'
 
+/** Minimal host attachment read surface used when preparing native image input. */
+export interface RouteImageReader {
+  readImage(ref: ImageAttachmentRef, signal?: AbortSignal): Promise<{
+    readonly ref: ImageAttachmentRef
+    readonly data: Uint8Array
+  }>
+}
+
 /** Route settings this adapter needs. */
 export interface RouteProfile {
   readonly provider: string
@@ -166,6 +176,8 @@ export interface RouteRuntime {
   readonly maxThreads: () => number
   /** Model ids to advertise; empty advertises every visible model. */
   readonly enabledModels: () => readonly string[]
+  /** Available attachment read service, or undefined when image input cannot be delivered. */
+  readonly imageReader?: () => RouteImageReader | undefined
   /**
    * The Host-side catalogue refresh started by a settings refreshToken change.
    * Settings catalogue reads await its boolean result so a stale cache is never
@@ -304,13 +316,24 @@ type DispatchRequest = GenerateOptions & {
   readonly resolveTier?: Awaited<ReturnType<Speed['prepare']>>
   readonly dshTurn: number | undefined
   readonly ownsTurn: () => boolean
-  readonly verifyDispatch: () => void
+  readonly verifyDispatch: (imagesRequired?: boolean) => void
+}
+
+type TurnStartInputPart =
+  | { readonly type: 'text'; readonly text: string; readonly text_elements: readonly [] }
+  | { readonly type: 'image'; readonly url: string }
+
+interface TurnPlan {
+  readonly rebuild: boolean
+  readonly text: string
+  readonly input?: readonly ProjectedPart[]
 }
 
 interface TurnExecution {
   readonly mode: 'chat' | 'agent' | 'auxiliary'
   readonly threadId: string
   readonly text: string
+  readonly input?: readonly TurnStartInputPart[]
   readonly surface: TurnSurface
   readonly binding?: ThreadState
   readonly bindingKey?: string
@@ -424,6 +447,140 @@ function flattenProjected(messages: readonly ProjectedMessage[]): string {
     }
   }
   return lines.join('\n\n')
+}
+
+type ProjectedImagePart = Extract<ProjectedPart, { readonly type: 'image' }>
+
+const IMAGE_MEDIA_TYPES: ReadonlySet<string> = new Set([
+  'image/png', 'image/jpeg', 'image/webp', 'image/gif',
+])
+
+function rawMessageContent(message: unknown): readonly unknown[] {
+  const content = (message as { content?: unknown } | null | undefined)?.content
+  return Array.isArray(content) ? content : []
+}
+
+function rawContentHasImage(content: readonly unknown[]): boolean {
+  return content.some(block => (block as { type?: unknown } | null | undefined)?.type === 'image')
+}
+
+function rawRequestHasAnyImage(messages: readonly unknown[]): boolean {
+  return messages.some(message => rawContentHasImage(rawMessageContent(message)))
+}
+
+/** New image occurrences after the last assistant boundary, ignoring host-offloaded history. */
+function rawRequestHasPendingUserImage(messages: readonly unknown[]): boolean {
+  let lastAssistant = -1
+  for (let index = 0; index < messages.length; index += 1) {
+    if ((messages[index] as { role?: unknown } | null | undefined)?.role === 'assistant') lastAssistant = index
+  }
+  for (let index = lastAssistant + 1; index < messages.length; index += 1) {
+    const message = messages[index] as { role?: unknown; content?: unknown } | null | undefined
+    if (message?.role !== 'user') continue
+    for (const block of rawMessageContent(message)) {
+      const entry = block as { type?: unknown; offloaded?: unknown } | null | undefined
+      if (entry?.type === 'image' && entry.offloaded !== true) return true
+    }
+  }
+  return false
+}
+
+function imageAttachmentRefFor(part: ProjectedImagePart): ImageAttachmentRef {
+  return {
+    attachmentId: part.attachmentId as ImageAttachmentRef['attachmentId'],
+    mediaType: part.mediaType as ImageAttachmentRef['mediaType'],
+    width: part.width,
+    height: part.height,
+    bytes: part.bytes,
+  }
+}
+
+function offloadedPlaceholderFor(part: ProjectedImagePart): string {
+  return offloadedImageText(imageAttachmentRefFor(part))
+}
+
+function plannedUserTokens(parts: readonly ProjectedPart[], prefix: string | undefined): ProjectedPart[] {
+  const tokens: ProjectedPart[] = []
+  let pendingText: string[] = []
+  const flush = (): void => {
+    if (pendingText.length === 0) return
+    tokens.push({ type: 'text', text: pendingText.join('\n') })
+    pendingText = []
+  }
+  for (const part of parts) {
+    if (part.type === 'text') {
+      pendingText.push(part.text)
+      continue
+    }
+    flush()
+    if (part.offloaded === true) tokens.push({ type: 'text', text: offloadedPlaceholderFor(part) })
+    else tokens.push(part)
+  }
+  flush()
+  if (tokens.length === 0) tokens.push({ type: 'text', text: '' })
+  if (prefix !== undefined) {
+    const first = tokens[0]
+    if (first?.type === 'text') tokens[0] = { type: 'text', text: `${prefix}${first.text}` }
+    else tokens.unshift({ type: 'text', text: prefix })
+  }
+  return tokens
+}
+
+function plannedMessageTokens(
+  message: ProjectedMessage,
+  userPrefix?: string,
+  flattenRoles = false,
+): ProjectedPart[] {
+  if (message.role === 'user') {
+    if (message.parts === undefined) {
+      return [{ type: 'text', text: userPrefix === undefined ? message.text : `${userPrefix}${message.text}` }]
+    }
+    return plannedUserTokens(message.parts, userPrefix)
+  }
+  if (!flattenRoles) return [{ type: 'text', text: message.text }]
+  if (message.role === 'assistant') return [{ type: 'text', text: `Assistant: ${message.text}` }]
+  return [{
+    type: 'text',
+    text: `Tool result (callId=${message.toolCallId}, status=${message.isError ? 'error' : 'success'}):\n${message.text}`,
+  }]
+}
+
+function joinInputTokenLists(lists: readonly (readonly ProjectedPart[])[]): ProjectedPart[] {
+  const out: ProjectedPart[] = []
+  for (const rawTokens of lists) {
+    let tokens = [...rawTokens]
+    if (tokens.length === 0) tokens = [{ type: 'text', text: '' }]
+    if (out.length > 0) {
+      const previous = out[out.length - 1]
+      const first = tokens[0]
+      if (previous?.type === 'text' && first?.type === 'text') {
+        out[out.length - 1] = { type: 'text', text: `${previous.text}\n\n${first.text}` }
+        tokens = tokens.slice(1)
+      } else if (previous?.type === 'text') {
+        out[out.length - 1] = { type: 'text', text: `${previous.text}\n\n` }
+      } else if (first?.type === 'text') {
+        tokens[0] = { type: 'text', text: `\n\n${first.text}` }
+      } else {
+        out.push({ type: 'text', text: '\n\n' })
+      }
+    }
+    out.push(...tokens)
+  }
+  return out
+}
+
+function withTurnContext(surface: TurnSurface, dynamic: DynamicDelivery, body: readonly ProjectedPart[]): ProjectedPart[] {
+  const context = [
+    turnEnvironmentPreface(surface),
+    dynamic.runtime,
+    dynamic.time,
+  ].filter((part): part is string => part !== undefined && part.length > 0).join('\n\n')
+  if (body.length === 0) return [{ type: 'text', text: context }]
+  const first = body[0]
+  if (first?.type === 'text') {
+    return [{ type: 'text', text: `${context}\n\n${first.text}` }, ...body.slice(1)]
+  }
+  return [{ type: 'text', text: context }, ...body]
 }
 
 /** Current-turn environment, dynamic runtime/time, then the projected task body. */
@@ -580,6 +737,8 @@ export class CodexChatAdapter extends LlmAdapter {
    * route does not have.
    */
   private readonly running = new Set<string>()
+  /** Model modalities resolved for the prepared call sharing an abort signal. */
+  private readonly preparedModalities = new WeakMap<AbortSignal, Map<string, readonly string[] | undefined>>()
 
   constructor(
     private readonly profile: RouteProfile,
@@ -599,6 +758,92 @@ export class CodexChatAdapter extends LlmAdapter {
 
   override providerInfo(provider: string): LlmProviderInfo {
     return { id: provider, name: this.profile.displayName }
+  }
+
+  private modalityKey(provider: string, model: string): string {
+    return `${provider}\u0000${model}`
+  }
+
+  override async prepareCall(provider: string, model: string, signal?: AbortSignal): Promise<PreparedAdapterCall> {
+    const resolved = await this.resolveModel(provider, model, signal)
+    if (signal !== undefined) {
+      let map = this.preparedModalities.get(signal)
+      if (map === undefined) {
+        map = new Map()
+        this.preparedModalities.set(signal, map)
+      }
+      map.set(this.modalityKey(provider, model), resolved.inputModalities === undefined ? undefined : [...resolved.inputModalities])
+    }
+    return { model: resolved, stream: options => this.stream(options) }
+  }
+
+  private frozenModalities(
+    signal: AbortSignal | undefined,
+    provider: string,
+    model: string,
+  ): { readonly known: boolean; readonly modalities?: readonly string[] } {
+    if (signal === undefined) return { known: false }
+    const map = this.preparedModalities.get(signal)
+    const key = this.modalityKey(provider, model)
+    if (map === undefined || !map.has(key)) return { known: false }
+    return { known: true, modalities: map.get(key) }
+  }
+
+  private imageReaderNow(): RouteImageReader | undefined {
+    try {
+      const reader = this.runtime.imageReader?.()
+      return reader !== undefined && typeof reader.readImage === 'function' ? reader : undefined
+    } catch { return undefined }
+  }
+
+  private currentModelSupportsImages(provider: string, model: string): boolean {
+    return this.resolveCatalogModel(provider, model)?.inputModalities?.includes('image') === true
+  }
+
+  private resolveCatalogModel(provider: string, model: string): LlmResolvedModelInfo | undefined {
+    const resolve = (this.catalog as { resolve?: unknown }).resolve
+    return typeof resolve === 'function' ? this.catalog.resolve(provider, model) : undefined
+  }
+
+  private visibleModelInfo<T extends LlmModelInfo>(info: T): T {
+    if (info.inputModalities?.includes('image') !== true || this.imageReaderNow() !== undefined) return info
+    return { ...info, inputModalities: ['text'] }
+  }
+
+  /**
+   * Pre-projection waterfall check for owned routes. Pure text never consults
+   * the catalogue; old images and tool history are left to projection. Only a
+   * pending new user image needs a currently deliverable image-capable route.
+   */
+  preflightRawRequest(options: GenerateOptions): LlmError | undefined {
+    const messages = Array.isArray(options.messages) ? options.messages : []
+    if (options.purpose !== undefined) {
+      if (!rawRequestHasAnyImage(messages)) return undefined
+      return new LlmError(
+        'codex-cli: image content is not supported in auxiliary requests and will not be dropped',
+        'INVALID_REQUEST',
+      )
+    }
+    if (!rawRequestHasAnyImage(messages)) return undefined
+    if (!rawRequestHasPendingUserImage(messages)) return undefined
+    if (options.signal?.aborted === true) {
+      return new LlmError('codex-cli: request aborted before image dispatch', 'ABORTED')
+    }
+    if (this.imageReaderNow() === undefined) {
+      return new LlmError('codex-cli: image attachments are unavailable; refusing to send new images', 'INVALID_REQUEST')
+    }
+    const provider = options.provider ?? this.profile.provider
+    const frozen = this.frozenModalities(options.signal, provider, options.model)
+    const supported = frozen.known
+      ? frozen.modalities?.includes('image') === true
+      : this.currentModelSupportsImages(provider, options.model)
+    if (!supported) {
+      return new LlmError(
+        `codex-cli: model "${options.model}" does not accept image input; refusing to send new images`,
+        'MODEL_UNSUPPORTED',
+      )
+    }
+    return undefined
   }
 
   override providerRetryPolicy(): ResolvedRetryPolicy {
@@ -677,7 +922,7 @@ export class CodexChatAdapter extends LlmAdapter {
     const restricted = enabled.length > 0 ? new Set(enabled) : undefined
     const served = this.catalog.current()
       .filter(entry => restricted === undefined || restricted.has(entry.info.id))
-      .map(entry => ({ ...entry.info, provider }))
+      .map(entry => this.visibleModelInfo({ ...entry.info, provider }))
     if (served.length > 0) return served
     // Nothing served means one of two very different things, and they must not answer the
     // same way. If the CLI has reported nothing at all, the route cannot work: standing in
@@ -759,16 +1004,16 @@ export class CodexChatAdapter extends LlmAdapter {
         )
       }
       const strict = this.catalog.resolve(provider, model)
-      if (strict !== undefined) return Promise.resolve(strict)
+      if (strict !== undefined) return Promise.resolve(this.visibleModelInfo(strict))
       throw new LlmError(
         `codex-cli: model "${model}" is not in the Codex catalog; choose an available model`,
         'MODEL_UNSUPPORTED',
       )
     }
     const resolved = this.catalog.resolve(provider, model)
-    if (resolved !== undefined) return Promise.resolve(resolved)
+    if (resolved !== undefined) return Promise.resolve(this.visibleModelInfo(resolved))
     // An unknown id still routes on legacy/custom chat: catalog membership is advisory there.
-    return Promise.resolve({ provider, id: model, name: model })
+    return Promise.resolve({ provider, id: model, name: model, inputModalities: ['text'] })
   }
 
   /**
@@ -807,7 +1052,7 @@ export class CodexChatAdapter extends LlmAdapter {
       return dshTurn === undefined || readTurn() === dshTurn
     }
     const source = this.profile.builtin ? this.catalog.snapshot() : undefined
-    const verifyDispatch = (): void => {
+    const verifyDispatch = (imagesRequired = false): void => {
       if (!ownsTurn()) throw new LlmError('codex-cli: session or turn changed before dispatch', 'INVALID_REQUEST')
       if (sessionId !== undefined && this.runtime.sessionIdentity !== undefined) {
         const current = this.resolveSurface(request)
@@ -815,16 +1060,34 @@ export class CodexChatAdapter extends LlmAdapter {
           throw new LlmError('codex-cli: session or workspace policy changed before dispatch', 'INVALID_REQUEST')
         }
       }
-      if (source === undefined) return
-      this.assertModelEnabled(model)
-      const now = this.catalog.snapshot()
-      if (!now.complete || !now.fresh || now.instanceId !== source.instanceId || now.sourceEpoch !== source.sourceEpoch) {
-        throw new LlmError('codex-cli: the current model catalogue cannot be verified; refresh and retry', 'SERVER')
+      let info: LlmResolvedModelInfo | undefined
+      if (source !== undefined) {
+        this.assertModelEnabled(model)
+        const now = this.catalog.snapshot()
+        if (!now.complete || !now.fresh || now.instanceId !== source.instanceId || now.sourceEpoch !== source.sourceEpoch) {
+          throw new LlmError('codex-cli: the current model catalogue cannot be verified; refresh and retry', 'SERVER')
+        }
+        info = this.resolveCatalogModel(this.profile.provider, model)
+        if (!info) throw new LlmError('codex-cli: the selected model is no longer available', 'MODEL_UNSUPPORTED')
+        if (reasoningEffort !== undefined && !info.reasoning?.efforts.some(e => e.id === reasoningEffort)) {
+          throw new LlmError('codex-cli: unsupported reasoning effort for this model', 'UNSUPPORTED_REASONING_EFFORT')
+        }
+      } else {
+        info = this.resolveCatalogModel(this.profile.provider, model)
       }
-      const info = this.catalog.resolve(this.profile.provider, model)
-      if (!info) throw new LlmError('codex-cli: the selected model is no longer available', 'MODEL_UNSUPPORTED')
-      if (reasoningEffort !== undefined && !info.reasoning?.efforts.some(e => e.id === reasoningEffort)) {
-        throw new LlmError('codex-cli: unsupported reasoning effort for this model', 'UNSUPPORTED_REASONING_EFFORT')
+      if (imagesRequired) {
+        if (this.imageReaderNow() === undefined) {
+          throw new LlmError(
+            'codex-cli: image attachments are unavailable; refusing to send images',
+            'INVALID_REQUEST',
+          )
+        }
+        if (info?.inputModalities?.includes('image') !== true) {
+          throw new LlmError(
+            `codex-cli: model "${model}" does not accept image input; refusing to send images`,
+            'MODEL_UNSUPPORTED',
+          )
+        }
       }
     }
     const intent = this.profile.builtin && sessionId && request.purpose === undefined
@@ -906,6 +1169,21 @@ export class CodexChatAdapter extends LlmAdapter {
       }
       const initial = classifyTurnInput(projected)
       if (initial === 'reminder-only' || initial === 'no-content') throw noTaskError(initial)
+      if (rawRequestHasPendingUserImage(request.messages)) {
+        if (request.signal?.aborted === true) {
+          throw new LlmError('codex-cli: request aborted before image dispatch', 'ABORTED')
+        }
+        if (this.imageReaderNow() === undefined) {
+          throw new LlmError('codex-cli: image attachments are unavailable; refusing to send new images', 'INVALID_REQUEST')
+        }
+        const provider = request.provider ?? this.profile.provider
+        if (!this.currentModelSupportsImages(provider, request.model)) {
+          throw new LlmError(
+            `codex-cli: model "${request.model}" does not accept image input; refusing to send new images`,
+            'MODEL_UNSUPPORTED',
+          )
+        }
+      }
       if (this.profile.builtin) await this.resolveModel(this.profile.provider, request.model, request.signal)
       if (coordinator !== undefined && sessionId !== undefined) {
         await awaitWithSignal(() => this.runtime.bindingsReady?.(), options.signal, streamAbort)
@@ -1015,6 +1293,7 @@ export class CodexChatAdapter extends LlmAdapter {
     const bound = await this.bindThread(server, options, signal, surface, projected.history.baseInstructions, sectionGuard)
     const state = bound.state
     const pending = this.turnPlan(projected, state, surface, options.messages)
+    const input = await this.prepareTurnInput(pending, options, signal)
     const priorCommitted = state?.committed
     const generation = this.runtime.sessionCoordinator?.serverGeneration(server)
     let threadId: string
@@ -1038,6 +1317,7 @@ export class CodexChatAdapter extends LlmAdapter {
         mode: delegated ? 'agent' : 'chat',
         threadId,
         text: pending.text,
+        ...input === undefined ? {} : { input },
         surface,
         ...binding === undefined ? {} : { binding, bindingKey: options.sessionId },
         frontier: projected.frontier,
@@ -1073,7 +1353,8 @@ export class CodexChatAdapter extends LlmAdapter {
     execution: TurnExecution,
   ): AsyncIterable<StreamChunk> {
     const { threadId, surface, binding, bindingKey, frontier } = execution
-    const inputText = execution.text
+    const turnInput: readonly TurnStartInputPart[] = execution.input
+      ?? [{ type: 'text', text: execution.text, text_elements: [] }]
     const agentMode = execution.mode === 'agent'
     const collectActivity = execution.mode !== 'auxiliary' && this.runtime.activity !== undefined
     const answers = new AgentAnswerCollector()
@@ -1329,7 +1610,7 @@ export class CodexChatAdapter extends LlmAdapter {
         return ids
       }
       turnId = await this.startTurn(
-        server, threadId, inputText, options, signal, surface, binding, execution.mode !== 'auxiliary',
+        server, threadId, turnInput, options, signal, surface, binding, execution.mode !== 'auxiliary',
         () => { if (execution.mode !== 'auxiliary') dispatched = true },
         bufferedTerminalIds,
       )
@@ -1842,7 +2123,7 @@ export class CodexChatAdapter extends LlmAdapter {
     state: ThreadState | undefined,
     surface: TurnSurface,
     rawMessages: readonly RequestMessage[],
-  ): { rebuild: boolean; text: string } {
+  ): TurnPlan {
     const match = this.bindingMatch(projected, state, rawMessages)
     const disposition: InputDisposition = classifyTurnInput(projected, match)
     if (disposition === 'reminder-only' || disposition === 'no-content') throw noTaskError(disposition)
@@ -1850,19 +2131,93 @@ export class CodexChatAdapter extends LlmAdapter {
       const fresh = projected.history.messages.slice(match.messageCount + 1)
       const body = fresh.map(message => message.text).join('\n\n')
       const boundary = projected.history.rawOrigins[match.messageCount]
+      const dynamic = dynamicDeliveryFor(projected, boundary)
+      const text = composeTurnText(surface, dynamic, body)
+      if (!fresh.some(message => message.role === 'user' && message.parts !== undefined)) {
+        return { rebuild: false, text }
+      }
       return {
         rebuild: false,
-        text: composeTurnText(surface, dynamicDeliveryFor(projected, boundary), body),
+        text,
+        input: withTurnContext(surface, dynamic, joinInputTokenLists(
+          fresh.map(message => plannedMessageTokens(message)),
+        )),
       }
+    }
+    const dynamic = dynamicDeliveryFor(projected)
+    const text = composeTurnText(surface, dynamic, flattenProjected(projected.history.messages))
+    if (!projected.history.messages.some(message => message.role === 'user' && message.parts !== undefined)) {
+      return { rebuild: true, text }
     }
     return {
       rebuild: true,
-      text: composeTurnText(
-        surface,
-        dynamicDeliveryFor(projected),
-        flattenProjected(projected.history.messages),
-      ),
+      text,
+      input: withTurnContext(surface, dynamic, joinInputTokenLists(
+        projected.history.messages.map(message => plannedMessageTokens(message, 'User: ', true)),
+      )),
     }
+  }
+
+  private async prepareTurnInput(
+    plan: TurnPlan,
+    options: DispatchRequest,
+    signal?: AbortSignal,
+  ): Promise<readonly TurnStartInputPart[] | undefined> {
+    if (plan.input === undefined) return undefined
+    const needsImages = plan.input.some(part => part.type === 'image')
+    if (needsImages) options.verifyDispatch(true)
+    const aborted = (): boolean => signal?.aborted === true
+    const encoded = new Map<string, string>()
+    const result: TurnStartInputPart[] = []
+    for (const part of plan.input) {
+      if (part.type === 'text') {
+        result.push({ type: 'text', text: part.text, text_elements: [] })
+        continue
+      }
+      if (aborted()) {
+        throw new LlmError('codex-cli: request aborted before image dispatch', 'ABORTED')
+      }
+      let url = encoded.get(part.attachmentId)
+      if (url === undefined) {
+        const reader = this.imageReaderNow()
+        if (reader === undefined) {
+          throw new LlmError('codex-cli: image attachments are unavailable; refusing to send images', 'INVALID_REQUEST')
+        }
+        try {
+          const stored = await reader.readImage(imageAttachmentRefFor(part), signal)
+          if (aborted()) {
+            throw new LlmError('codex-cli: request aborted while reading image attachment', 'ABORTED')
+          }
+          if (stored === null || typeof stored !== 'object'
+            || stored.ref === null || typeof stored.ref !== 'object'
+            || !(stored.data instanceof Uint8Array)) {
+            throw new Error('attachment store returned invalid image data')
+          }
+          const mediaType = String(stored.ref.mediaType)
+          if (!IMAGE_MEDIA_TYPES.has(mediaType)) {
+            throw new Error(`attachment store returned unsupported image media type ${mediaType}`)
+          }
+          // View the validated bytes without copying; base64 reads the view synchronously.
+          url = `data:${mediaType};base64,${Buffer.from(stored.data.buffer, stored.data.byteOffset, stored.data.byteLength).toString('base64')}`
+        } catch (error) {
+          if (error instanceof LlmError) throw error
+          if (aborted() || (error as { code?: unknown } | null)?.code === 'ABORTED') {
+            throw new LlmError('codex-cli: request aborted while reading image attachment', 'ABORTED', { cause: error })
+          }
+          const detail = error instanceof Error ? error.message : String(error)
+          const shortId = part.attachmentId.length <= 18 ? part.attachmentId : `${part.attachmentId.slice(0, 17)}…`
+          throw new LlmError(
+            `codex-cli: could not read image attachment ${shortId}: ${detail}`,
+            'INVALID_REQUEST',
+            { cause: error },
+          )
+        }
+        encoded.set(part.attachmentId, url)
+      }
+      result.push({ type: 'image', url })
+    }
+    if (needsImages) options.verifyDispatch(true)
+    return result
   }
 
   /**
@@ -2059,7 +2414,7 @@ export class CodexChatAdapter extends LlmAdapter {
   private async startTurn(
     server: CodexAppServer,
     threadId: string,
-    text: string,
+    input: readonly TurnStartInputPart[],
     options: DispatchRequest,
     signal: AbortSignal | undefined,
     surface: TurnSurface,
@@ -2081,7 +2436,7 @@ export class CodexChatAdapter extends LlmAdapter {
     }
     markDirty()
     signal?.throwIfAborted()
-    options.verifyDispatch()
+    options.verifyDispatch(input.some(part => part.type === 'image'))
     // A missing/null override inherits the previous thread tier, even after
     // an earlier explicit Standard turn. Never mutate the stored thread tier.
     const override = this.profile.builtin && binding && options.sessionId && options.purpose === undefined
@@ -2089,7 +2444,7 @@ export class CodexChatAdapter extends LlmAdapter {
     const dispatched = this.dispatchTurnStart(server, {
       threadId,
       ...override ? { serviceTierForTurn: tier } : {},
-      input: [{ type: 'text', text, text_elements: [] }],
+      input,
       // Both of these are per-turn as well as per-thread: the protocol documents
       // `turn/start.model` and `turn/start.cwd` as overriding "this turn and subsequent
       // turns". Sending them every time is what makes a mid-conversation change — and a

@@ -127,10 +127,30 @@ export function assertHistoryEncodable(options: { readonly system?: string; read
   canonicalJson({ system: options.system, messages: options.messages })
 }
 
+/** Ordered projected content parts used by the v3 projected-history digest. */
+export interface ProjectedDigestTextPart {
+  readonly type: 'text'
+  readonly text: string
+}
+
+/** Stable image identity for projection/digest; never includes display names, paths, bytes, or data URLs. */
+export interface ProjectedDigestImagePart {
+  readonly type: 'image'
+  readonly attachmentId: string
+  readonly mediaType: string
+  readonly width: number
+  readonly height: number
+  readonly bytes: number
+  readonly offloaded?: true
+}
+
+export type ProjectedDigestPart = ProjectedDigestTextPart | ProjectedDigestImagePart
+
 /** Canonical message shape used by the v3 projected-history digest. */
 export interface ProjectedDigestMessage {
   readonly role: 'user' | 'assistant' | 'tool'
   readonly text: string
+  readonly parts?: readonly ProjectedDigestPart[]
   readonly toolCallId?: string
   readonly isError?: boolean
 }
@@ -140,7 +160,9 @@ export interface ProjectedDigestMessage {
  *
  * The enclosing binding store/container version stays unchanged; this digest
  * format is versioned in its own hash input so old v2 records simply fail the
- * prefix check and rebuild through the normal lifecycle.
+ * prefix check and rebuild through the normal lifecycle. Pure-text messages keep
+ * their existing `{role,text}` encoding; user messages containing images add an
+ * ordered `parts` array of stable text/image identities and geometry.
  */
 export function projectedHistoryDigest(
   baseInstructions: string,
@@ -151,17 +173,36 @@ export function projectedHistoryDigest(
     format: PROJECTED_FRONTIER_FORMAT,
     policyVersion,
     baseInstructions,
-    messages: messages.map(message => message.role === 'tool'
-      ? {
+    messages: messages.map(message => {
+      if (message.role === 'tool') {
+        return {
           role: 'tool',
           text: message.text,
           toolCallId: message.toolCallId ?? '',
           isError: message.isError === true,
         }
-      : {
-          role: message.role,
+      }
+      if (message.role === 'user' && message.parts !== undefined
+        && message.parts.some(part => part.type === 'image')) {
+        return {
+          role: 'user',
           text: message.text,
-        }),
+          parts: message.parts.map(part => part.type === 'text'
+            ? { type: 'text', text: part.text }
+            : {
+                type: 'image',
+                attachmentId: part.attachmentId,
+                mediaType: part.mediaType,
+                width: part.width,
+                height: part.height,
+                bytes: part.bytes,
+                ...part.offloaded === true ? { offloaded: true } : {},
+              }),
+        }
+      }
+      // Pure-text message encoding is unchanged from the existing v3 format.
+      return { role: message.role, text: message.text }
+    }),
   })
   return createHash('sha256').update(encoded, 'utf8').digest('hex')
 }
