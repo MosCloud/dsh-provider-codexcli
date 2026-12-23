@@ -11,6 +11,11 @@
   store and show file and directory names without their parent paths.
   Long runs keep up to 50 steps, prioritizing active and recent ones.
   Scroll up to review the list. Older records are unchanged.
+- Progress follows provider switches between requests in the same turn.
+  Custom Codex routes retain step history without live polling.
+- Expanded lists group consecutive successful generic commands without
+  changing step totals. Failures and named actions remain separate.
+  Click the step count inside an expanded turn to collapse the entire process.
 - **Checks:** Isolated DSH Desktop and npm hosts (0.3.0-rc.4), Chromium
   and a fake Codex CLI covered main and child sessions, reconnection and
   history. These checks did not use a real account or model.

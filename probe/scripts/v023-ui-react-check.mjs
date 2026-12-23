@@ -3263,13 +3263,14 @@ await test('Transcript activity: ownership, disclosure, sampling and cancellatio
   const listeners = new Set()
   const generation = { getSnapshot: () => connection, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) } }
   const connect = value => act(async () => { connection = value; listeners.forEach(fn => fn()) })
+  const hostChanges = []
   const show = (sessionId, number, { live = true, provider = 'codex-cli', expected, hasContent = true,
     open = false, reason = 'completed', folding = true } = {}) => act(async () => {
     const turn = { turn: number, status: live ? 'open' : 'closed', end: live ? undefined : { data: { reason: { kind: reason } } } }
     root.render(React.createElement(Activity, {
       sessionId, generation, progressT: key => zh[key], readActivity,
       node: { location: { turn }, data: { route: provider, expected } },
-      turnProcess: { foldable: false, hasContent, open },
+      turnProcess: { foldable: false, hasContent, open, setOpen: value => hostChanges.push(value) },
       useSession: fn => fn({ running: live }),
       usePresentation: fn => fn({ foldCompletedTurns: folding }),
       useProjection: () => ({ lastUsed: { provider }, current: { provider: 'different' } }),
@@ -3368,8 +3369,14 @@ await test('Transcript activity: ownership, disclosure, sampling and cancellatio
     check(!text(), 'DSH close folds even when live was open')
     await show('c', 6, { ...closed, open: true })
     await resolve(calls.at(-1), ['@1:read:目录 A.ts', '@1:read:/SECRET', '@1:read:-SECRET', '@1:search:SECRET', 'zsh'], 'completed')
-    check(!button() && text().includes('已执行 5 步') && text().includes('目录 A.ts') && !/SECRET|zsh/.test(container.innerHTML),
+    check(button()?.getAttribute('aria-expanded') === 'true' && button().getAttribute('aria-label').includes('收起')
+      && text().includes('已执行 5 步') && text().includes('目录 A.ts') && !/SECRET|zsh/.test(container.innerHTML),
       'native disclosure owns history; complete tags only, old executable stays generic')
+    await act(async () => button()?.click())
+    check(hostChanges.length === 1 && hostChanges[0] === false && text().includes('目录 A.ts'),
+      'step heading delegates to the host without locally hiding the list')
+    await show('c', 6, closed)
+    check(!text() && !button(), 'closed native process leaves no second entry')
     for (const reason of ['error', 'interrupted', 'aborted']) {
       await show(reason, 1, { ...closed, open: true, reason })
       await resolve(calls.at(-1), ['@1:listFiles:src'], 'failed')
@@ -3399,6 +3406,32 @@ await test('Transcript activity: ownership, disclosure, sampling and cancellatio
     await hide(false)
     await resolve(calls.at(-1), [read])
     check(text().includes('adapter.ts'), 'foreground resumes from a new sample')
+    const command = { label: '@1:command', state: 'completed' }
+    const batch = Array.from({ length: 31 }, (_, i) => i % 8 === 7 ? { ...command, state: 'failed' } : command)
+    const lines = () => [...container.querySelectorAll('li')].map(li => li.textContent)
+    await show('commands', 1)
+    await resolve(calls.at(-1), batch)
+    check(button().textContent.includes('已执行 31 步'), 'collapsed count is independent of command groups')
+    await toggle()
+    const grouped = lines()
+    check(grouped.length === 7 && grouped.every((line, i) => line === (i % 2 ? '运行命令未成功' : '运行了 7 条命令')),
+      '31 commands retain three individual failures in order', grouped)
+    await resolve(await poll(), [command, command, '@1:command', command, done('a'), command, command])
+    check(lines().join('|') === '运行了 2 条命令|运行命令执行中|运行命令|读取 a|运行了 2 条命令',
+      'running and named actions break runs; one success keeps its label', lines())
+    await resolve(await poll(), Array(50).fill(command), 'running', { omittedSteps: 55 })
+    check(lines().length === 1 && lines()[0] === '运行了 50 条命令' && text().includes('已执行 105 步') && text().includes('省略 55 步'),
+      '105 total groups only the 50 retained commands')
+    await resolve(await poll(), batch, 'running', { omittedSteps: 55 })
+    check(lines().length === 7 && lines().join('|') === grouped.join('|') && text().includes('已执行 86 步'),
+      'failures still separate retained commands after omissions')
+    await show('commands', 1, { ...closed, open: true })
+    await resolve(calls.at(-1), batch, 'completed')
+    check(lines().length === 7 && lines().join('|') === grouped.join('|'), 'native history uses the same command groups')
+    await show('commands', 2, { ...closed, open: true })
+    await resolve(calls.at(-1), Array(31).fill(command), 'completed')
+    check(lines().length === 1 && lines()[0] === '运行了 31 条命令' && text().includes('已执行 31 步'),
+      'all successful commands collapse within just this turn')
     // jsdom has no layout. Supply geometry only; the real turn node owns scroll policy.
     await show('rolling', 1)
     const items = n => Array.from({ length: n }, (_, i) => done('step-' + (i + 1)))

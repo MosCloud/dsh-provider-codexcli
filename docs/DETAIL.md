@@ -214,9 +214,18 @@ the shell command. Concurrent actions have separate lines. Scroll after three.
 Click an action for details. A step can finish before the answer is ready.
 If you steer the conversation, a new run replaces the previous run's steps.
 DSH shows the final answer once, when the turn succeeds. To review the last
-run, expand the elapsed time **before** the answer. If that control doesn't
-expand, use the step count beneath it. Turning off automatic folding leaves
-the list open. A run without steps adds no control.
+run, expand the elapsed time **before** the answer. Click the step count
+inside to collapse the entire process, including injected context. Click
+the elapsed time to reopen it. If the duration isn't expandable, the step
+count toggles just the steps. With folding off, the list stays open and the
+heading isn't a button. A run without steps adds no control.
+
+In expanded details, consecutive successful “Run command” steps share
+one row, such as “Ran 3 commands”. Failed or running commands and
+recognized actions stay separate and break the group. Only adjacent
+entries in the retained list count toward a group. For example, if 55 of
+105 steps were omitted, the remaining 50 successful generic commands
+can share one row. The heading still reports 105 steps and 55 omitted.
 
 The list opens at the bottom and fits up to three, five or seven rows,
 depending on window height. Scroll up to review earlier steps or focus the
@@ -240,7 +249,11 @@ last steps.
   immediately, then waits at least 520 ms after a reply before reading again.
   This polling applies only to a running turn, not its history. The client
   also recognizes the legacy `codex-cli-work` and `codex-cli-agent` IDs.
-  It doesn't poll custom route IDs.
+  Changing the selection doesn't interrupt the current progress display.
+  A follow-up in the same turn uses the next request's provider. Custom
+  route IDs aren't polled. Visible history can request one authorized
+  record regardless of route name; steps from before the last execution
+  are not shown.
 - **If progress is unavailable:** The answer and thread recovery still work.
   Permission loss stops live updates. A run still open when storage reopens
   shows as unknown, with unfinished steps marked failed. Late confirmations

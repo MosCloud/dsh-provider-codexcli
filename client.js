@@ -2006,6 +2006,8 @@ exports.CatalogViewGate = CatalogViewGate;
       listFiles: '浏览目录',
       listingFiles: '正在浏览目录',
       runCommand: '运行命令',
+      ranCommands: '运行了 {n} 条命令',
+      collapseProcess: '收起整个执行过程',
       runningCommand: '正在运行命令',
       searchCode: '搜索代码',
       searchingCode: '正在搜索代码',
@@ -2149,6 +2151,8 @@ exports.CatalogViewGate = CatalogViewGate;
       listFiles: 'Browse directory',
       listingFiles: 'Browsing directory',
       runCommand: 'Run command',
+      ranCommands: 'Ran {n} commands',
+      collapseProcess: 'Collapse the entire turn process',
       runningCommand: 'Running command',
       searchCode: 'Search code',
       searchingCode: 'Searching code',
@@ -2687,48 +2691,47 @@ exports.CatalogViewGate = CatalogViewGate;
     // Only veto a stale lastUsed at step admission; never attribute history to a pick.
     function registerActivity(events) {
       const routeKind = 'codex-cli-route'
-      const usedKind = 'codex-cli-used'
+      const admissionKind = 'codex-cli-admission'
       events.register({
         kind: routeKind,
         match: e => ['request/context', 'request/header', 'model/selection'].includes(e.type)
           ? { id: String(e.seq), role: 'start' } : null,
-        start: (_, { event }, reader) => {
-          const provider = event.data.header?.config?.provider ?? event.data.provider
-          return { expected: provider, used: event.type === 'model/selection' ? reader.previous(routeKind)?.state.used : provider }
-        },
+        start: (_, { event }) => ({ expected: event.data.header?.config?.provider ?? event.data.provider }),
         update: c => c.state,
         publication: () => 'none',
       })
+      // A turn can span several model requests. Freeze the predecessor for
+      // each step, not the whole turn; later picks only affect the next step.
       events.register({
-        kind: usedKind,
-        match: e => e.type === 'turn/end' ? { id: String(e.data.turn), role: 'start' } : null,
-        start: (_, match, reader) => reader.previous(routeKind)?.state.used ?? null,
-        update: c => c.state,
-        buildLocationData: (c, scope, previous) => {
-          if (scope !== 'turn' || !c.state) return null
-          return previous?.value === c.state ? previous : { kind: 'turn', turn: Number(c.id), key: usedKind, value: c.state }
+        kind: admissionKind,
+        match: e => e.type === 'step/start' ? { id: String(e.seq), role: 'start' } : null,
+        start: (_, { event }, reader) => {
+          const value = reader.previous(routeKind)?.state.expected
+          return value ? { kind: 'step', turn: event.data.turn, step: event.data.step, key: admissionKind, value } : null
         },
+        update: c => c.state,
+        buildLocationData: (c, scope) => scope === 'step' ? c.state : null,
       })
       events.register({
         kind: activityKind, target: 'chat',
         // The earliest loaded match owns the key, even on a partial history page.
         match: e => ['step/start', 'assistant/message', 'step/end', 'turn/end'].includes(e.type)
           ? { id: String(e.data.turn), role: 'start' } : null,
-        start: (_, match, reader) => ({ expected: reader.previous(routeKind)?.state.expected }),
+        start: () => ({}),
         update: c => c.state,
         buildViewNode: c => {
           const location = c.start?.location
           const turn = location?.turn
           if (!turn) return null
-          const route = turn.data.get(usedKind)
-          // rc.4 forbids withdrawing a previously materialized node on update.
-          const visibility = route && !isCodex(route) ? 'hidden' : 'visible'
+          // History uses the authorized plugin record and last-step time,
+          // not a provider allowlist (custom routes have arbitrary IDs).
+          const expected = turn.steps?.at(-1)?.data?.get(admissionKind)
           // Only a sort position: tail of the open transcript, then immediately
           // before the host's final response (or end if the turn has no reply).
           const boundary = turn.data.get('turn-process')?.answerAnchorSeq ?? turn.end?.seq
           const anchorSeq = boundary == null ? Number.MAX_SAFE_INTEGER : boundary - 0.05
           return { key: c.key, kind: activityKind, id: c.id, target: 'chat', location, anchorSeq,
-            groupTree: 'turn', visibility, data: { expected: c.state.expected } }
+            groupTree: 'turn', visibility: 'visible', data: { expected } }
         },
       })
     }
@@ -2751,6 +2754,19 @@ exports.CatalogViewGate = CatalogViewGate;
         }
       }
       return { kind: 'command' }
+    }
+
+    // Group adjacent retained rows only. Omissions belong to the heading.
+    function activityDetails(steps) {
+      const rows = []
+      const success = step => step?.kind === 'command' && step.state === 'completed'
+      for (const step of steps) {
+        const last = rows.at(-1)
+        if (success(step) && success(last)) {
+          rows[rows.length - 1] = { ...last, commands: (last.commands ?? 1) + 1 }
+        } else rows.push(step)
+      }
+      return rows
     }
 
     function activitySummary(steps, omitted, t) {
@@ -2824,7 +2840,9 @@ exports.CatalogViewGate = CatalogViewGate;
       const keys = { read: ['readFile', 'readingFile'], listFiles: ['listFiles', 'listingFiles'],
         command: ['runCommand', 'runningCommand'], search: ['searchCode', 'searchingCode'],
         edit: step.count === '1' ? ['changeFile', 'changingFile'] : ['changeFiles', 'changingFiles'] }
-      const label = t(keys[step.kind][live ? 1 : 0]).replace('{n}', step.count ?? '–')
+      const label = step.commands
+        ? t('ranCommands').replace('{n}', step.commands)
+        : t(keys[step.kind][live ? 1 : 0]).replace('{n}', step.count ?? '–')
       return h('span', { className: 'cx-action', style: { color: live ? T.secondary : undefined } },
         label, step.name ? h('bdi', null, ' ', step.name) : null)
     }
@@ -2877,7 +2895,9 @@ exports.CatalogViewGate = CatalogViewGate;
       const row = snapshot.row
       // A new DSH step may already be admitted while the previous attempt
       // still owns the storage key. Both timestamps originate on the host.
-      const lastStart = turn.steps?.at(-1)?.start?.time
+      const lastStep = turn.steps?.at(-1)
+      const lastStart = lastStep?.start?.time
+      if (lastStep?.step > 1 && lastStart == null) return {}
       if (!row || live !== (row.state === 'running') || row.startedAt < lastStart) return {}
       return { row }
     }
@@ -2903,18 +2923,21 @@ exports.CatalogViewGate = CatalogViewGate;
       const listId = React.useId()
       const list = React.useRef(null)
       const follow = React.useRef(true)
-      const open = !own || expanded
+      const open = own ? expanded : !native || turnProcess.open
+      const steps = row?.steps.map(s => ({ id: s.id, state: s.state, ...activityAction(s) }))
+      const details = open && steps ? activityDetails(steps) : []
       // Only move the inner list. A rolling window can append without growing.
       React.useLayoutEffect(() => { follow.current = true }, [open, row?.codexThreadId, row?.codexTurnId])
       React.useLayoutEffect(() => {
         if (open && follow.current && list.current) list.current.scrollTop = list.current.scrollHeight
-      }, [open, row?.codexThreadId, row?.codexTurnId, row?.steps.at(-1)?.id])
+      }, [open, row?.codexThreadId, row?.codexTurnId, row?.steps.at(-1)?.id, details.length])
       if (anchor) return h('span', { ref: anchor, 'aria-hidden': true, style: { display: 'block', height: 0 } })
       if (!row || (!row.steps.length && !row.omittedSteps)) return null
 
-      const steps = row.steps.map(s => ({ id: s.id, state: s.state, ...activityAction(s) }))
       const { title, active, suffix, total } = activitySummary(steps, row.omittedSteps, t)
-      const arrow = own && h('span', { style: { display: 'flex', transform: open ? 'rotate(180deg)' : undefined } }, activityIcon('down', 13))
+      const omitted = open && row.omittedSteps > 0 ? t('agentStepsOmitted').replace('{n}', row.omittedSteps) : ''
+      const shared = !own && native && open && typeof turnProcess.setOpen === 'function'
+      const arrow = (own || shared) && h('span', { style: { display: 'flex', transform: open ? 'rotate(180deg)' : undefined } }, activityIcon('down', 13))
       const header = active.length && !open
         ? h('span', { className: 'cx-rows' }, active.map((step, i) => h('span', { key: step.id, className: 'cx-row' },
           activityIcon(step.kind), actionLabel(step, true, t),
@@ -2923,21 +2946,21 @@ exports.CatalogViewGate = CatalogViewGate;
           h('span', { className: 'cx-heading' },
             !active.length ? title : row.omittedSteps ? t('activityTotal').replace('{n}', total) : t('agentSteps'),
             active.length ? h('span', { className: 'cx-note' }, '· ', t('activeCount').replace('{n}', active.length)) : null,
-            open && row.omittedSteps > 0
-              ? h('span', { className: 'cx-note' }, '· ', t('agentStepsOmitted').replace('{n}', row.omittedSteps)) : null),
+            omitted && h('span', { className: 'cx-note' }, '· ', omitted)),
           arrow)
       return h('div', { 'data-codex-activity': turn.turn },
         h('style', null, activityCSS),
-        own ? h('button', { type: 'button', 'aria-expanded': open, 'aria-controls': listId,
-          onClick: () => toggle(value => !value) }, header) : header,
+        own || shared ? h('button', { type: 'button', 'aria-expanded': open, 'aria-controls': listId,
+          'aria-label': shared ? [title, omitted, t('collapseProcess')].filter(Boolean).join(' · ') : undefined,
+          onClick: shared ? () => turnProcess.setOpen(false) : () => toggle(value => !value) }, header) : header,
         h('ol', {
           id: listId, ref: list, hidden: !open, 'aria-label': t('agentSteps'),
-          tabIndex: steps.length > 3 ? 0 : undefined,
+          tabIndex: details.length > 3 ? 0 : undefined,
           onScroll: ({ currentTarget: el }) => {
             follow.current = el.scrollHeight - el.clientHeight - el.scrollTop <= 1
           },
         },
-          open && steps.map(step => h('li', { key: step.id, className: 'cx-row',
+          details.map(step => h('li', { key: step.id, className: 'cx-row',
             style: { color: step.state === 'running' ? T.secondary : undefined } },
             activityIcon(step.kind, 14), actionLabel(step, false, t),
             step.state === 'completed'

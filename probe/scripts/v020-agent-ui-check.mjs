@@ -113,20 +113,20 @@ const project = (status, answerAnchorSeq, route) => {
 const node = project('closed', 17, 'codex-cli')
 check(node.groupTree === 'turn' && node.anchorSeq > 16 && node.anchorSeq < 17 && node.key === 'k'
   && project('closed', null, 'codex-cli-agent').anchorSeq < 20,
-  'position before final answer or end; no foreign history node, including after route changes')
-const foreign = project('closed', 17, 'other')
-check(foreign?.key === node.key && foreign.visibility === 'hidden',
-  'foreign resolution hides the same materialized key; withdrawing it breaks incremental DSH assembly')
-const used = definitions.find(d => d.kind === 'codex-cli-used')
+  'position before final answer or end; stable turn key')
+const custom = project('closed', 17, 'my-codex')
+check(custom?.key === node.key && custom.visibility !== 'hidden',
+  'a custom history key stays mounted for authorized lookup, without guessing from its name')
+const admission = definitions.find(d => d.kind === 'codex-cli-admission')
 const route = definitions.find(d => d.kind === 'codex-cli-route')
 const none = { previous: () => undefined }
-const missing = used.start({}, {}, none)
-check(missing !== undefined && used.buildLocationData({ state: missing }, 'turn', null) === null,
+const step = { event: { type: 'step/start', data: { turn: 1, step: 2 } } }
+const missing = admission?.start({}, step, none)
+check(missing !== undefined && admission.buildLocationData({ state: missing }, 'step', null) === null,
   'partial history without a predecessor has valid state but no route assertion')
-const last = route.start({}, { event: { type: 'request/header', data: { header: { config: { provider: 'codex-cli' } } } } }, none)
-const pick = route.start({}, { event: { type: 'model/selection', data: { provider: 'other' } } }, { previous: () => ({ state: last }) })
+const pick = route.start({}, { event: { type: 'model/selection', data: { provider: 'other' } } }, none)
 const reader = { previous: () => ({ state: pick }) }
-check(used.start({}, {}, reader) === 'codex-cli' && def.start({}, {}, reader).expected === 'other',
+check(admission?.start({}, step, reader)?.value === 'other',
   'a pending choice can veto the next admission without rewriting the previous actual request')
 const activityContributions = mountedContributions.filter(c => c?.package === 'dsh-provider-codexcli')
 const catalogContributions = mountedContributions.filter(c => c?.package === 'dsh-provider-codexcli-catalog')
@@ -202,6 +202,26 @@ const props = (sessionId, turn, extra = {}) => {
   }
 }
 
+// The turn node keeps its original start even after steer. Only the last step gates live reads.
+for (const [first, next, actual, count] of [
+  ['other', 'codex-cli', 'codex-cli', 1], ['codex-cli', 'other', 'codex-cli', 0],
+  ['codex-cli', 'codex-cli', 'codex-cli', 1], ['other', 'other', 'other', 0],
+]) {
+  const state = admission?.start({}, step, { previous: () => ({ state: { expected: next } }) })
+  const entry = admission?.buildLocationData({ state }, 'step', null)
+  const data = new Map([[entry?.key, entry?.value]])
+  const turn = { turn: 1, status: 'open', data: new Map(), steps: [{}, { data }] }
+  const n = def.buildViewNode({ key: 'k', id: '1', state: { expected: first }, start: { location: { turn } } })
+  const runner = new Runner(activity.component)
+  const before = remoteCalls.length
+  remoteRead = async () => ({ ok: false })
+  runner.render(props('switch-' + first + next, turn, { node: n, useSession: fn => fn({ running: true }),
+    useProjection: () => ({ lastUsed: { provider: actual }, current: { provider: 'other' } }) }))
+  await flush()
+  check(remoteCalls.length - before === count, 'step admission ' + first + ' -> ' + next + ' with lastUsed ' + actual)
+  runner.dispose()
+}
+
 // Unavailable and empty states do not throw or render a tool card.
 remoteRead = async () => ({ ok: false, error: { code: 'gateway/internal', message: 'offline' } })
 {
@@ -247,6 +267,24 @@ remoteRead = async (request) => ({
   check(findType(openTree, 'button')[0].props['aria-expanded'] === true
     && findType(openTree, 'span').some(span => String(span.props?.style?.color).includes('--dsw-alias-state-error-primary')),
   'expanded state and failed-step color follow the host theme')
+  runner.dispose()
+}
+
+// Arbitrary routes can own Codex records. A previous execution in the
+// same session/turn is not evidence for a later, possibly foreign, step.
+for (const [provider, time, visible] of [['private', 1, true], ['codex-cli-lookalike', 6, false], ['foreign', undefined, false]]) {
+  const sessionId = 'history-' + provider
+  const turn = { turn: 2, status: 'closed', data: new Map(), steps: [{ step: 2, start: { time } }] }
+  const n = def.buildViewNode({ key: 'k', id: '2', state: {}, start: { location: { turn } } })
+  const runner = new Runner(activity.component)
+  const before = remoteCalls.length
+  remoteRead = async () => ({ ok: true, value: { available: true, turns: [{ ...SECRET_RECORD, sessionId }] } })
+  const input = props(sessionId, turn, { node: n })
+  runner.render(input)
+  await flush()
+  const tree = runner.render(input)
+  check(remoteCalls.length === before + 1 && remoteCalls[before].request.sessionId === sessionId
+    && remoteCalls[before].request.turn === 2 && !!tree === visible, 'authorized last-step lookup for ' + provider)
   runner.dispose()
 }
 
