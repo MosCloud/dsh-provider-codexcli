@@ -4,7 +4,7 @@
 
 Choose **OpenAI (Codex CLI)** in a main or child session. The plugin uses the account already signed in to the Codex CLI on your computer and draws on the same quota. You don't need another API key.
 
-**0.3.0 is a personal evaluation build, not a public release.** It's for one user with DSH stopped during the switch. Already using an older version? Read [Upgrade and rollback](#upgrade-and-rollback) before replacing it. Don't run old and new clients together.
+**0.3.1 is a personal evaluation build, not a public release.** It's for one user with DSH stopped during the switch. Already using an older version? Read [Upgrade and rollback](#upgrade-and-rollback) before replacing it. Don't run old and new clients together.
 
 ## Install
 
@@ -12,8 +12,8 @@ Install DeepSeek Harness (DSH) and Codex CLI first. Run `codex login status` in 
 
 **We recommend the full bundle.** It includes the model provider, child preset and dedicated tool for chat and `/codex-cli` tasks. If you only have the source, [build the package first](#build-from-source).
 
-1. Open a terminal in the directory containing `dsh-provider-codexcli-0.3.0.tgz`. Installation updates the dependencies of the selected DSH profile. Replace `web` in the example with the profile you actually use.
-2. Run `dsh plugin --profile web add "$PWD/dsh-provider-codexcli-0.3.0.tgz" --offline`. Offline installation requires the dependencies to be available locally. Keep the package. Don't add a separate symlink or patch.
+1. Open a terminal in the directory containing `dsh-provider-codexcli-0.3.1.tgz`. Installation updates the dependencies of the selected DSH profile. Replace `web` in the example with the profile you actually use.
+2. Run `dsh plugin --profile web add "$PWD/dsh-provider-codexcli-0.3.1.tgz" --offline`. Offline installation requires the dependencies to be available locally. Keep the package. Don't add a separate symlink or patch.
 3. Start DSH and check that the bundle is enabled in the plugin manager. Open **Settings → Codex CLI** and check the plugin client version, the registration status of `codex-cli` and the available models. A route listed as configured isn't necessarily running.
 
 If you only want chat and don't need dedicated delegation, you can [install the provider manually](#install-the-provider-manually) instead. Choose one installation method.
@@ -35,6 +35,16 @@ If you only want chat and don't need dedicated delegation, you can [install the 
 | Future Codex tasks | Settings → Codex CLI → Codex delegation | New dedicated tasks once the saved pair is active. Existing sessions and ordinary DSH delegation keep their own settings. |
 
 The menu shows your current selection, not what a past or running request used. Changing it doesn't affect a request already in progress.
+
+### Choose a response speed
+
+The built-in **OpenAI (Codex CLI)** provider starts on Standard. The DSH Owner can change the profile default in **Settings → Codex CLI → Default speed**. New child tasks follow that default, not the parent's override.
+
+- **Change one session.** Open the model menu at the bottom right of a main chat or a child chat that accepts follow-ups. Click the lightning row to switch between Standard and Fast. If Ultrafast is available, the row opens a list instead. Only speeds supported by the current account, workspace and model appear.
+- **Stay on Standard or follow the default.** Choosing Standard keeps this session on Standard even if the default changes to Fast. When acceleration is temporarily unavailable, choose **Use Standard for this session**. Click the curved arrow to follow the default again.
+- **Check the next request.** A lightning mark by the model means you've selected acceleration. Changing speed doesn't change the model, reasoning effort or a running request. Faster speeds may use more credits and aren't guaranteed to save time.
+
+If the plugin can't confirm the selected speed before sending, it requests Standard and shows a notice. It won't substitute another paid speed. If the service rejects a request, the plugin won't resend it. Switch to Standard and retry manually. See [available speeds and recovery](docs/DETAIL.md#choosing-a-response-speed).
 
 ### Set the defaults for Codex tasks
 
@@ -66,7 +76,7 @@ Session permissions, tool approvals, depth and concurrency limits still apply. I
 
 ## Settings
 
-Only the dedicated model and effort need **Save pair**. Model switches and the third-party profile switch save on click. The CLI path saves on Enter or when focus leaves the field. The version at the top identifies the loaded plugin client, not DSH, the CLI or the backend.
+Only the dedicated model and effort need **Save pair**. Speed choices, model switches and the third-party profile switch save on click. The CLI path saves on Enter or when focus leaves the field. The version at the top identifies the loaded plugin client, not DSH, the CLI or the backend.
 
 - **Models:** Main and child sessions share the list. Disabling a model doesn't change existing selections. The next request using that model will fail. Re-enable it or pick another model in the session. Save another dedicated default before disabling the current one. You can't disable the last confirmed available model.
 - **Fetch available models:** This reads the list without changing settings. Switches are unavailable if the list is incomplete or stale, there's no public route, or you lack permission. Wait for the list to load or fetch it again. The plugin checks again before saving. If the list changed, review your choice. If the browser offers a previous list, check it before clicking **Restore to …**. Nothing is restored automatically. See [model access and recovery](docs/DETAIL.md#the-model-list).
@@ -89,11 +99,11 @@ Each session reuses its own Codex thread. After a restart, the plugin checks the
 
 ## Upgrade and rollback
 
-1. **Stop DSH first.** Let tasks finish, close all old pages and quit every DSH instance sharing the profile. Back up the old plugin and matching configuration together, including custom routes, tool overrides and any `codex-cli-delegation.json`.
-2. **Review the old settings before replacing the plugin.** Recognized factory routes merge into `codex-cli`. Give any custom route using that ID a different name. The plugin won't take over a disabled or customized tool, or one with a conflicting name. [Review settings that need manual changes](docs/DETAIL.md#route-configuration-upgrade), then [install the new version](#install).
+1. **Stop DSH first.** Let tasks finish, close all old pages and quit every DSH instance sharing the profile. Back up the old plugin and matching configuration together, including custom routes, tool overrides and any `codex-cli-delegation.json` or `codex-cli-speed.json` files.
+2. **Review the old settings before replacing the plugin.** Coming from 0.3.0, keep your routes. Speed starts on Standard unless already set. For earlier versions, recognized factory routes merge into `codex-cli`. Give any custom route using that ID a different name. The plugin won't take over a disabled or customized tool, or one with a conflicting name. [Review settings that need manual changes](docs/DETAIL.md#route-configuration-upgrade), then [install the new version](#install).
 3. **Check before delegating.** Restart DSH and verify registration, enabled models, dedicated defaults and the delegation allowlist. Migration doesn't rewrite old sessions or global defaults. If an old chat prompts you to select a model, choose the model and effort again in the bottom-right menu.
 
-**To roll back**, stop DSH again, restore both the old plugin and its matching configuration, then restart and check your selections. Older versions don't convert v4 settings back automatically. Keep sessions, threads and the records that link them. Check accepted tasks before resubmitting.
+**To roll back**, stop DSH again, restore both the old plugin and its matching configuration, then restart and check your selections. Version 0.3.0 ignores speed preferences. Earlier versions don't convert v4 settings back automatically. Keep sessions, threads and the records that link them. Check accepted tasks before resubmitting.
 
 Old Owner pages can reconnect and still change the shared model list. Refreshing just one page isn't enough. Don't mix old and new clients. **This risk still blocks public release (33B / 8R-C2).**
 

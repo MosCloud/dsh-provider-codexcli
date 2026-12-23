@@ -149,7 +149,7 @@ function startFailure(bin: string, error: NodeJS.ErrnoException): LlmError {
 }
 
 /** Explicit read-only RPC allowlist whose local correlation may be abandoned safely. */
-const ABANDONABLE_READS = new Set(['model/list', 'thread/list', 'thread/turns/list', 'threadSection/list'])
+const ABANDONABLE_READS = new Set(['account/read', 'configRequirements/read', 'experimentalFeature/list', 'model/list', 'thread/list', 'thread/turns/list', 'threadSection/list'])
 
 export class CodexAppServer {
   private child: ChildProcess | undefined
@@ -533,7 +533,7 @@ export class CodexAppServer {
   /** Send one request and await its result. */
   async request<T>(
     method: string,
-    params: Record<string, unknown>,
+    params: Record<string, unknown> | null,
     signal?: AbortSignal,
     /** How long this call may wait; every request is bounded, none is unbounded. */
     timeoutMs = 60_000,
@@ -542,6 +542,9 @@ export class CodexAppServer {
     if (transport === undefined || this.disposed || !this.running) {
       throw new Error('codex app-server: not running')
     }
+    // configRequirements/read has no params schema. SDK types only admit
+    // objects; the line transport serializes the wire null unchanged.
+    const wire = params as object
     if (ABANDONABLE_READS.has(method)) {
       if (signal?.aborted === true) {
         throw new LlmError(`codex-cli: ${method} was aborted`, 'ABORTED')
@@ -556,7 +559,7 @@ export class CodexAppServer {
         controller.abort(new LlmError(`codex-cli: ${method} did not answer within ${limit}`, 'TIMEOUT'))
       }, Math.max(1, timeoutMs))
       try {
-        return await (transport.request(method, params, controller.signal) as Promise<T>)
+        return await (transport.request(method, wire, controller.signal) as Promise<T>)
       } finally {
         clearTimeout(timer)
         signal?.removeEventListener('abort', onAbort)
@@ -567,7 +570,7 @@ export class CodexAppServer {
     const deadline = expire(method, timeoutMs)
     try {
       return await Promise.race([
-        transport.request(method, params, signal) as Promise<T>,
+        transport.request(method, wire, signal) as Promise<T>,
         deadline.promise,
       ])
     } finally {

@@ -20,30 +20,30 @@ interface Prepared {
   resolve(target: Selection, signal?: AbortSignal): Promise<unknown>
 }
 
+export function authorizeOwner(context: Context, service: string, method: string, signal?: AbortSignal) {
+  const ctx = context as unknown as { invocation?: Invocation }
+  const call = ctx.invocation
+  const peer = call?.peer
+  const id = peer?.id
+  const guard = () => {
+    if (!call || call !== ctx.invocation || call.service !== service || call.request?.namespace !== service
+      || call.request.method !== method || !peer || call.peer !== peer || peer.principal?.kind !== 'owner'
+      || typeof id !== 'string' || !id.trim() || peer.id !== id || signal?.aborted || call.signal?.aborted || peer.signal?.aborted) {
+      throw new Error('Codex settings require a current owner invocation.')
+    }
+  }
+  guard()
+  return guard
+}
+
 export class DelegationSettings extends TypertRemoteService {
   constructor(ctx: Context, private store: DefaultsStore, private prepare: () => Promise<Prepared>) {
     super(ctx, service)
   }
 
-  private authorize(method: string, signal?: AbortSignal) {
-    const ctx = this.ctx as unknown as { invocation?: Invocation }
-    const call = ctx.invocation
-    const peer = call?.peer
-    const id = peer?.id
-    const guard = () => {
-      if (!call || call !== ctx.invocation || call.service !== service || call.request?.namespace !== service
-        || call.request.method !== method || !peer || call.peer !== peer || peer.principal?.kind !== 'owner'
-        || typeof id !== 'string' || !id.trim() || peer.id !== id || signal?.aborted || call.signal?.aborted || peer.signal?.aborted) {
-        throw new Error('Codex delegation settings require a current owner invocation.')
-      }
-    }
-    guard()
-    return guard
-  }
-
   @Remote
   async read(signal?: AbortSignal) {
-    const guard = this.authorize('read', signal)
+    const guard = authorizeOwner(this.ctx, service, 'read', signal)
     const { context, saved, candidates, check, resolve } = await this.prepare()
     const invalid = invalidReason(saved.selection, candidates)
     if (!invalid) await resolve(saved.selection, signal)
@@ -55,7 +55,7 @@ export class DelegationSettings extends TypertRemoteService {
 
   @Remote
   async save(request: unknown, signal?: AbortSignal) {
-    const guard = this.authorize('save', signal)
+    const guard = authorizeOwner(this.ctx, service, 'save', signal)
     const parsed = change.safeParse(request)
     if (!parsed.success) return { status: 'invalid' }
     const { context, revision, selection } = parsed.data

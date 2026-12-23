@@ -5,7 +5,7 @@ Harness (DSH) or delegate work to a child session. Both use **OpenAI (Codex CLI)
 The CLI handles sign-in and uses your existing quota. The plugin doesn't open
 another OAuth window, store credentials, refresh them or check your balance.
 
-**0.3.0 is a personal evaluation build, not a public release.** If you're
+**0.3.1 is a personal evaluation build, not a public release.** If you're
 [upgrading or rolling back](#route-configuration-upgrade), close the old pages
 and stop DSH first. Don't run two versions together.
 
@@ -23,7 +23,7 @@ and stop DSH first. Don't run two versions together.
 To install the bundle from a terminal, you need the `dsh` command and the
 package dependencies available locally. Open the directory containing the
 package. Replace `web` with your DSH profile name and run
-`dsh plugin --profile web add "$PWD/dsh-provider-codexcli-0.3.0.tgz" --offline`.
+`dsh plugin --profile web add "$PWD/dsh-provider-codexcli-0.3.1.tgz" --offline`.
 Start DSH and check that the bundle is enabled in the plugin manager. See
 [installation instructions](../README.en.md#install) or [中文安装说明](../README.md#安装)
 for building from source and installing the provider alone.
@@ -71,6 +71,46 @@ previous effort carries over and the new model rejects it
 verify the new model's context window before sending. Choose a model with known
 capacity. **Check the queue before resending:** a main session can keep the
 unsent message and process it first on your next send.
+
+## Choosing a response speed
+
+The built-in **OpenAI (Codex CLI)** provider starts on Standard. As the DSH
+Owner, open **Settings → Codex CLI → Default speed**. Choose a speed for
+sessions that follow this profile's default. New child tasks follow it too,
+even if the parent has its own setting.
+
+To change just one session, open its model menu beside the input. This works
+in main chats and child chats that accept follow-ups.
+
+- Click the lightning row to switch between Standard and Fast. If Ultrafast
+  is available, the row opens a list instead. You may see Standard and
+  Ultrafast without Fast.
+- Choosing Standard overrides the default. Click the curved arrow to follow
+  the default again. Hover over the control or focus it to check the scope.
+- A lightning mark by the model shows your choice for the next request.
+  It doesn't confirm a speedup or a charge. Faster speeds may use more
+  credits. Changing speed doesn't restart a healthy thread, change the
+  model or effort, or affect a running request or a follow-up that steers it.
+
+**Missing a speed?** Settings lists speeds across enabled models. The session
+menu checks the selected model, account and workspace. If no faster speed
+is available and there's no previous choice to manage, the control stays
+hidden. After changing accounts, reopen the menu and check your choice.
+If saving fails or the page can't confirm a change, check again before sending.
+
+**Before sending**, the plugin checks the actual thread. If the selected
+speed can't be confirmed, it requests Standard and shows a notice. It never
+picks a different paid speed. The preference stays saved. After the next
+successful accelerated request, the lightning mark returns and the notice
+clears, even if you refocused the window as the request finished.
+
+If you chose acceleration but only Standard is available now, choose
+**Use Standard for this session** in the model menu to stay on Standard
+when acceleration returns. This leaves the profile default unchanged.
+A disabled model still needs to be re-enabled or replaced.
+
+**If the service rejects a request**, the plugin doesn't resend it. Check
+the error and any work already done. You can switch to Standard and retry.
 
 ## Starting a dedicated local task
 
@@ -367,7 +407,7 @@ temporary threads with read-only access and no network, even with a session
 ID. Compaction prompts aren't trimmed. Helpers and sessionless requests
 don't take a persistent binding, use a chat slot, show activity or join a group.
 
-**Historical example, not a 0.3.0 measurement.** On 2026-12-17, before the
+**Historical example, not a measurement of this build.** On 2026-12-17, before the
 0.1.4 third-party switch, DSH estimated about 16.8K system tokens (71,261 bytes),
 21.1K tool tokens (75 DSH tools) and 3.4K skill-list tokens for a child using
 `gpt-6.1-terra` at low effort. Neither the tools nor the skill list went to
@@ -447,14 +487,15 @@ to stop grouping without affecting conversation recovery.
 
 ## Route configuration upgrade
 
-**0.3.0 supports one user switching versions with DSH stopped.** An older Owner
+**0.3.1 supports one user switching versions with DSH stopped.** An older Owner
 page can reconnect and change shared settings, including the enabled model list.
 Refreshing one tab doesn't rule this out. Mixing versions is unsupported and
 still blocks public release (33B / 8R-C2).
 
 1. Let tasks finish. Close all old clients and stop every DSH instance using
    the profile. Back up the old plugin and profile configuration together,
-   including any `codex-cli-delegation.json` and custom route or tool settings.
+   including custom route or tool settings and any `codex-cli-delegation.json`
+   or `codex-cli-speed.json` files.
 2. Check the cases below. Replace the plugin using one [installation method](../README.en.md#install).
    Don't load a manual copy alongside the bundle.
 3. Restart DSH. Check that `codex-cli` is registered, the models you need are
@@ -462,6 +503,11 @@ still blocks public release (33B / 8R-C2).
    the right IDs. The plugin doesn't rewrite global selections, existing
    sessions, thread bindings or threads. If an old chat prompts you to choose
    a model, select the model and effort again.
+
+**Coming from 0.3.0?** Keep the same route. The first upgrade starts on
+Standard if you have no saved speed preference. Version 0.3.0 ignores
+these preferences on rollback. If you return to 0.3.1 with the file still
+in place, check the saved choices before sending.
 
 **What changes automatically?** `routeDefaultsVersion: 4` merges recognized
 factory configurations for v1 Chat, v2 Chat + Agent and v3 Work + Agent into
@@ -498,6 +544,9 @@ routes. Keep session and thread data. Check accepted tasks before retrying.
 
 ## Where settings live
 
+- The Owner's [**speed choices**](#choosing-a-response-speed) for the profile
+  and individual sessions are stored in `codex-cli-speed.json`. They don't
+  change the CLI's own settings.
 - **Dedicated defaults** are a separate versioned record in the current
   profile, `codex-cli-delegation.json`. Only the Owner can read and save
   them through `codexCliDelegationSettings`.

@@ -1971,9 +1971,17 @@ exports.CatalogViewGate = CatalogViewGate;
     /** The row id this bundle's patch declares; the Host keys its settings entry by it. */
     const ROW_ID = 'llm-codex-cli'
     // @sync package.json version
-    const PLUGIN_VERSION = '0.3.0'
+    const PLUGIN_VERSION = '0.3.1'
 
     const zh = {
+      speedTitle: '回答速度', speedDefault: '默认速度', speedStandard: '标准',
+      speedScope: '用于跟随默认的主、子会话', speedLocal: '仅本会话', speedFollow: '跟随默认',
+      speedCost: '加速可能消耗更多额度', speedReset: '恢复跟随默认',
+      speedPinStandard: '本会话使用标准速度',
+      speedChoose: '选择速度', speedOff: '切回标准', speedOn: '切换到 Fast',
+      speedFallback: '上次请求未能加速，已改用标准速度。',
+      speedUnavailable: '加速不可用，已使用标准速度。', speedRejected: '加速请求被拒绝，可切回标准后重试。',
+      speedChanged: '速度已在别处更改，请核对。', speedFailed: '未能确认速度，请重新读取。',
       nav: 'Codex CLI',
       title: 'Codex CLI 模型路由',
       pluginVersion: '当前插件版本',
@@ -2095,6 +2103,14 @@ exports.CatalogViewGate = CatalogViewGate;
       turnStateUnknown: '结果未知',
     }
     const en = {
+      speedTitle: 'Response speed', speedDefault: 'Default speed', speedStandard: 'Standard',
+      speedScope: 'Main and child sessions following the default', speedLocal: 'This session only', speedFollow: 'Following default',
+      speedCost: 'Faster speeds may use more credits', speedReset: 'Follow default',
+      speedPinStandard: 'Use Standard for this session',
+      speedChoose: 'Choose speed', speedOff: 'Switch to Standard', speedOn: 'Switch to Fast',
+      speedFallback: 'The last request used Standard because acceleration was unavailable.',
+      speedUnavailable: 'Using Standard because acceleration is unavailable.', speedRejected: 'Request rejected. Switch to Standard and try again.',
+      speedChanged: 'Speed changed elsewhere. Check the current choice.', speedFailed: 'Could not confirm speed. Reload to check.',
       nav: 'Codex CLI',
       title: 'Codex CLI model route',
       pluginVersion: 'Plugin version',
@@ -2307,6 +2323,259 @@ exports.CatalogViewGate = CatalogViewGate;
         })),
         result: strictCodec('DelegationResult'),
       })),
+    }
+
+    const SPEED_SERVICE = 'codexCliSpeed'
+    const SPEED_REMOTE = {
+      package: NS + '-speed',
+      descriptors: ['read', 'save'].map(method => ({
+        ...AGENT_ACTIVITY_REMOTE.descriptors[0], method, namespace: SPEED_SERVICE,
+        service: SPEED_SERVICE, id: NS + '#' + SPEED_SERVICE + '/' + method,
+        description: 'Codex request speed (owner only).',
+        parameters: [{ name: 'request', source: 'json', wire: 'request',
+          codec: strictCodec('SpeedRequest'), strictCodec: strictCodec('SpeedRequest') }],
+        result: strictCodec('SpeedResult'),
+      })),
+    }
+
+    // One live snapshot per target, shared by the composer marker, menu and pane.
+    // No browser persistence: dropping the last subscriber also drops its proof.
+    function speedViews(call) {
+      const entries = new Map()
+      function refresh(except) {
+        for (const entry of entries.values()) if (entry !== except) entry.invalidate()
+      }
+      function target(key, sessionId) {
+        const request = sessionId ? { sessionId } : {}
+        function create() {
+          const listeners = new Set()
+          let controller, invalidated = false
+          const publish = state => {
+            entry.state = state
+            for (const fn of listeners) fn()
+          }
+          const entry = {
+            listeners,
+            invalidate() {
+              if (controller) invalidated = true
+              else void entry.load()
+            },
+            async load(selection) {
+              if (controller || !listeners.size) return
+              const previous = entry.state?.view
+              const saving = selection !== undefined
+              const ctl = controller = new AbortController()
+              let error
+              if (saving) {
+                publish({ view: previous, busy: true })
+                try {
+                  const { context, revision } = previous
+                  const result = await call('save', { ...request, selection, context, revision }, ctl.signal)
+                  if (result?.status !== 'applied') error = result?.status === 'conflict' ? 'speedChanged' : 'speedFailed'
+                } catch { error = 'speedFailed' }
+                if (ctl.signal.aborted) return
+                if (!sessionId) refresh(entry)
+              } else publish(undefined)
+              try {
+                const view = await call('read', request, ctl.signal)
+                if (ctl.signal.aborted || invalidated) return
+                if (view?.writable !== true || !Array.isArray(view.available) || !view.available.includes('default')
+                  || !view.available.includes(view.effective)) throw new Error('Invalid speed view')
+                // Focus hides the old view while reading. Keep only the intent for turn-end invalidation.
+                entry.wantsAcceleration = view.wantsAcceleration
+                entry.updated = Date.now()
+                publish({ view, error })
+                return !error
+              } catch {
+                if (!ctl.signal.aborted && !invalidated) publish(saving || previous ? { error: 'speedFailed' } : undefined)
+              } finally {
+                controller = undefined
+                if (invalidated) { invalidated = false; void entry.load() }
+              }
+            },
+            dispose() { controller?.abort(); listeners.clear() },
+          }
+          return entry
+        }
+        return {
+          subscribe(fn) {
+            let entry = entries.get(key)
+            if (!entry) entries.set(key, entry = create())
+            entry.listeners.add(fn)
+            if (entry.listeners.size === 1) void entry.load()
+            return () => {
+              entry.listeners.delete(fn)
+              if (!entry.listeners.size) { entry.dispose(); entries.delete(key) }
+            }
+          },
+          snapshot: () => entries.get(key)?.state,
+          reload: () => entries.get(key)?.load(),
+          turnEnded() {
+            const entry = entries.get(key)
+            if (entry?.wantsAcceleration) entry.invalidate()
+          },
+          open() {
+            const entry = entries.get(key)
+            if (entry && !entry.back && (!entry.updated || Date.now() - entry.updated > 1000)) void entry.load()
+          },
+          // The host returns focus to the root button on Esc. Do not replace
+          // that button with a loading state in the same pane transition.
+          back() {
+            const entry = entries.get(key)
+            if (!entry) return
+            entry.back = true
+            queueMicrotask(() => { entry.back = false })
+          },
+          save: selection => entries.get(key)?.load(selection),
+        }
+      }
+      return { target, refresh: () => refresh(), dispose() {
+        for (const entry of entries.values()) entry.dispose()
+        entries.clear()
+      } }
+    }
+
+    const speedCSS = `
+.dsh-speed { display:flex; align-items:center; gap:4px; color:var(--dsw-alias-label-primary); }
+.dsh-speed button { display:flex; align-items:center; gap:7px; border:none; padding:0 8px; height:34px; font:inherit; font-size:13px; color:inherit; background:transparent; border-radius:var(--dsw-radius-md,8px); cursor:pointer; }
+.dsh-speed button:hover,.dsh-speed button:focus-visible { background:var(--dsw-alias-interactive-bg-hover); }
+.dsh-speed button:focus-visible { outline:2px solid var(--dsw-alias-state-business-primary); outline-offset:-2px; }
+.dsh-speed button:disabled { opacity:.5; cursor:default; }
+.dsh-speed-segments { gap:2px; padding:3px; border-radius:10px; background:var(--dsw-alias-interactive-bg-hover); }
+.dsh-speed-segments button { justify-content:center; min-width:62px; padding:0 12px; height:28px; color:var(--dsw-alias-label-secondary); }
+.dsh-speed-segments button[aria-pressed=true] { background:var(--dsw-alias-bg-base); color:var(--dsw-alias-label-primary); font-weight:550; box-shadow:0 1px 4px var(--dsw-alias-border-l2); }
+`
+    const speedPaths = {
+      bolt: 'M12.65 .87C13.91 -.56 16.14 .23 15.78 2.25L14.66 7.64H20.79C22.54 7.64 23.35 9.57 22.18 10.94L11.1 23.17C9.84 24.59 7.66 23.63 8.07 21.67L9.23 16.17H3.19C1.47 16.17 .66 14.3 1.79 12.92Z',
+      reset: 'M4 4v6h6M4 10a8 8 0 1 1 1 7',
+      next: 'm9 5 7 7-7 7', check: 'm4 12 5 5 11-11',
+    }
+    function speedIcon(name, size, color) {
+      return h('svg', { width: size, height: size, viewBox: '0 0 24 24', 'aria-hidden': true, style: { color },
+        ...(name === 'bolt' ? { fill: 'currentColor' } : { fill: 'none', stroke: 'currentColor', strokeWidth: 1.8,
+          strokeLinecap: 'round', strokeLinejoin: 'round' }) }, h('path', { d: speedPaths[name] }))
+    }
+
+    function SpeedButton({ tip, children, ...props }) {
+      const [position, set] = React.useState()
+      const show = e => {
+        if (!tip || !e.currentTarget.matches(':focus-visible')) return
+        const r = (e.currentTarget.closest('[role=menu]') ?? e.currentTarget.closest('.dsh-speed')).getBoundingClientRect()
+        set({ left: Math.max(8, Math.min(window.innerWidth - 248, r.left)), top: r.top - 10 })
+      }
+      return h(React.Fragment, null, h('button', {
+        type: 'button', ...props, title: tip,
+        // The selected row also receives automatic focus after a pointer drill.
+        // Only a keyboard action should open its hint without hovering.
+        ...(props.autoFocus ? { onKeyUp: show } : { onFocus: show }),
+        onBlur: () => set(undefined), onMouseMove: () => set(undefined),
+      }, children), position && tip ? h('span', { 'aria-hidden': true, style: {
+        position: 'fixed', ...position, zIndex: 1000, transform: 'translateY(-100%)', maxWidth: 'min(240px, 90vw)',
+        whiteSpace: 'normal', pointerEvents: 'none', fontSize: 12, lineHeight: 1.5,
+        borderRadius: 7, padding: '5px 8px', color: 'var(--dsw-alias-bg-base)', background: T.label,
+      } }, tip) : null)
+    }
+
+    // Read the same directory snapshot as the native ModelSelect, including
+    // the host's default selection. Never infer the next model from lastUsed.
+    function SpeedSession(props) {
+      const { directory, generation, sessionId } = props
+      const connection = useConnection(generation)
+      const state = React.useSyncExternalStore(directory.subscribe, directory.getSnapshot)
+      const running = props.useSession(s => s.running)
+      if (!connection || !sessionId || !state.routable || state.status !== 'ready'
+        || state.current?.provider !== 'codex-cli') return null
+      return h(SpeedControl, { ...props, running, identity: JSON.stringify([connection.id, sessionId, state.current.model]) })
+    }
+
+    function SpeedDefault(props) {
+      const connection = useConnection(props.generation)
+      return connection ? h(SpeedControl, { ...props, kind: 'settings', identity: JSON.stringify([connection.id, props.scope]) }) : null
+    }
+
+    function SpeedControl({ kind, speed, identity, sessionId, t, locked, openPane, dismiss, running, row }) {
+      const store = React.useMemo(() => speed.target(identity, sessionId), [speed, identity, sessionId])
+      const state = React.useSyncExternalStore(store.subscribe, store.snapshot)
+      const view = state?.view
+      const runningStore = React.useRef()
+      const panel = React.useRef()
+      React.useEffect(() => {
+        if (kind === 'options') store.open()
+        if (kind === 'pane') return store.back
+      }, [kind, store])
+      React.useEffect(() => {
+        if (kind === 'right' && !running && runningStore.current === store) store.turnEnded()
+        runningStore.current = running ? store : undefined
+      }, [kind, store, running])
+      const settings = kind === 'settings'
+      const pane = kind === 'pane'
+      const retry = state?.error && h('div', { role: 'alert', style: { color: T.error, fontSize: 12 } },
+        t(state.error), ' ', h('button', { type: 'button', role: settings ? undefined : 'menuitem', onClick: store.reload }, t('retry')))
+      if (!view) return kind === 'right' || kind === 'notice' ? null : retry ?? null
+      const tiers = ['default', 'priority', 'ultrafast'].filter(id => view.available.includes(id))
+      const name = id => id === 'priority' ? 'Fast' : id === 'ultrafast' ? 'Ultrafast' : t('speedStandard')
+      const active = view.effective !== 'default'
+      const custom = view.selection !== 'follow'
+      const origin = t(custom ? 'speedLocal' : 'speedFollow')
+      const label = t('speedTitle') + ': ' + name(view.effective) + ' · ' + origin
+      const warning = view.status === 'unavailable' || view.selection === null ? 'speedUnavailable' : undefined
+      if (kind === 'notice') {
+        if (view.notice && view.wantsAcceleration) {
+          const message = view.notice === 'rejected' ? 'speedRejected' : 'speedFallback'
+          return h('div', { role: 'status', style: { fontSize: 12, color: T.secondary, padding: '4px 8px' } }, t(message))
+        }
+        return null
+      }
+      if (kind === 'right') return active && !warning ? h('span', {
+        role: 'img', title: label, 'aria-label': label,
+        style: { display: 'flex', flex: 'none', color: T.label, marginInlineEnd: -6 },
+      }, speedIcon('bolt', 12)) : null
+      const canPin = !settings && tiers.length === 1 && view.wantsAcceleration
+      if (tiers.length === 1 && !canPin && !warning && !retry && (settings || !custom)) return null
+      const choose = async id => {
+        if (state.busy || locked) return
+        const current = panel.current
+        if (await store.save(id) && pane && current && panel.current === current) dismiss()
+      }
+      const button = (attrs, ...children) => h(SpeedButton, {
+        disabled: locked, 'aria-disabled': state.busy, ...attrs,
+      }, ...children)
+      const details = tiers.includes('ultrafast')
+      const tip = [t(details ? 'speedChoose' : active ? 'speedOff' : 'speedOn'), origin,
+        ...(!active || details ? [t('speedCost')] : [])].join(' · ')
+      const scope = settings ? t('speedScope') : t('speedLocal')
+      const reset = t('speedReset') + ' · ' + name(view.defaultSpeed)
+      const choices = tiers.map(id => {
+        const checked = !canPin && view.effective === id
+        const info = scope + (id === 'default' ? '' : ' · ' + t('speedCost'))
+        return button({ key: id, tip: info, 'aria-label': name(id) + ' · ' + info,
+          ...(settings ? { 'aria-pressed': checked } : {
+            autoFocus: checked, role: 'menuitemradio', 'aria-checked': checked,
+            style: { width: '100%', justifyContent: 'space-between' },
+          }),
+          onClick: () => choose(id),
+        }, name(id), pane && checked ? speedIcon('check', 16) : null)
+      })
+      const controls = settings || pane
+        ? h('div', { className: 'dsh-speed' + (settings ? ' dsh-speed-segments' : ''), role: pane ? 'menu' : 'group', ref: panel,
+            'aria-label': t(settings ? 'speedDefault' : 'speedTitle'), style: pane ? { flexDirection: 'column', gap: 0 } : undefined }, ...choices)
+        : h('div', { className: 'dsh-speed' },
+          tiers.length > 1 ? button({
+            tip, 'aria-label': t('speedTitle') + ': ' + name(view.effective) + ' · ' + tip, style: { flex: 1, color: active ? T.label : T.secondary },
+            ...(details ? { role: 'menuitem', 'aria-haspopup': true, 'data-model-menu-pane': NS,
+              onClick: () => openPane({ key: NS, title: t('speedTitle') }) }
+              : { role: 'switch', 'aria-checked': active, onClick: () => choose(active ? 'default' : 'priority') }),
+          }, speedIcon('bolt', 13, active ? 'var(--dsw-alias-state-business-primary)' : T.tertiary),
+          name(view.effective), details ? speedIcon('next', 12, T.tertiary) : null)
+            : canPin ? button({ role: 'menuitem', style: { flex: 1 }, onClick: () => choose('default') }, t('speedPinStandard'))
+            : custom ? h('span', { style: { flex: 1, fontSize: 13, paddingInline: 8, color: T.secondary } }, name('default')) : null,
+          custom ? button({ role: 'menuitem', 'aria-label': reset, tip: reset, onClick: () => choose('follow'),
+            style: { width: 34, justifyContent: 'center', color: T.secondary } }, speedIcon('reset', 16)) : null)
+      return h(React.Fragment, null, h('style', null, speedCSS),
+        settings ? h('div', { className: 'dsh-cx023-row', style: { ...row, display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap' } },
+          h('div', { style: { fontSize: 14, fontWeight: 550 } }, t('speedDefault')), controls) : controls,
+        warning && !view.notice ? h('div', { role: 'status', style: { fontSize: 12, color: T.secondary, padding: '4px 8px' } }, t(warning)) : null,
+        retry)
     }
 
     // Session + turn is the only read key. Never fetch a session history to render a row.
@@ -4141,7 +4410,11 @@ exports.CatalogViewGate = CatalogViewGate;
         !writable ? h('div', { role: 'status', style: { marginTop: 12, padding: '9px 11px', border: `${T.hairline} solid ${T.border}`, borderRadius: T.radiusSm } }, t('readOnly')) : null,
         h('div', { role: 'alert', 'aria-live': 'assertive', 'aria-atomic': 'true', 'data-dsh-cx-alert': true, style: srOnly }, alertText),
         h('div', { role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true', 'data-dsh-cx-status': true, style: srOnly }, politeStatus),
-        section(t('routeConfig'), h('div', null, ...allRouteNodes)),
+        section(t('routeConfig'), h('div', null, ...allRouteNodes,
+          builtin && planned && writable && props.speed ? h(SpeedDefault, {
+            speed: props.speed, t, row, generation: props.generation, locked: modelsBusy || modelsPending,
+            scope: [snapshotContextKey, snapshotToken, snapshotModels, shownLiveView.snapshot.snapshotGeneration],
+          }) : null)),
         section(t('models'), h('div', { role: 'group', 'aria-labelledby': modelsTitleId, 'aria-describedby': modelsHelpId, 'data-dsh-cx-models': true },
           h('div', { id: modelsHelpId, className: 'dsh-cx023-models-note', 'data-dsh-cx-note': modelsErrorView === null ? 'help' : 'error', style: { color: modelsErrorView === null ? T.secondary : T.error } },
             h('span', null, noteText),
@@ -4300,6 +4573,46 @@ exports.CatalogViewGate = CatalogViewGate;
         const readActivity = reader.read
         ctx.effect(() => () => reader.dispose(), 'codex-cli activity reader')
 
+        let speed
+        if (typeof ctx.remote?.$mount === 'function' && typeof ctx.inject === 'function') {
+          let face, unmount, unplug, release
+          const ready = new Promise(resolve => { release = resolve })
+          void ctx.remote.$mount(SPEED_REMOTE).then(dispose => {
+            if (disposedClient) { dispose?.(); return }
+            unmount = dispose
+            unplug = ctx.inject(['remote.' + SPEED_SERVICE], scope => {
+              face = scope.remote[SPEED_SERVICE]
+              release()
+            })
+          }).catch(() => release())
+          speed = speedViews(async (method, request, signal) => {
+            await ready
+            signal.throwIfAborted()
+            const result = await face?.[method](request, signal)
+            if (!result?.ok) throw result?.error
+            return result.value
+          })
+          ctx.effect(() => {
+            window.addEventListener?.('focus', speed.refresh)
+            return () => {
+              window.removeEventListener?.('focus', speed.refresh)
+              speed.dispose()
+              release()
+              unplug?.()
+              unmount?.()
+            }
+          }, 'codex-cli request speed')
+          ctx.inject(['modelDirectories'], scope => {
+            const directories = scope.modelDirectories
+            for (const [slot, kind] of [['right', 'right'], ['dock', 'notice'], ['model.options', 'options'], ['model.pane', 'pane']]) {
+              const name = 'conversation.input.' + slot
+              scope.effect(() => ctx.slots.inject(name, () => ctx.slots.register({
+                name, ...(kind === 'pane' ? { key: NS } : { id: NS + '-speed', order: 100 }),
+                inject: id => ({ speed, kind, t, generation, directory: directories.directoryFor(id).store }),
+              }, SpeedSession)))
+            }
+          })
+        }
         let delegation
         if (typeof ctx.remote?.$mount === 'function' && typeof ctx.inject === 'function') {
           let face, release, unmount, unplug
@@ -4372,7 +4685,7 @@ exports.CatalogViewGate = CatalogViewGate;
           // The client half cannot see the Host plugin's variables: provider
           // ids come from the settings value, not from `config`.
           inject: () => ({
-            t, generation, delegation, settings: settingsFace, models: modelsFace, ...(readCatalog === undefined ? {} : { readCatalog }),
+            speed, t, generation, delegation, settings: settingsFace, models: modelsFace, ...(readCatalog === undefined ? {} : { readCatalog }),
             onSettingsUpdated: handler => {
               try {
                 if (typeof ctx.remote?.$on === 'function') return ctx.remote.$on('settings/document-updated', (ns, revision) => { if (ns === ROW_ID) handler(revision) })

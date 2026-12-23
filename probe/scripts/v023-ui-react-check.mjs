@@ -3056,6 +3056,190 @@ await test('S6 shared range: guard every narrowing, not just the switch click', 
   }
 })
 
+await test('R7 real slots: one snapshot, direct save, stale completion and tier filtering', async () => {
+  const assert = (await import('node:assert/strict')).default
+  const slots = new Map(), writes = [], reads = []
+  const S = 'default', F = 'priority', U = 'ultrafast'
+  let strings, resolveLate, finishSave, turnView, readGate, connection = { id: 1 }
+  const listeners = new Set()
+  const selection = new Map()
+  const face = {
+    async read({ sessionId }) {
+      reads.push(sessionId)
+      if (sessionId === 'slow') await new Promise(resolve => { resolveLate = resolve })
+      const selected = selection.get(sessionId) ?? (sessionId === 'slow' ? F : 'follow')
+      const effective = selected === 'follow' ? turnView?.defaultSpeed ?? S : selected
+      const value = {
+        context: sessionId, revision: writes.length, writable: true, status: 'ready',
+        available: sessionId === 'none' ? [S] : sessionId === 'ultra' ? [S, U] : [S, F],
+        effective, selection: selected, defaultSpeed: S, wantsAcceleration: effective !== S, ...turnView,
+      }
+      if (readGate) await readGate.promise
+      return { ok: true, value }
+    },
+    async save(request) {
+      writes.push(request)
+      if (request.sessionId === 'pending') await new Promise(resolve => { finishSave = resolve })
+      if (request.sessionId === 'conflict') return { ok: true, value: { status: 'conflict' } }
+      selection.set(request.sessionId, request.selection)
+      return { ok: true, value: { status: 'applied', revision: writes.length } }
+    },
+  }
+  const state = { current: { provider: 'codex-cli', model: 'test' }, routable: true, status: 'ready' }
+  const store = { getSnapshot: () => state, subscribe: () => () => {} }
+  const generation = { getSnapshot: () => connection, subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn) } }
+  const ctx = {
+    get: () => ({ generation }), effect: fn => fn(), inject: (_, fn) => fn(ctx),
+    modelDirectories: { directoryFor: () => ({ store }) },
+    remote: { $mount: async () => () => {}, codexCliSpeed: face },
+    locale: { register(_, locales) { strings = locales.zh }, bind: () => key => strings[key] },
+    slots: { inject: (_, fn) => fn(), register(meta, Component) {
+      if (meta.name !== 'conversation.input.dock' || meta.id.endsWith('-speed')) slots.set(meta.name, { meta, Component })
+    } },
+  }
+  record.factory(() => React).apply(ctx)
+  const container = document.createElement('div')
+  const root = createRoot(container)
+  const render = (sessionId, pane = false, running = false) => act(async () => {
+    root.render(['right', 'dock', pane ? 'model.pane' : 'model.options'].map(name => {
+      const slot = slots.get('conversation.input.' + name)
+      assert(slot, 'missing ' + name)
+      return React.createElement(slot.Component, {
+        ...slot.meta.inject(sessionId), key: name, sessionId, locked: false, session: {},
+        useSession: f => f({ running }), useProjection: () => ({ next: state.current }),
+      })
+    }))
+  })
+  const get = selector => container.querySelector(selector)
+  const press = selector => act(async () => get(selector).click())
+  try {
+    await render('a')
+    assert.deepEqual(reads, ['a'])
+    assert(!container.innerHTML.includes('Ultrafast'))
+    await press('[role=switch]')
+    assert.deepEqual(writes[0], { sessionId: 'a', selection: F, revision: 0, context: 'a' })
+    assert.equal(get('[role=img] svg').getAttribute('width'), '12')
+    assert.equal(get('[role=switch] svg').getAttribute('width'), '13')
+    await press('[role=switch]')
+    assert.equal(writes.at(-1).selection, S)
+    assert(!get('[role=img]'))
+    await press('[role=menuitem]')
+    assert.equal(writes.at(-1).selection, 'follow')
+    assert(!get('[role=menuitem]'))
+    await render('slow')
+    await render('none')
+    await act(async () => resolveLate())
+    assert(!get('button,[role=img]'))
+    await render('pending')
+    await press('[role=switch]')
+    await render('none')
+    await act(async () => finishSave())
+    assert(!get('button,[role=img]'))
+    await render('a')
+    await press('[role=switch]')
+    assert(get('[role=img]'))
+    await act(async () => { connection = null; listeners.forEach(fn => fn()) })
+    assert(!get('button,[role=img]'))
+    selection.clear()
+    await act(async () => { connection = { id: 2 }; listeners.forEach(fn => fn()) })
+    assert.equal(get('[role=switch]').getAttribute('aria-checked'), 'false')
+    await render('ultra', true)
+    assert.deepEqual([...container.querySelectorAll('button')].map(b => b.textContent), ['标准', 'Ultrafast'])
+    await render('conflict')
+    await press('[role=switch]')
+    assert(!get('[role=img]'))
+    assert.equal(reads.filter(id => id === 'conflict').length, 2)
+    // Keep the same slots mounted: the turn boundary alone must refresh the marker.
+    const finish = async (id, next) => {
+      await render(id, false, true)
+      turnView = next
+      await render(id)
+    }
+    for (const source of ['follow', F]) {
+      const id = 'recover-' + source
+      const ready = { selection: source, effective: F, wantsAcceleration: true }
+      turnView = ready
+      await render(id)
+      assert(get('[role=img]'))
+      const before = reads.length
+      await finish(id, {
+        selection: source === 'follow' ? 'follow' : null, effective: S, wantsAcceleration: true,
+        status: 'unknown', notice: 'unavailable', available: [S],
+      })
+      assert.deepEqual([...container.querySelectorAll('[role=status]')].map(x => x.textContent),
+        [strings.speedFallback], source + ': show one fallback notice')
+      assert(!get('[role=img]') && !/Fast|Ultrafast/.test(container.innerHTML))
+      await finish(id, ready)
+      assert(get('[role=img]') && !get('[role=status]'), source + ': restore marker without reopening')
+      assert.equal(reads.length, before + 2)
+    }
+    for (const source of ['follow', S]) {
+      const id = 'standard-' + source
+      turnView = { selection: source, effective: S, wantsAcceleration: false, notice: source === S ? 'unavailable' : undefined }
+      await render(id)
+      const before = reads.length
+      await finish(id, turnView)
+      assert.equal(reads.length, before, 'Standard needs no end-of-turn refresh')
+      assert(!get('[role=img],[role=status]'))
+    }
+    turnView = undefined
+    check(true, 'R7 inherited and explicit acceleration: one fallback, automatic recovery, quiet Standard')
+    const focus = () => act(async () => window.dispatchEvent(new Event('focus')))
+    const fast = { defaultSpeed: F }
+    const lost = { available: [S], status: 'unknown', notice: 'unavailable', wantsAcceleration: true }
+    for (const [id, from, to] of [['fallback', fast, lost], ['recovery', lost, fast], ['standard', {}, {}]]) {
+      turnView = from
+      await render(id, false, true)
+      const n = reads.length
+      const stale = readGate = Promise.withResolvers()
+      await focus()
+      turnView = to
+      await render(id)
+      assert.equal(reads.length, n + 1, 'no parallel read at turn end')
+      const fresh = readGate = Promise.withResolvers()
+      await act(async () => stale.resolve())
+      const pending = !get('[role=img],[role=status]')
+      await act(async () => fresh.resolve())
+      readGate = undefined
+      const notices = [...container.querySelectorAll('[role=status]')].map(x => x.textContent)
+      const bolt = !!get('[role=img]')
+      check(pending && reads.length === n + (id === 'standard' ? 1 : 2) && bolt === (to === fast)
+        && (to === lost ? notices.length === 1 && notices[0] === strings.speedFallback : !notices.length),
+        'R7 focus overlaps turn end: ' + id, { pending, reads: reads.length - n, bolt, notices })
+    }
+    for (const source of ['follow', F]) {
+      const id = 'pin-' + source
+      const n = writes.length
+      turnView = { ...lost, selection: source === 'follow' ? 'follow' : null }
+      await render(id)
+      assert.equal(writes.length, n)
+      assert(!get('[role=img]') && !/Fast|Ultrafast/.test(container.innerHTML))
+      const pin = [...container.querySelectorAll('button[role=menuitem]')].find(b => b.textContent.includes('标准'))
+      check(!!pin, 'R7 can explicitly select Standard while unavailable: ' + source)
+      if (!pin) continue
+      turnView = { available: [S], status: 'unknown', notice: 'unavailable' }
+      const before = reads.length
+      await act(async () => pin.click())
+      assert.deepEqual(writes.slice(n), [{ sessionId: id, selection: S, context: id, revision: n }])
+      assert.equal(reads.length, before + 1)
+      assert(!get('[role=img],[role=status]') && get('[role=menuitem]'))
+      turnView = fast
+      await focus()
+      assert.equal(get('[role=switch]').getAttribute('aria-checked'), 'false')
+      await press('[role=menuitem]')
+      assert.equal(writes.at(-1).selection, 'follow')
+      assert(get('[role=img]') && !get('[role=menuitem]'))
+    }
+    turnView = undefined
+    const n = reads.length
+    state.current = { provider: 'other', model: 'test' }
+    await render('a')
+    assert(!get('button,[role=img]'))
+    assert.equal(reads.length, n)
+    check(true, 'R7 shared speed view, real save, explicit Standard vs follow, stale reply and provider isolation')
+  } finally { await act(async () => root.unmount()) }
+})
+
 await test('S6 live dock: requests, cancellation, stale data and fallback', async () => {
   let dock
   record.factory(() => React).apply({
