@@ -152,6 +152,7 @@ async function run(plan, mode = 'agent', hooks = {}, options = {}) {
   server.completedAt = undefined
   const events = []
   let text = ''
+  let replayState
   let usageChunk
   let reason
   let error
@@ -162,10 +163,10 @@ async function run(plan, mode = 'agent', hooks = {}, options = {}) {
       events.push({ type: chunk.type, at: Date.now(), afterTerminal: server.completedAt !== undefined })
       if (chunk.type === 'text-delta') text += chunk.text
       if (chunk.type === 'usage') usageChunk = chunk.usage
-      if (chunk.type === 'finish') reason = chunk.reason
+      if (chunk.type === 'finish') { reason = chunk.reason; replayState = chunk.replayState }
     }
   } catch (caught) { error = caught }
-  return { server, adapter, events, text, usageChunk, reason, error, bindings: adapter.exportBindings() }
+  return { server, adapter, events, text, usageChunk, replayState, reason, error, bindings: adapter.exportBindings() }
 }
 
 // Pure collector boundary cases.
@@ -280,16 +281,42 @@ for (const [label, plan] of [
     && seen.steps[2].step.kind === 'fileChange' && seen.steps[2].step.label === '1 file changed'
     && seen.finishes.length === 1 && seen.finishes[0].state === 'completed',
   'agent reports normalized command/file activity and completed turn to sink', JSON.stringify({ seen, text: r.text }))
+  check(r.replayState?.response?.codexHasSteps === true && !JSON.stringify(r.bindings).includes('codexHasSteps'),
+    'activity is signalled only in response metadata, not the binding')
   const chatSeen = []
   const chatSink = { startTurn: x => chatSeen.push(x), step: x => chatSeen.push(x), finishTurn: x => chatSeen.push(x) }
-  await run(t => [completed(t, msg('m', 'CHAT', 'final_answer')), done(t)], 'chat', { sessionTurn: () => 1, activity: chatSink })
+  const empty = await run(t => [completed(t, msg('m', 'CHAT', 'final_answer')), done(t)], 'chat', { sessionTurn: () => 1, activity: chatSink })
+  check(empty.replayState?.response && !('codexHasSteps' in empty.replayState.response), 'no marker without steps')
   check(chatSeen.length === 2 && chatSeen[0].turn === 1 && chatSeen[1].state === 'completed',
     'ordinary turns start and close activity even without steps')
+  // A completion-only burst must finish even while the first storage write is held.
+  {
+    let release
+    const gate = new Promise(resolve => { release = resolve })
+    const store = new AgentActivityStore({ table: () => ({ entries: () => [], put: () => gate }) })
+    const burst = t => [completed(t, doneCommand), completed(t, msg('m', 'BURST', 'final_answer')), done(t)]
+    const delayed = {
+      startTurn(input) { void store.startTurn(input) },
+      step(input) { void store.applyStep(input) },
+      finishTurn(input) { void store.finishTurn(input) },
+    }
+    const result = await run(burst, 'chat', { sessionTurn: () => 1, activity: delayed })
+    const pending = store.readTurn('child-session', 1).turns.length === 0
+    release()
+    await store.flush()
+    check(pending && result.text === 'BURST' && result.replayState?.response?.codexHasSteps === true
+      && store.readTurn('child-session', 1).turns[0]?.steps.length === 1,
+      'finish marks a normalized step before storage publishes, without awaiting the write')
+    const unavailable = await run(burst, 'chat', { sessionTurn: () => 1,
+      activity: { startTurn() {}, step: () => false, finishTurn() {} } })
+    check(unavailable.text === 'BURST' && !('codexHasSteps' in unavailable.replayState.response),
+      'unavailable sink declines the step without adding an empty disclosure')
+  }
   const throwing = { startTurn() { throw new Error('sink start') }, step() { throw new Error('sink step') }, finishTurn() { throw new Error('sink finish') } }
   const resilient = await run(t => [
     started(t, runningCommand), completed(t, doneCommand), completed(t, msg('m', 'STILL_OK', 'final_answer')), done(t),
   ], 'agent', { sessionTurn: () => 1, activity: throwing })
-  check(resilient.error === undefined && resilient.text === 'STILL_OK' && resilient.reason?.kind === 'stop',
+  check(resilient.error === undefined && !resilient.replayState?.response?.codexHasSteps && resilient.text === 'STILL_OK' && resilient.reason?.kind === 'stop',
     'throwing activity sink never changes the delivered answer or finish')
   {
     // Real AgentActivityStore: start put succeeds, step batch put rejects asynchronously, finish succeeds.

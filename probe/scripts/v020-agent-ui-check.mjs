@@ -114,6 +114,16 @@ const node = project('closed', 17, 'codex-cli')
 check(node.groupTree === 'turn' && node.anchorSeq > 16 && node.anchorSeq < 17 && node.key === 'k'
   && project('closed', null, 'codex-cli-agent').anchorSeq < 20,
   'position before final answer or end; stable turn key')
+const marked = (status, step, flags) => {
+  const turn = { turn: 1, status, steps: [{ step }], data: new Map(), end: { seq: 20 } }
+  const matches = flags.map((codexHasSteps, i) => ({ event: { type: 'assistant/message',
+    data: { step: i + 1, message: { source: { replayState: { response: { codexHasSteps } } } } } } }))
+  return def.buildViewNode({ key: 'k', start: { location: { turn } }, matches }).groupTree
+}
+check(marked('closed', 2, [false, true]) === 'process', 'marked last reply contributes to native duration')
+check(marked('closed', 2, [true]) === 'turn' && marked('closed', 2, [true, undefined]) === 'turn'
+  && marked('open', 1, [true]) === 'turn' && marked('closed', 1, ['true']) === 'turn',
+  'never borrow membership from earlier attempts, open turns or malformed metadata')
 const custom = project('closed', 17, 'my-codex')
 check(custom?.key === node.key && custom.visibility !== 'hidden',
   'a custom history key stays mounted for authorized lookup, without guessing from its name')

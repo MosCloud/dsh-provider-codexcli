@@ -214,10 +214,14 @@ the shell command. Concurrent actions have separate lines. Scroll after three.
 Click an action for details. A step can finish before the answer is ready.
 If you steer the conversation, a new run replaces the previous run's steps.
 DSH shows the final answer once, when the turn succeeds. To review the last
-run, expand the elapsed time **before** the answer. Click the step count
-inside to collapse the entire process, including injected context. Click
-the elapsed time to reopen it. If the duration isn't expandable, the step
-count toggles just the steps. With folding off, the list stays open and the
+run, expand the elapsed time **before** the answer, then click the step
+count. This toggles only the list, not injected context or the answer.
+Closing and reopening the duration preserves the list's state for that turn.
+A private flag in the reply's replay metadata indicates that this run
+submitted steps for storage. It contains no details and grants no access.
+The answer doesn't wait for writes. If the record is missing or access
+is denied, no details appear. Older replies can show the count directly
+if the duration isn't expandable. With folding off, the list stays open and the
 heading isn't a button. A run without steps adds no control.
 
 In expanded details, consecutive successful “Run command” steps share

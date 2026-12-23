@@ -22,7 +22,7 @@ If you only want chat and don't need dedicated delegation, you can [install the 
 
 1. Open a conversation. In the bottom-right model menu, pick a model under **OpenAI (Codex CLI)**. Check the session's working directory and [file permissions](#file-access-and-data).
 2. Try “Explain a Git branch in one sentence.” DSH shows the status and elapsed time. When Codex runs a command or edits a file, click the action in the conversation for details.
-3. The answer appears all at once when the turn succeeds. To review the last run, expand the elapsed time before the answer. If it isn't clickable, use the step count below it. A run without steps adds no control.
+3. The answer appears all at once when the turn succeeds. To review the last run, expand the elapsed time before the answer, then click the step count. Closing and reopening the duration preserves your choice. For older turns without an expandable duration, click the step count directly. A run without steps adds no control.
 
 **Progress display:** Main and child sessions each show their own Codex CLI actions. A summary can now save and show a file or directory name without its parent path. If the CLI doesn't identify the action, you may only see “Running command”. Each turn retains up to 50 steps. When the list fills up, new steps replace finished ones, starting at the top. The list opens at the bottom. Scroll up to read, then return to the bottom to follow new steps. Missing names and steps in older records aren't reconstructed. [Storage and access](docs/DETAIL.md#session-roles-and-native-activity)
 

@@ -667,7 +667,10 @@ export function apply(ctx: Context, config: Config): void {
   }
   const activity: AgentActivitySink = {
     startTurn: input => { void activityStore?.startTurn(input).catch(activityWarning) },
-    step: input => { void activityStore?.applyStep(input).catch(activityWarning) },
+    step: input => {
+      if (!activityStore) return false
+      void activityStore.applyStep(input).catch(activityWarning)
+    },
     finishTurn: input => { void activityStore?.finishTurn(input).catch(activityWarning) },
   }
   // Activity is independent of answer selection. Minimal hosts can still answer.

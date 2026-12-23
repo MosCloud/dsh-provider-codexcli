@@ -2007,7 +2007,6 @@ exports.CatalogViewGate = CatalogViewGate;
       listingFiles: '正在浏览目录',
       runCommand: '运行命令',
       ranCommands: '运行了 {n} 条命令',
-      collapseProcess: '收起整个执行过程',
       runningCommand: '正在运行命令',
       searchCode: '搜索代码',
       searchingCode: '正在搜索代码',
@@ -2152,7 +2151,6 @@ exports.CatalogViewGate = CatalogViewGate;
       listingFiles: 'Browsing directory',
       runCommand: 'Run command',
       ranCommands: 'Ran {n} commands',
-      collapseProcess: 'Collapse the entire turn process',
       runningCommand: 'Running command',
       searchCode: 'Search code',
       searchingCode: 'Searching code',
@@ -2725,13 +2723,18 @@ exports.CatalogViewGate = CatalogViewGate;
           if (!turn) return null
           // History uses the authorized plugin record and last-step time,
           // not a provider allowlist (custom routes have arbitrary IDs).
-          const expected = turn.steps?.at(-1)?.data?.get(admissionKind)
+          const last = turn.steps?.at(-1)
+          const expected = last?.data?.get(admissionKind)
+          // rc.4 decides whether duration is clickable before the authorized history read.
+          const reply = turn.status === 'closed' && c.matches?.findLast(m => m.event.type === 'assistant/message')?.event.data
+          const marked = last && reply?.step === last.step
+            && reply?.message?.source?.replayState?.response?.codexHasSteps === true
           // Only a sort position: tail of the open transcript, then immediately
           // before the host's final response (or end if the turn has no reply).
           const boundary = turn.data.get('turn-process')?.answerAnchorSeq ?? turn.end?.seq
           const anchorSeq = boundary == null ? Number.MAX_SAFE_INTEGER : boundary - 0.05
           return { key: c.key, kind: activityKind, id: c.id, target: 'chat', location, anchorSeq,
-            groupTree: 'turn', visibility: 'visible', data: { expected } }
+            groupTree: marked ? 'process' : 'turn', visibility: 'visible', data: { expected } }
         },
       })
     }
@@ -2910,10 +2913,8 @@ exports.CatalogViewGate = CatalogViewGate;
       const provider = props.useProjection('modelSelection')?.lastUsed?.provider
       const folding = props.usePresentation(policy => policy.foldCompletedTurns)
       const reason = turn.end?.data.reason.kind
-      // This turn-level node isn't a process member. Its own foldable flag
-      // cannot say whether the native duration button actually toggles.
       const native = folding && turnProcess?.hasContent && !['aborted', 'interrupted', 'error'].includes(reason)
-      const own = live || (folding && !native)
+      const own = live || folding
       const enabled = live
         ? running && isCodex(provider) && (!node.data.expected || node.data.expected === provider)
         : turn.status === 'closed' && (!native || turnProcess.open)
@@ -2923,7 +2924,7 @@ exports.CatalogViewGate = CatalogViewGate;
       const listId = React.useId()
       const list = React.useRef(null)
       const follow = React.useRef(true)
-      const open = own ? expanded : !native || turnProcess.open
+      const open = !own || expanded
       const steps = row?.steps.map(s => ({ id: s.id, state: s.state, ...activityAction(s) }))
       const details = open && steps ? activityDetails(steps) : []
       // Only move the inner list. A rolling window can append without growing.
@@ -2936,8 +2937,7 @@ exports.CatalogViewGate = CatalogViewGate;
 
       const { title, active, suffix, total } = activitySummary(steps, row.omittedSteps, t)
       const omitted = open && row.omittedSteps > 0 ? t('agentStepsOmitted').replace('{n}', row.omittedSteps) : ''
-      const shared = !own && native && open && typeof turnProcess.setOpen === 'function'
-      const arrow = (own || shared) && h('span', { style: { display: 'flex', transform: open ? 'rotate(180deg)' : undefined } }, activityIcon('down', 13))
+      const arrow = own && h('span', { style: { display: 'flex', transform: open ? 'rotate(180deg)' : undefined } }, activityIcon('down', 13))
       const header = active.length && !open
         ? h('span', { className: 'cx-rows' }, active.map((step, i) => h('span', { key: step.id, className: 'cx-row' },
           activityIcon(step.kind), actionLabel(step, true, t),
@@ -2950,9 +2950,8 @@ exports.CatalogViewGate = CatalogViewGate;
           arrow)
       return h('div', { 'data-codex-activity': turn.turn },
         h('style', null, activityCSS),
-        own || shared ? h('button', { type: 'button', 'aria-expanded': open, 'aria-controls': listId,
-          'aria-label': shared ? [title, omitted, t('collapseProcess')].filter(Boolean).join(' · ') : undefined,
-          onClick: shared ? () => turnProcess.setOpen(false) : () => toggle(value => !value) }, header) : header,
+        own ? h('button', { type: 'button', 'aria-expanded': open, 'aria-controls': listId,
+          onClick: () => toggle(value => !value) }, header) : header,
         h('ol', {
           id: listId, ref: list, hidden: !open, 'aria-label': t('agentSteps'),
           tabIndex: details.length > 3 ? 0 : undefined,
