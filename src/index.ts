@@ -12,11 +12,12 @@ import { promisify } from 'node:util'
 import type {} from '@deepseek-ai/cordis-plugin-loader'
 import type {} from '@deepseek-ai/dsh-settings'
 import type { Context, Volatile } from '@deepseek-ai/cordis'
+import type { LlmError, StreamChunk } from '@deepseek-ai/dsh-llm'
 import z from '@deepseek-ai/schemastery'
 
 import { CodexAppServer } from './appserver.ts'
 import { CodexChatAdapter, DEFAULT_IDLE_TIMEOUT_MS } from './adapter.ts'
-import type { RouteMode, RouteProfile } from './adapter.ts'
+import type { RouteImageReader, RouteMode, RouteProfile } from './adapter.ts'
 import type { AgentActivitySink } from './agent-activity.ts'
 import { AgentActivityRemote } from './agent-activity-remote.ts'
 import { Speed, SpeedRemote } from './speed.ts'
@@ -363,10 +364,19 @@ export function apply(ctx: Context, config: Config): void {
   let server: CodexAppServer | undefined
   let starting: { epoch: number; bin: string; promise: Promise<void>; instance?: CodexAppServer } | undefined
   let speed: Speed | undefined
+  const imageReader = (): RouteImageReader | undefined => {
+    try {
+      const attachments = ctx.get?.('attachments') as unknown as { readImage?: unknown } | undefined
+      return attachments !== undefined && typeof attachments.readImage === 'function'
+        ? attachments as RouteImageReader
+        : undefined
+    } catch { return undefined }
+  }
   const catalog = new ModelCatalog(catalogSource, () => config.modelCacheTtlMinutes.get() * 60_000, {
     onList: (active, generation) => speed?.onList(active, generation),
     sharedBudgetMs: () => 30_000,
     defaultWaitMs: () => 6_000,
+    imageTransportAvailable: () => imageReader() !== undefined,
   })
   // Read-only, owner-only catalogue Remote; degrade when the host lacks Cordis
   // service registration (minimal host), but never swallow real duplicate errors.
@@ -736,6 +746,7 @@ export function apply(ctx: Context, config: Config): void {
         pendingSettingsRefresh: () => settingsRefresh?.promise,
         clearSettingsRefresh: promise => { if (settingsRefresh?.promise === promise) settingsRefresh = undefined },
         serverStopNotice: (instance) => instance === undefined ? undefined : stopNotices.get(instance),
+        imageReader: () => imageReader(),
       },
       DEFAULT_IDLE_TIMEOUT_MS,
       ctx.logger,
@@ -750,6 +761,23 @@ export function apply(ctx: Context, config: Config): void {
       })
       return dispose
     }, `codex-cli: route ${profile.provider}`)
+  }
+
+  if (profiles.length > 0) {
+    const adaptersByProvider = new Map(profiles.map((profile, index) => [profile.provider, adapters[index]]))
+    ctx.on('llm/stream', (options, next) => {
+      const adapter = options.provider === undefined ? undefined : adaptersByProvider.get(options.provider)
+      if (adapter === undefined) return next()
+      const refusal: LlmError | undefined = adapter.preflightRawRequest(options)
+      if (refusal === undefined) return next()
+      return (async function* (): AsyncIterable<StreamChunk> {
+        const failure = refusal.failure
+        yield {
+          type: 'finish',
+          reason: failure.code === 'ABORTED' ? { kind: 'aborted', failure } : { kind: 'error', failure },
+        }
+      })()
+    })
   }
 
   // The optional delegation row depends on this actual registration, not just a matching id.

@@ -5,7 +5,7 @@ Harness (DSH) or delegate work to a child session. Both use **OpenAI (Codex CLI)
 The CLI handles sign-in and uses your existing quota. The plugin doesn't open
 another OAuth window, store credentials, refresh them or check your balance.
 
-**0.3.2 is a personal evaluation build, not a public release.** If you're
+**0.3.3 is a personal evaluation build, not a public release.** If you're
 [upgrading or rolling back](#route-configuration-upgrade), close the old pages
 and stop DSH first. Don't run two versions together.
 
@@ -23,7 +23,7 @@ and stop DSH first. Don't run two versions together.
 To install the bundle from a terminal, you need the `dsh` command and the
 package dependencies available locally. Open the directory containing the
 package. Replace `web` with your DSH profile name and run
-`dsh plugin --profile web add "$PWD/dsh-provider-codexcli-0.3.2.tgz" --offline`.
+`dsh plugin --profile web add "$PWD/dsh-provider-codexcli-0.3.3.tgz" --offline`.
 Start DSH and check that the bundle is enabled in the plugin manager. See
 [installation instructions](../README.en.md#install) or [中文安装说明](../README.md#安装)
 for building from source and installing the provider alone.
@@ -42,6 +42,42 @@ at least one available model is on. If a route is only configured, check
 [its registration status](#route-registration-status).
 The version in the header identifies the loaded plugin client, not DSH,
 the CLI or the backend.
+
+## Sending images
+
+You can send images from a main session or a child session that accepts
+follow-ups. Paste an image into the composer, or click **+** at the bottom left
+and choose **File**. PNG, JPG, WebP and GIF are supported. DSH's limits on the
+number of images, each image's size and the total size still apply.
+
+Images can be sent alone or with text. Multiple images keep the order in which
+you added them, and the same image added more than once keeps every occurrence.
+Use the close button on a thumbnail to remove an image before sending.
+
+Image support is enabled only when Codex CLI's model list explicitly declares
+image input and DSH can read the attachment. The model list and exact model
+lookup follow the same capability. A model with missing or conflicting
+capability information is treated as text-only. If the current model only
+accepts text, DSH shows “The current model does not support images; switch to a
+model that does” and keeps the draft. Remove the image or switch to a model
+that supports images before sending again.
+
+DSH stores and validates the image. The plugin reads the validated bytes and
+media type and sends them inline as native image input in the original
+positions. It doesn't switch to a local file path and doesn't keep a separate
+image copy or temporary file. Ordinary files still travel as file references or
+notes, not raw bytes.
+
+On a reusable thread, a follow-up sends only the new message. A text-only
+follow-up doesn't reread or resend earlier images. If you switch a session to a
+text-only model, text follow-ups still work; DSH replaces old images with
+omission notes, so the text-only model can't see them. Switching back to a
+vision model restores images that remain valid in the current history.
+
+If any image to be sent can't be read or fails validation, the whole turn isn't
+sent: no partial message is delivered and the thread binding doesn't advance.
+Re-add the image, switch to a supported model, or check that the attachment is
+available before retrying. DSH's own downscaling and image limits still apply.
 
 ## Changing a session's model
 
@@ -382,12 +418,14 @@ input, extra permissions, authentication tokens or attestations on demand.
   startup. A late confirmation can still trigger one interrupt. Cleanup of
   the isolated process has a 90-second hard stop. The plugin doesn't replay
   the request or resume the uncertain thread.
-- **Text only.** The plugin doesn't forward file or image bytes. DSH replaces
-  images with an omission notice and files with a reference that may include
-  size, hash and a read-only path, or an explanation if unavailable. Even a
-  notice by itself can be sent as text. On an older custom chat route with
-  an unknown model ID, images may instead be dropped from mixed messages.
-  An image-only request then fails with `INVALID_REQUEST`.
+- **Images need model support and readable attachments.** Images are sent only
+  when the CLI model list declares image input and DSH can read the attachment.
+  Missing or conflicting capability information is treated as text-only.
+  Ordinary files are never forwarded as raw bytes; DSH may replace files with
+  references that include size, hash and a read-only path, or with an
+  explanation if unavailable. A failed image read, an unsupported model or
+  cancellation with pending images sends no turn and doesn't advance the
+  binding. DSH's image limits and omission rules still apply.
 - **Generation options:** The CLI protocol doesn't support `temperature`,
   `top_p`, `max_tokens` or `stop`. Setting them has no effect here.
 
@@ -443,6 +481,15 @@ compaction keep their own prompts and output requirements. They use fresh
 temporary threads with read-only access and no network, even with a session
 ID. Compaction prompts aren't trimmed. Helpers and sessionless requests
 don't take a persistent binding, use a chat slot, show activity or join a group.
+Helper requests containing images are refused before dispatch.
+
+**Images and history.** For user messages with images, projection keeps ordered
+text and image parts in the history fingerprint, so replacing, reordering,
+removing or repeating an image changes the frontier. Historical tool-result
+images aren't sent as native images. On a text-only route, DSH replaces old
+images with omission notes before the plugin sees them. A rebuild sends only
+images that are still valid in the current history; images already marked
+offloaded aren't read or sent again.
 
 **Historical example, not a measurement of this build.** On 2026-12-17, before the
 0.1.4 third-party switch, DSH estimated about 16.8K system tokens (71,261 bytes),
@@ -463,6 +510,10 @@ conversation. Expect a slower first reply after a rebuild.
   the thread and latest completed turn before appending. If they're missing,
   changed elsewhere or can't be verified, it rebuilds without deleting the old
   thread. Idle time alone never expires a valid binding.
+- A rebuilt thread resends valid images from the current history in their
+  original order. Old images omitted or marked offloaded by DSH aren't
+  reconstructed. Switching back from a text-only model restores images from
+  the current effective history when a rebuild is required.
 - `maxThreads` (32 by default) limits the in-memory cache, not saved sessions.
   The least recently used idle entry leaves the cache first. The next request
   can still restore it from disk.
@@ -524,7 +575,7 @@ to stop grouping without affecting conversation recovery.
 
 ## Route configuration upgrade
 
-**0.3.2 supports one user switching versions with DSH stopped.** An older Owner
+**0.3.3 supports one user switching versions with DSH stopped.** An older Owner
 page can reconnect and change shared settings, including the enabled model list.
 Refreshing one tab doesn't rule this out. Mixing versions is unsupported and
 still blocks public release (33B / 8R-C2).

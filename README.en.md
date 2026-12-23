@@ -4,7 +4,7 @@
 
 Choose **OpenAI (Codex CLI)** in a main or child session. The plugin uses the account already signed in to the Codex CLI on your computer and draws on the same quota. You don't need another API key.
 
-**0.3.2 is a personal evaluation build, not a public release.** It's for one user with DSH stopped during the switch. Already using an older version? Read [Upgrade and rollback](#upgrade-and-rollback) before replacing it. Don't run old and new clients together.
+**0.3.3 is a personal evaluation build, not a public release.** It's for one user with DSH stopped during the switch. Already using an older version? Read [Upgrade and rollback](#upgrade-and-rollback) before replacing it. Don't run old and new clients together.
 
 ## Install
 
@@ -12,8 +12,8 @@ Install DeepSeek Harness (DSH) and Codex CLI first. Run `codex login status` in 
 
 **We recommend the full bundle.** It includes the model provider, child preset and dedicated tool for chat and `/codex-cli` tasks. If you only have the source, [build the package first](#build-from-source).
 
-1. Open a terminal in the directory containing `dsh-provider-codexcli-0.3.2.tgz`. Installation updates the dependencies of the selected DSH profile. Replace `web` in the example with the profile you actually use.
-2. Run `dsh plugin --profile web add "$PWD/dsh-provider-codexcli-0.3.2.tgz" --offline`. Offline installation requires the dependencies to be available locally. Keep the package. Don't add a separate symlink or patch.
+1. Open a terminal in the directory containing `dsh-provider-codexcli-0.3.3.tgz`. Installation updates the dependencies of the selected DSH profile. Replace `web` in the example with the profile you actually use.
+2. Run `dsh plugin --profile web add "$PWD/dsh-provider-codexcli-0.3.3.tgz" --offline`. Offline installation requires the dependencies to be available locally. Keep the package. Don't add a separate symlink or patch.
 3. Start DSH and check that the bundle is enabled in the plugin manager. Open **Settings → Codex CLI** and check the plugin client version, the registration status of `codex-cli` and the available models. A route listed as configured isn't necessarily running.
 
 If you only want chat and don't need dedicated delegation, you can [install the provider manually](#install-the-provider-manually) instead. Choose one installation method.
@@ -27,6 +27,14 @@ If you only want chat and don't need dedicated delegation, you can [install the 
 **Progress display:** Main and child sessions each show their own Codex CLI actions. A summary can now save and show a file or directory name without its parent path. If the CLI doesn't identify the action, you may only see “Running command”. Each turn retains up to 50 steps. When the list fills up, new steps replace finished ones, starting at the top. The list opens at the bottom. Scroll up to read, then return to the bottom to follow new steps. Missing names and steps in older records aren't reconstructed. [Storage and access](docs/DETAIL.md#session-roles-and-native-activity)
 
 **No models in the menu?** Check that `codex` is on the `PATH` that DSH uses. If it works in your terminal but not in the desktop app, paste the full path from `which codex` into **codex executable**, press Enter, then click **Fetch available models**. Enable at least one available model or the provider may not appear in the menu.
+
+## Send images
+
+When the selected model supports images, paste into the composer in a main session or a child session that accepts follow-ups, or click **+** at the bottom left and choose **File**. You can send images alone, with text, several at once, or add the same image again; click the close button on a thumbnail to remove one before sending. PNG, JPG, WebP and GIF are supported, with DSH's limits on count and size. Image support comes from Codex CLI's model list. A text-only model shows “The current model does not support images; switch to a model that does” and keeps your draft.
+
+If you switch to a text-only model, you can still send text. DSH replaces old images with omission notes, so that model can't see them. Switching back to a vision model restores images that are still valid in the current history.
+
+If an image won't send, check that the model supports images and the attachment is still readable; then remove the image, switch models or add it again. If any image to be sent can't be read or fails validation, the whole turn isn't sent and no successful record is saved. Images that DSH omitted or unloaded aren't reconstructed. Ordinary files still travel as file references or notes.
 
 ## Choose a model and reasoning effort
 
@@ -95,9 +103,9 @@ Codex runs its own file and command tools in its sandbox. They don't go through 
 
 Each turn uses the session's current directory and policy, including when you switch worktrees. Changes don't affect operations already underway. Stopping a task or encountering an error won't undo changes. The plugin doesn't replay requests automatically. Check the workspace before retrying.
 
-The plugin sends text, not raw attachments. DSH may substitute a note or a file reference. The DSH context estimate can include tools and instructions that weren't sent. See [what Codex receives and how usage is counted](docs/DETAIL.md#prompt-projection-and-helper-requests).
+Models that support images receive images and text; ordinary files are sent only as references or notes. See [plugin details](docs/DETAIL.md#sending-images) for delivery, failure and rebuild behavior.
 
-Each session reuses its own Codex thread. After a restart, the plugin checks the thread before resuming it. If it can't verify the thread, it starts another from the conversation history. Don't write to the same thread from another client at the same time: the plugin may miss the change. Grouping isn't archiving. The plugin never automatically archives or deletes threads. See [thread storage and grouping](docs/DETAIL.md#where-these-threads-show-up-in-the-codex-app).
+Each session reuses its own Codex thread. After a restart, the plugin checks the thread before resuming it. If it can't verify the thread, it starts another from the current valid history. Don't write to the same thread from another client at the same time: the plugin may miss the change. Grouping isn't archiving. The plugin never automatically archives or deletes threads. See [thread storage and grouping](docs/DETAIL.md#where-these-threads-show-up-in-the-codex-app).
 
 ## Upgrade and rollback
 

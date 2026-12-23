@@ -38,6 +38,11 @@ const user = (text, source) => ({
   content: [block(text)],
   ...source === undefined ? {} : { source },
 })
+const imageMessage = (blocks, source) => ({
+  role: 'user',
+  content: blocks,
+  ...source === undefined ? {} : { source },
+})
 const assistant = text => ({ role: 'assistant', content: [block(text)] })
 const toolResult = (id, text, isError = false) => ({
   role: 'tool', content: [block(text)], toolCallId: id, isError, source: { kind: 'tool', callId: id },
@@ -606,6 +611,285 @@ const identityChild = (parent, self, root = 'lead') =>
   expectReject(() => project([{ role: 'tool', toolCallId: 'bad', content: 'not-an-array' }, user('q')], { sessionRole: 'ordinary' }), 'malformed tool content is refused instead of appearing successful')
   expectReject(() => projectAuxiliaryRequest(request([{ role: 'tool', toolCallId: 'bad', content: 'not-an-array' }], { purpose: 'compaction' })),
     'malformed auxiliary tool content is refused')
+}
+
+// 4b. Image-bearing user messages: ordered parts, image-aware history identity,
+//     malformed-reference rejection, and fixed text-only compatibility.
+{
+  const A = 'a'.repeat(64)
+  const B = 'b'.repeat(64)
+  const C = 'c'.repeat(64)
+  const img = (hex, extra = {}, blockExtra = {}) => ({
+    type: 'image',
+    attachment: {
+      attachmentId: `sha256:${hex}`,
+      mediaType: 'image/png',
+      width: 320,
+      height: 180,
+      bytes: 3427,
+      ...extra,
+    },
+    ...blockExtra,
+  })
+  const expectedImage = (hex, extra = {}) => ({
+    type: 'image',
+    attachmentId: `sha256:${hex}`,
+    mediaType: 'image/png',
+    width: 320,
+    height: 180,
+    bytes: 3427,
+    ...extra.offloaded === true ? { offloaded: true } : {},
+  })
+  const safeProject = (label, fn) => {
+    try {
+      return fn()
+    } catch (error) {
+      check(false, label, `${error?.code ?? error?.name}: ${error?.message ?? String(error)}`)
+      return null
+    }
+  }
+  const digestOf = (blocks, source) => safeProject(
+    `projection succeeds for digest case ${JSON.stringify(blocks.map(part => part.type))}`,
+    () => project([imageMessage(blocks, source)], { sessionRole: 'ordinary' }),
+  )?.frontier.digest
+
+  // Pure image is itself a valid actionable turn.
+  const pure = safeProject('pure image projection succeeds', () => project([
+    imageMessage([img(A, {
+      name: 'screen.png',
+      data: 'data:image/png;base64,AAAA',
+      path: '/Users/private/screen.png',
+      originalDimensions: { width: 640, height: 360 },
+    })]),
+  ], { sessionRole: 'ordinary' }))
+  if (pure) {
+    const message = pure.history.messages[0]
+    check(pure.history.messages.length === 1 && message?.role === 'user' && message?.actionable === true,
+      'pure image is a valid actionable user input')
+    check(message?.text === '' && JSON.stringify(message?.parts) === JSON.stringify([expectedImage(A)]),
+      'pure image projects a stable reference without mutable display metadata')
+    const serializedParts = JSON.stringify(message?.parts)
+    check(!serializedParts.includes('screen.png')
+      && !serializedParts.includes('data:')
+      && !serializedParts.includes('base64')
+      && !/\/(?:Users|tmp|home|var|private)\//.test(serializedParts)
+      && !serializedParts.includes('originalDimensions')
+      && !Object.hasOwn(message?.parts?.[0] ?? {}, 'name'),
+    'projected image parts carry no display name, bytes, data URL, path, or extra metadata')
+    check(classifyTurnInput(pure) === 'actionable', 'pure image alone classifies as actionable')
+  }
+  const plainTextMessage = project([user('plain text only')], { sessionRole: 'ordinary' }).history.messages[0]
+  check(!Object.hasOwn(plainTextMessage, 'parts'), 'pure text user message keeps the original shape without parts')
+
+  const mixed = safeProject('mixed text and image projection succeeds', () => project([
+    imageMessage([block('before'), img(A), block('middle'), img(B), block('after')]),
+  ], { sessionRole: 'ordinary' }))
+  if (mixed) {
+    const message = mixed.history.messages[0]
+    const parts = message?.parts ?? []
+    check(message?.text === 'before\nmiddle\nafter', 'legacy text field keeps the existing text-only join')
+    check(parts.map(part => part.type).join(',') === 'text,image,text,image,text'
+      && parts[0]?.text === 'before' && parts[2]?.text === 'middle' && parts[4]?.text === 'after',
+    'mixed text/image order and text positions are preserved')
+    check(parts[1]?.attachmentId === `sha256:${A}` && parts[3]?.attachmentId === `sha256:${B}`
+      && parts[1]?.width === 320 && parts[1]?.height === 180 && parts[1]?.bytes === 3427
+      && parts[1]?.mediaType === 'image/png',
+    'mixed image identity and order are preserved')
+  }
+
+  const sameTextA = digestOf([block('same'), img(A)])
+  const sameTextB = digestOf([block('same'), img(B)])
+  check(sameTextA !== undefined && sameTextB !== undefined && sameTextA !== sameTextB,
+    'same text with a different image changes the frontier digest')
+  const sameTextNone = digestOf([block('same')])
+  check(sameTextA !== undefined && sameTextNone !== undefined && sameTextA !== sameTextNone,
+    'deleting an image changes the frontier digest')
+  const sameTextRenamed = digestOf([block('same'), img(A, { name: 'renamed.png' })])
+  check(sameTextA !== undefined && sameTextRenamed !== undefined && sameTextA === sameTextRenamed,
+    'changing only the mutable display filename keeps the frontier digest equal')
+  const renamedParts = safeProject('renamed image projection succeeds', () => project([
+    imageMessage([img(A, { name: 'renamed.png' })]),
+  ], { sessionRole: 'ordinary' }))?.history.messages[0]?.parts
+  check(JSON.stringify(renamedParts) === JSON.stringify([expectedImage(A)]),
+    'mutable display filename is absent from projected parts')
+
+  const movedA = digestOf([img(A), block('x')])
+  const movedA2 = digestOf([block('x'), img(A)])
+  check(movedA !== undefined && movedA2 !== undefined && movedA !== movedA2,
+    'moving one image across text changes the frontier digest')
+  const ab = digestOf([img(A), img(B)])
+  const ba = digestOf([img(B), img(A)])
+  check(ab !== undefined && ba !== undefined && ab !== ba,
+    'swapping image order changes the frontier digest')
+  const oneA = digestOf([block('dup'), img(A)])
+  const twoA = digestOf([block('dup'), img(A), img(A)])
+  check(oneA !== undefined && twoA !== undefined && oneA !== twoA,
+    'duplicating an image changes the frontier digest')
+  const dupProjection = safeProject('duplicate image projection succeeds', () => project([
+    imageMessage([img(A), img(A)]),
+  ], { sessionRole: 'ordinary' }))
+  check(JSON.stringify(dupProjection?.history.messages[0]?.parts) === JSON.stringify([expectedImage(A), expectedImage(A)]),
+    'duplicate image occurrences are preserved in position and count')
+
+  const offloadBase = digestOf([block('offload'), img(A)])
+  const offloadMarked = digestOf([block('offload'), img(A, {}, { offloaded: true })])
+  check(offloadBase !== undefined && offloadMarked !== undefined && offloadBase !== offloadMarked,
+    'offloaded history marker changes the frontier digest')
+  const offloadProjection = safeProject('offloaded image projection succeeds', () => project([
+    imageMessage([img(A, {}, { offloaded: true })]),
+  ], { sessionRole: 'ordinary' }))
+  check(JSON.stringify(offloadProjection?.history.messages[0]?.parts) === JSON.stringify([expectedImage(A, { offloaded: true })]),
+    'offloaded marker is preserved on the projected image part')
+
+  const produced = mixed
+  check(produced && produced.frontier.digest === projectedHistoryDigest(
+    produced.history.baseInstructions, produced.history.messages, 1), 'image-bearing frontier digest uses projectedHistoryDigest')
+
+  // Production prefix digest: appending text to an image-bearing prefix, or appending an image turn
+  // to a text prefix, leaves the committed prefix hash stable.
+  const imagePrefix = safeProject('image prefix projection succeeds', () => project([
+    imageMessage([img(A)]),
+  ], { sessionRole: 'ordinary' }))
+  const imageThenText = safeProject('image plus text follow-up projection succeeds', () => project([
+    imageMessage([img(A)]), assistant('a1'), user('follow-up'),
+  ], { sessionRole: 'ordinary' }))
+  if (imagePrefix && imageThenText) {
+    const prefixDigest = projectedHistoryDigest(
+      imageThenText.history.baseInstructions, imageThenText.history.messages.slice(0, 1), 1)
+    check(prefixDigest === imagePrefix.frontier.digest && imageThenText.frontier.digest !== imagePrefix.frontier.digest,
+      'appending a text follow-up keeps the image-bearing prefix digest stable')
+  }
+  const textPrefix = project([
+    systemMessage([{ name: 'dsh:keep', text: 'rules', order: 1 }]), user('q1'),
+  ], { sessionRole: 'ordinary' })
+  const textThenImage = safeProject('text plus image turn projection succeeds', () => project([
+    systemMessage([{ name: 'dsh:keep', text: 'rules', order: 1 }]), user('q1'), assistant('a1'),
+    imageMessage([img(A), block('q2')]),
+  ], { sessionRole: 'ordinary' }))
+  if (textThenImage) {
+    const prefixDigest = projectedHistoryDigest(
+      textThenImage.history.baseInstructions, textThenImage.history.messages.slice(0, 1), 1)
+    check(prefixDigest === textPrefix.frontier.digest && textThenImage.frontier.digest !== textPrefix.frontier.digest,
+      'appending an image turn keeps the prior text prefix digest stable')
+    check(classifyTurnInput(textThenImage, { matched: true, messageCount: 1 }) === 'actionable',
+      'a new image after a matched assistant boundary is classified appendable')
+  }
+
+  // Fixed text-only baselines captured from the previous build. These must not move.
+  const textBaseline = project([
+    user('hello'), assistant('world'), toolResult('call-1', 'result', true), user('second'),
+  ], { sessionRole: 'ordinary', route: 'unified' }, { system: 'BASE_TEXT' })
+  check(textBaseline.frontier.digest === 'e4e604bd5a51ebcd414cf3fe77355d988d3bf2367fd05319ff995a3cf65e553e',
+    'text-only projected frontier keeps the fixed existing digest')
+  check(projectedHistoryDigest('base', [{ role: 'user', text: 'hello' }], 1)
+    === '680b110abad3d8ef3df19d1376bf81b136956baae035a62330eae5c5d357b38f',
+  'text-only direct projectedHistoryDigest keeps the fixed existing digest')
+
+  // Historical tool results may contain real Office-render image blocks. On this
+  // route those images stay omitted with the host text-only marker; only text,
+  // toolCallId, and error state participate in the tool history projection.
+  const toolImageContent = [
+    block('Rendered 2 images of /doc/example.pdf (2 in the document) at 144 DPI with local renderer.'),
+    block('Page 1: 640x480 px'),
+    img(A, {
+      mediaType: 'image/jpeg', width: 640, height: 480, bytes: 4321,
+      originalDimensions: { width: 1280, height: 960 },
+    }),
+    block('Page 2: 640x480 px'),
+    img(B, { mediaType: 'image/webp', width: 640, height: 480, bytes: 3210 }),
+  ]
+  const toolImageMessage = { role: 'tool', toolCallId: 'call-doc-1', isError: false, content: toolImageContent }
+  const withToolImage = safeProject('tool result history with images projects successfully', () => project([
+    user('render this document'), toolImageMessage, assistant('done'), user('explain the text now'),
+  ], { sessionRole: 'ordinary' }))
+  if (withToolImage) {
+    const toolMessage = withToolImage.history.messages[1]
+    const expectedToolText = [
+      'Rendered 2 images of /doc/example.pdf (2 in the document) at 144 DPI with local renderer.',
+      'Page 1: 640x480 px',
+      '[image omitted because this model accepts text only; attachment sha256:aaaaaaaa]',
+      'Page 2: 640x480 px',
+      '[image omitted because this model accepts text only; attachment sha256:bbbbbbbb]',
+    ].join('\n')
+    check(toolMessage?.role === 'tool' && toolMessage?.toolCallId === 'call-doc-1' && toolMessage?.isError === false,
+      'tool history keeps role, call id, and error state with images present')
+    check(toolMessage?.text === expectedToolText,
+      'tool history images become ordered host text-only omission markers')
+    check(!Object.hasOwn(toolMessage ?? {}, 'parts') && !JSON.stringify(toolMessage).includes('attachmentId'),
+      'tool history images are not projected as native image parts')
+    check(classifyTurnInput(withToolImage, { matched: true, messageCount: 2 }) === 'actionable',
+      'pure-text follow-up after tool image history remains actionable')
+  }
+  const toolErrorHistory = safeProject('errored tool history with image projects successfully', () => project([
+    user('render this document'),
+    { role: 'tool', toolCallId: 'call-doc-error', isError: true, content: [block('render failed'), img(C)] },
+  ], { sessionRole: 'ordinary' }))
+  if (toolErrorHistory) {
+    const toolMessage = toolErrorHistory.history.messages[1]
+    check(toolMessage?.isError === true && toolMessage?.toolCallId === 'call-doc-error'
+      && toolMessage?.text === 'render failed\n[image omitted because this model accepts text only; attachment sha256:cccccccc]',
+    'errored tool history preserves error state and omits its image with a marker')
+  } else {
+    check(false, 'errored tool history with image is not rejected')
+  }
+  const simpleToolWithA = safeProject('tool text plus image A projection succeeds', () => project([
+    user('render'), { role: 'tool', toolCallId: 'call-a', content: [block('ok'), img(A)] },
+  ], { sessionRole: 'ordinary' }))
+  const simpleToolWithB = safeProject('tool text plus image B projection succeeds', () => project([
+    user('render'), { role: 'tool', toolCallId: 'call-a', content: [block('ok'), img(B)] },
+  ], { sessionRole: 'ordinary' }))
+  const simpleToolTextOnly = project([
+    user('render'), { role: 'tool', toolCallId: 'call-a', content: [block('ok')] },
+  ], { sessionRole: 'ordinary' })
+  check(simpleToolWithA && simpleToolWithB && simpleToolWithA.frontier.digest !== simpleToolTextOnly.frontier.digest
+    && simpleToolWithB.frontier.digest !== simpleToolTextOnly.frontier.digest
+    && simpleToolWithA.frontier.digest !== simpleToolWithB.frontier.digest,
+  'tool history digest distinguishes no image, image A, and image B')
+  const userImageAfterTool = safeProject('new user image after tool image history projects successfully', () => project([
+    user('render'), toolImageMessage, assistant('done'), imageMessage([img(C), block('new question')]),
+  ], { sessionRole: 'ordinary' }))
+  if (userImageAfterTool) {
+    const userMessage = userImageAfterTool.history.messages[3]
+    const userParts = userMessage?.parts ?? []
+    check(userParts.some(part => part.type === 'image' && part.attachmentId === `sha256:${C}`),
+      'new user image stays a user image part rather than a tool-history omission')
+  } else {
+    check(false, 'new user image after tool image history is not rejected')
+  }
+  expectReject(() => project([
+    user('render'),
+    { role: 'tool', toolCallId: 'call-bad-image', content: [{ type: 'image', attachment: { id: 'bad-tool-image' } }] },
+  ], { sessionRole: 'ordinary' }), 'malformed tool image reference is refused', 'invalid image attachment reference')
+
+  // Malformed image references are refused instead of being dropped or guessed.
+  const malformed = [
+    ['old f0 object with id', { id: 'img-1' }],
+    ['missing attachment object', undefined],
+    ['bad attachment id', { attachmentId: 'sha256:short', mediaType: 'image/png', width: 10, height: 10, bytes: 100 }],
+    ['uppercase digest', { attachmentId: `sha256:${'A'.repeat(64)}`, mediaType: 'image/png', width: 10, height: 10, bytes: 100 }],
+    ['unsupported media type', { attachmentId: `sha256:${A}`, mediaType: 'image/svg+xml', width: 10, height: 10, bytes: 100 }],
+    ['zero width', { attachmentId: `sha256:${A}`, mediaType: 'image/png', width: 0, height: 10, bytes: 100 }],
+    ['negative height', { attachmentId: `sha256:${A}`, mediaType: 'image/png', width: 10, height: -1, bytes: 100 }],
+    ['zero bytes', { attachmentId: `sha256:${A}`, mediaType: 'image/png', width: 10, height: 10, bytes: 0 }],
+    ['non-true offloaded', { attachmentId: `sha256:${A}`, mediaType: 'image/png', width: 10, height: 10, bytes: 100 }],
+  ]
+  for (const [label, attachment] of malformed) {
+    const blockExtra = label === 'non-true offloaded' ? { offloaded: false } : {}
+    const message = attachment === undefined
+      ? { type: 'image', ...blockExtra }
+      : { type: 'image', attachment, ...blockExtra }
+    expectReject(() => project([user('q'), imageMessage([message])], { sessionRole: 'ordinary' }),
+      `malformed image reference is refused (${label})`, 'invalid image attachment reference')
+  }
+  expectReject(() => project([user('q'), imageMessage([img(A)], { kind: 'runtime-context', form: 'snapshot', sections: [{ name: 'x', text: 'y' }] })], { sessionRole: 'ordinary' }),
+    'image in passive runtime context is refused', 'image content is only supported')
+  expectReject(() => project([user('q'), { role: 'assistant', content: [img(A)] }], { sessionRole: 'ordinary' }),
+    'image in assistant history is refused instead of silently dropped', 'image content is only supported in user messages')
+  expectReject(() => projectAuxiliaryRequest(request([user('q'), imageMessage([img(A)])], { purpose: 'compaction' })),
+    'image in an auxiliary request is refused instead of silently dropped', 'not supported in auxiliary requests')
+
+  // Existing empty-input rejection remains for messages with neither text nor image.
+  expectReject(() => project([user('')], { sessionRole: 'ordinary' }), 'empty text-only user stays rejected', 'no text')
 }
 
 // 5. Identity, role contract, and purpose-independent system layer
