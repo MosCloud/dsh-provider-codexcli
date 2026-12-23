@@ -66,9 +66,20 @@ const injections = [
     apply: text => replaceOnce(text, '    /** v0.2.3 A · Flat Ledger.', '    function ModelPicker() {}\n    /** v0.2.3 A · Flat Ledger.'),
   },
   {
-    name: 'AgentStepsTail is removed',
-    mustFail: ['AgentStepsTail and dynamic activity remote preserved'],
-    apply: text => replaceOnce(text, 'function AgentStepsTail(props)', 'function RemovedTail(props)'),
+    name: 'TurnActivity is removed',
+    mustFail: ['turn node and dynamic activity remote preserved'],
+    apply: text => replaceOnce(text, 'function TurnActivity(props)', 'function RemovedTurn(props)'),
+  },
+  ...['conversation.chat.turnTail', 'conversation.input.dock'].map(slot => ({
+    name: 'legacy display returns: ' + slot,
+    mustFail: ['no legacy activity dock, answer tail or second clock'],
+    apply: text => replaceOnce(text, "        ctx.inject?.(['uiConversation']",
+      `        ctx.slots.register({ name: '${slot}' }, TurnActivity)\n        ctx.inject?.(['uiConversation']`),
+  })),
+  {
+    name: 'second activity clock returns',
+    mustFail: ['no legacy activity dock, answer tail or second clock'],
+    apply: text => replaceOnce(text, 'const listId = React.useId()', 'const elapsed = Date.now() - row.startedAt; const listId = React.useId()'),
   },
 ]
 

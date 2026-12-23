@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// S5: completed-turn renderer and client mount of the read-only activity RPC.
+// Transcript node and client mount of the read-only activity RPC.
 import { readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -33,6 +33,7 @@ const React = {
     }
     return [runner.states[index], set]
   },
+  useLayoutEffect(fn, deps) { React.useEffect(fn, deps) },
   useEffect(fn, deps) {
     const runner = activeRunner.current
     const index = runner.index++
@@ -47,6 +48,7 @@ const React = {
     if (!(index in runner.states)) runner.states[index] = { current: value }
     return runner.states[index]
   },
+  useId: () => 'activity-test',
   useCallback: fn => fn,
 }
 const sandbox = {
@@ -66,7 +68,10 @@ const registrations = []
 let remoteRead
 const mountedContributions = []
 const remoteCalls = []
+const definitions = []
 const ctx = {
+  inject(keys, callback) { if (keys[0] !== 'modelDirectories') callback(ctx) },
+  uiConversation: { events: { register: def => definitions.push(def) } },
   locale: { register: () => () => {}, bind: () => key => key },
   effect(fn) { return fn() },
   slots: {
@@ -94,9 +99,35 @@ const ctx = {
 mod.apply(ctx)
 await new Promise(resolve => setTimeout(resolve, 0))
 
-const tail = registrations.find(entry => entry.options?.name === 'conversation.chat.turnTail')
-check(tail !== undefined && tail.options.id === 'dsh-provider-codexcli' && tail.options.order === 30,
-  'client registers a fresh conversation.chat.turnTail contribution')
+const activity = registrations.find(entry => entry.options?.name === 'conversation.chat.node')
+check(activity?.options.key === 'codex-cli-activity' && definitions.filter(d => d.target === 'chat').length === 1
+  && !registrations.some(entry => ['conversation.chat.turnTail', 'conversation.input.dock'].includes(entry.options.name)),
+  'one independent turn node instead of the legacy dock and turn tail')
+if (!activity) process.exit(1)
+const def = definitions.find(d => d.kind === activity.options.key)
+const project = (status, answerAnchorSeq, route) => {
+  const data = new Map([['turn-process', { answerAnchorSeq }], ['codex-cli-used', route]])
+  const turn = { turn: 1, status, data, end: status === 'closed' ? { seq: 20 } : undefined }
+  return def.buildViewNode({ key: 'k', kind: def.kind, id: '1', state: {}, start: { location: { kind: 'step', turn } } })
+}
+const node = project('closed', 17, 'codex-cli')
+check(node.groupTree === 'turn' && node.anchorSeq > 16 && node.anchorSeq < 17 && node.key === 'k'
+  && project('closed', null, 'codex-cli-agent').anchorSeq < 20,
+  'position before final answer or end; stable turn key')
+const custom = project('closed', 17, 'my-codex')
+check(custom?.key === node.key && custom.visibility !== 'hidden',
+  'a custom history key stays mounted for authorized lookup, without guessing from its name')
+const admission = definitions.find(d => d.kind === 'codex-cli-admission')
+const route = definitions.find(d => d.kind === 'codex-cli-route')
+const none = { previous: () => undefined }
+const step = { event: { type: 'step/start', data: { turn: 1, step: 2 } } }
+const missing = admission?.start({}, step, none)
+check(missing !== undefined && admission.buildLocationData({ state: missing }, 'step', null) === null,
+  'partial history without a predecessor has valid state but no route assertion')
+const pick = route.start({}, { event: { type: 'model/selection', data: { provider: 'other' } } }, none)
+const reader = { previous: () => ({ state: pick }) }
+check(admission?.start({}, step, reader)?.value === 'other',
+  'a pending choice can veto the next admission without rewriting the previous actual request')
 const activityContributions = mountedContributions.filter(c => c?.package === 'dsh-provider-codexcli')
 const catalogContributions = mountedContributions.filter(c => c?.package === 'dsh-provider-codexcli-catalog')
 const activityContribution = activityContributions[0]
@@ -146,6 +177,7 @@ function texts(node, out = []) {
   if (node === null || node === undefined || typeof node === 'boolean') return out
   if (typeof node === 'string' || typeof node === 'number') { out.push(String(node)); return out }
   if (Array.isArray(node)) { for (const child of node) texts(child, out); return out }
+  if (node.type === 'style') return out
   if (typeof node === 'object') texts(node.props?.children, out)
   return out
 }
@@ -156,21 +188,44 @@ function findType(node, type, out = []) {
   findType(node.props?.children, type, out)
   return out
 }
-const inject = tail.options.inject()
-const t = key => key === 'activityFiles' ? '{n} file changed' : inject.t(key)
+const inject = activity.options.inject()
+const t = key => ({ changeFile: 'change {n} file', activitySteps: 'Executed {n} steps', agentStepsOmitted: '{n} omitted' })[key] ?? key
 const props = (sessionId, turn, extra = {}) => {
   const { origin = 'subagent', ...rest } = extra
   return {
-    t, readActivity: inject.readActivity, sessionId, turn,
+    progressT: t, readActivity: inject.readActivity, sessionId,
+    node: { location: { turn }, data: { route: 'codex-cli' } },
+    useProjection: () => ({}), usePresentation: fn => fn({ foldCompletedTurns: true }),
+    useSession: fn => fn({ running: false }),
     useSessions: selector => selector({ byId: { [sessionId]: { origin } } }),
     ...rest,
   }
 }
 
+// The turn node keeps its original start even after steer. Only the last step gates live reads.
+for (const [first, next, actual, count] of [
+  ['other', 'codex-cli', 'codex-cli', 1], ['codex-cli', 'other', 'codex-cli', 0],
+  ['codex-cli', 'codex-cli', 'codex-cli', 1], ['other', 'other', 'other', 0],
+]) {
+  const state = admission?.start({}, step, { previous: () => ({ state: { expected: next } }) })
+  const entry = admission?.buildLocationData({ state }, 'step', null)
+  const data = new Map([[entry?.key, entry?.value]])
+  const turn = { turn: 1, status: 'open', data: new Map(), steps: [{}, { data }] }
+  const n = def.buildViewNode({ key: 'k', id: '1', state: { expected: first }, start: { location: { turn } } })
+  const runner = new Runner(activity.component)
+  const before = remoteCalls.length
+  remoteRead = async () => ({ ok: false })
+  runner.render(props('switch-' + first + next, turn, { node: n, useSession: fn => fn({ running: true }),
+    useProjection: () => ({ lastUsed: { provider: actual }, current: { provider: 'other' } }) }))
+  await flush()
+  check(remoteCalls.length - before === count, 'step admission ' + first + ' -> ' + next + ' with lastUsed ' + actual)
+  runner.dispose()
+}
+
 // Unavailable and empty states do not throw or render a tool card.
 remoteRead = async () => ({ ok: false, error: { code: 'gateway/internal', message: 'offline' } })
 {
-  const runner = new Runner(tail.component)
+  const runner = new Runner(activity.component)
   runner.render(props('s-unavailable', { turn: 1, status: 'closed' }))
   await flush()
   const tree = runner.render(props('s-unavailable', { turn: 1, status: 'closed' }))
@@ -193,32 +248,50 @@ remoteRead = async (request) => ({
   value: { available: true, turns: request.sessionId === 's-ready' ? [SECRET_RECORD] : [] },
 })
 {
-  const runner = new Runner(tail.component)
+  const runner = new Runner(activity.component)
   const first = runner.render(props('s-ready', { turn: 2, status: 'closed' }))
   await flush()
   const tree = runner.render(props('s-ready', { turn: 2, status: 'closed' }))
   const buttons = findType(tree, 'button')
   const collapsedText = texts(tree).join(' ')
   check(buttons.length === 1 && buttons[0].props['aria-expanded'] === false
-    && collapsedText.includes('agentSteps · 3 · turnStateCompleted'),
-  'completed turn renders one collapsed button with step count and turn state', collapsedText)
+    && collapsedText.includes('Executed 3 steps') && !collapsedText.includes('omitted'),
+  'completed turn renders one collapsed button with step count, leaving turn state to DSH', collapsedText)
   buttons[0].props.onClick()
   const openTree = runner.render(props('s-ready', { turn: 2, status: 'closed' }))
   const openText = texts(openTree).join(' ')
-  check(openText.includes('echo') && openText.includes('1 file changed')
-    && openText.includes('stepStateCompleted') && openText.includes('stepStateFailed')
-    && openText.includes('agentStepsOmitted: 1') && !openText.includes('SECRET'),
+  check(!openText.includes('echo') && openText.includes('runCommand') && openText.includes('change 1 file')
+    && findType(openTree, 'span').some(span => span.props['aria-label'] === 'stepStateCompleted') && openText.includes('stepStateFailed')
+    && texts(findType(openTree, 'button')[0]).join(' ').includes('1 omitted') && openText.split('omitted').length === 2 && !openText.includes('SECRET'),
   'expanded summary shows safe labels/statuses/omitted count and no raw activity', openText)
-  check(openTree.props.children[0].props['aria-expanded'] === true
+  check(findType(openTree, 'button')[0].props['aria-expanded'] === true
     && findType(openTree, 'span').some(span => String(span.props?.style?.color).includes('--dsw-alias-state-error-primary')),
   'expanded state and failed-step color follow the host theme')
+  runner.dispose()
+}
+
+// Arbitrary routes can own Codex records. A previous execution in the
+// same session/turn is not evidence for a later, possibly foreign, step.
+for (const [provider, time, visible] of [['private', 1, true], ['codex-cli-lookalike', 6, false], ['foreign', undefined, false]]) {
+  const sessionId = 'history-' + provider
+  const turn = { turn: 2, status: 'closed', data: new Map(), steps: [{ step: 2, start: { time } }] }
+  const n = def.buildViewNode({ key: 'k', id: '2', state: {}, start: { location: { turn } } })
+  const runner = new Runner(activity.component)
+  const before = remoteCalls.length
+  remoteRead = async () => ({ ok: true, value: { available: true, turns: [{ ...SECRET_RECORD, sessionId }] } })
+  const input = props(sessionId, turn, { node: n })
+  runner.render(input)
+  await flush()
+  const tree = runner.render(input)
+  check(remoteCalls.length === before + 1 && remoteCalls[before].request.sessionId === sessionId
+    && remoteCalls[before].request.turn === 2 && !!tree === visible, 'authorized last-step lookup for ' + provider)
   runner.dispose()
 }
 
 // Empty/missing turn and running records are hidden; closed-turn only.
 remoteRead = async () => ({ ok: true, value: { available: true, turns: [] } })
 {
-  const runner = new Runner(tail.component)
+  const runner = new Runner(activity.component)
   runner.render(props('s-empty', { turn: 1, status: 'closed' }))
   await flush()
   const tree = runner.render(props('s-empty', { turn: 1, status: 'closed' }))
@@ -227,7 +300,7 @@ remoteRead = async () => ({ ok: true, value: { available: true, turns: [] } })
 }
 remoteRead = async () => ({ ok: false, error: {} })
 {
-  const runner = new Runner(tail.component)
+  const runner = new Runner(activity.component)
   const tree = runner.render(props('s-open', { turn: 3, status: 'open' }))
   check(tree === null, 'open turn never requests or renders a completed summary')
   runner.dispose()
@@ -235,7 +308,7 @@ remoteRead = async () => ({ ok: false, error: {} })
 {
   let requested = false
   remoteRead = async () => { requested = true; return { ok: true, value: { available: true, turns: [] } } }
-  const runner = new Runner(tail.component)
+  const runner = new Runner(activity.component)
   const main = props('ordinary-chat', { turn: 1, status: 'closed' }, { origin: 'ordinary' })
   runner.render(main)
   await flush()
@@ -251,11 +324,11 @@ remoteRead = async () => ({ ok: false, error: {} })
     resolvers.set(request.sessionId, () => resolve({
       ok: true,
       value: { available: true, turns: [{ ...SECRET_RECORD, sessionId: request.sessionId, turn: 1, steps: [
-        { id: 'x', kind: 'command', label: request.sessionId === 's-A' ? 'A_COMMAND' : 'B_COMMAND', state: 'completed', startedAt: 1, completedAt: 2 },
+        { id: 'x', kind: 'command', label: request.sessionId === 's-A' ? '@1:read:A_COMMAND' : '@1:read:B_COMMAND', state: 'completed', startedAt: 1, completedAt: 2 },
       ], omittedSteps: 0 }] },
     }))
   })
-  const runner = new Runner(tail.component)
+  const runner = new Runner(activity.component)
   runner.render(props('s-A', { turn: 1, status: 'closed' }))
   await flush()
   resolvers.get('s-A')()
@@ -287,11 +360,11 @@ remoteRead = async () => ({ ok: false, error: {} })
       ? { ok: true, value: { available: true, turns: [{ ...SECRET_RECORD, sessionId: 's-cache', turn: calls === 1 ? 1 : 2 }] } }
       : { ok: true, value: { available: true, turns: [] } }
   }
-  const one = new Runner(tail.component)
+  const one = new Runner(activity.component)
   one.render(props('s-cache', { turn: 1, status: 'closed' }))
   await flush()
   one.render(props('s-cache', { turn: 1, status: 'closed' }))
-  const two = new Runner(tail.component)
+  const two = new Runner(activity.component)
   two.render(props('s-cache', { turn: 1, status: 'closed' }))
   await flush()
   const afterReuse = calls
@@ -313,11 +386,11 @@ for (const state of ['running', 'completed']) {
   }
   const key = { sessionId: 's-cache-' + state, turn: 2 }
   await inject.readActivity(key, new AbortController().signal, true)
-  const runner = new Runner(tail.component)
+  const runner = new Runner(activity.component)
   const input = props(key.sessionId, { turn: key.turn, status: 'closed' })
   runner.render(input)
   await flush()
-  check(calls === 2 && texts(runner.render(input)).join(' ').includes('turnStateCompleted'),
+  check(calls === 2 && texts(runner.render(input)).join(' ').includes('Executed 3 steps'),
     'closed turn refreshes once after a live ' + state + ' snapshot')
   runner.dispose()
 }
@@ -351,14 +424,14 @@ for (const state of ['running', 'completed']) {
       ok: true, value: { available: true, turns: [{ ...SECRET_RECORD, sessionId: 's-concurrent', turn: 1 }] },
     }) })
   }
-  const runners = Array.from({ length: 12 }, () => new Runner(tail.component))
+  const runners = Array.from({ length: 12 }, () => new Runner(activity.component))
   runners.forEach(runner => runner.render(props('s-concurrent', { turn: 1, status: 'closed' })))
   await flush()
   release()
   await flush()
   check(calls === 1, '12 concurrent same-key consumers issue one turn read', JSON.stringify({ calls }))
   const rendered = runners.map(runner => runner.render(props('s-concurrent', { turn: 1, status: 'closed' })))
-  check(rendered.every(tree => findType(tree, 'button').length === 1), 'all concurrent turn tails receive the shared result')
+  check(rendered.every(tree => findType(tree, 'button').length === 1), 'all concurrent turn nodes receive the shared result')
   runners.forEach(runner => runner.dispose())
 }
 
@@ -372,8 +445,8 @@ for (const state of ['running', 'completed']) {
       ok: true, value: { available: true, turns: [{ ...SECRET_RECORD, sessionId: 's-shared', turn: 1 }] },
     }) })
   }
-  const first = new Runner(tail.component)
-  const second = new Runner(tail.component)
+  const first = new Runner(activity.component)
+  const second = new Runner(activity.component)
   first.render(props('s-shared', { turn: 1, status: 'closed' }))
   second.render(props('s-shared', { turn: 1, status: 'closed' }))
   await flush()
@@ -393,7 +466,7 @@ for (const state of ['running', 'completed']) {
     signalSeen = { sessionId: request.sessionId, signal }
     return new Promise(() => {})
   }
-  const runner = new Runner(tail.component)
+  const runner = new Runner(activity.component)
   runner.render(props('s-owned', { turn: 1, status: 'closed' }))
   await flush()
   check(signalSeen?.sessionId === 's-owned' && signalSeen.signal.aborted === false, 'component reads only its own session with an abort signal')
@@ -432,6 +505,7 @@ check(remoteCalls.length > 0 && remoteCalls.every(call => call.hasSignal === tru
   await realCtx.plugin(TypertClient)
   await realCtx.plugin(GatewayClient)
   realCtx.provide('locale', { register: () => () => {}, bind: () => key => key })
+  realCtx.provide('uiConversation', { events: { register() {} } })
   const realRegistrations = []
   realCtx.provide('slots', {
     inject: (_key, callback) => callback(),
@@ -439,8 +513,8 @@ check(remoteCalls.length > 0 && remoteCalls.every(call => call.hasSignal === tru
   })
   await realCtx.plugin({ name: 'v020-client-fixture', inject: ['slots', 'locale', 'remote'], apply: mod.apply })
   await new Promise(resolve => setTimeout(resolve, 10))
-  const realTail = realRegistrations.find(entry => entry.options?.name === 'conversation.chat.turnTail')
-  const realInject = realTail?.options.inject?.()
+  const realNode = realRegistrations.find(entry => entry.options?.name === 'conversation.chat.node')
+  const realInject = realNode?.options.inject?.()
   const realRead = realInject?.readActivity
     ? await Promise.race([
       realInject.readActivity({ sessionId: 'real-session', turn: 1 }, new AbortController().signal),

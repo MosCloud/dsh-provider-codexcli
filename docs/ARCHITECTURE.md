@@ -78,7 +78,7 @@ src/settings-client-bridge.ts Remote settings/models 适配：精确 ns/revision
 src/bindings.ts     v2 绑定类型/规范历史指纹与旧文件兼容工具（探针仍用）；
                     生产端持久化与 CAS 统一走 src/binding-store.ts
 client.js           Flat Ledger 设置页：模型逐项开关；专用委派组合单独保存，冲突或回执不明先回读。
-                    conversation.input.dock 运行中状态 → conversation.chat.turnTail 结束后可折叠摘要；
+                    可选 uiConversation 投影与 conversation.chat.node 以独立回合节点展示进度；
                     按 session + turn 合并/取消读取；含构建期静态嵌入的 settings runtime 与同步版本号
 scripts/embed-client-runtime.mjs 将编译后的四个 settings-*.js 转译为模块局部 CommonJS 嵌入
                     client.js 唯一生成区（无动态 import/eval/外部 require）
@@ -159,11 +159,22 @@ DSH Agent loop
   引用及当时可确认的开放回合。失效不报成功；若 finish 已交付，则跳过提交。
 - **原生活动**：主子共用可选 sink。只用请求开始时确认的 DSH turn；Codex ACK 返回后
   归属仍匹配才以该回合和 Codex 线程/回合 ID 开始采集，不改挂新回合；
-  步骤按 itemId 归并，终态不重开。存储或授权 Remote 不可用不影响回答。主子会话各看本轮，
-  可见且运行中立即读一次，返回后至少 520 ms 再读；本地计时，隐藏、断连、结束或失权停止。
-  同一会话串行，按键合并，连接换代清缓存。单次 Codex 执行结束只撤临时显示，DSH 开放回合
-  可因插话继续执行；实时读取不填历史缓存。运行中步骤分行显示，超过三行滚动。整轮结束由
-  可见的 turnTail 按需读一次，只显示最后一次执行有步骤的终态；不写模型历史或绑定摘要。
+  步骤按 itemId 归并，终态不重开。只认单一、明确的 commandActions，按 v1 label 中的
+  `@1:` 前缀区分读取、列目录、搜索、通用命令。读取和列目录可附校验后的末级名，不解析 shell；
+  完成事件可补全缺失信息。旧可执行名按通用命令显示。fileChange 只报数量。
+  满 50 步先淘汰列表中最靠前的已结束项，全在途则省略新项。淘汰和溢出的 ID 共用
+  omittedSeen，以批写成功为发布边界。不写模型历史或绑定摘要。
+- **对话内展示**：`codex-cli-activity` 使用 `groupTree: 'turn'`，投影只定归属和位置。
+  每次 step/start 单独记录前驱路由，用于排除尚未切换的 lastUsed；在途改选不追改本步。
+  实时只认内置和兼容 ID；历史不猜路由归属，按授权单键与末步起点排除先前执行。
+  主子会话各看本轮，可见且运行中立即读一次，返回后至少
+  520 ms 再读；同会话串行，按键合并。隐藏、断连、结束或失权停止，换连接清缓存。
+  单次执行结束不封存 DSH 开放回合，插话后换执行就替换步骤。实时读取不填历史缓存。
+  运行中动作位于原生状态前，超过三行滚动。历史按可见回合懒读，答复前优先随原生用时
+  展开；需折叠但没有可用入口且有步骤才补步数按钮。清单按窗高最多 3/5/7 行，打开定位
+  已存末尾，上翻暂停跟随。用时由宿主显示。存储或授权 Remote 不可用不影响回答。
+  原生组展开后，步数按钮调用 turnProcess.setOpen(false) 收起整组，不另设折叠状态；
+  全局关闭折叠时标题不可点击。仅展开明细合并保留列表中相邻成功的通用命令，省略数只计入标题。
 - **协议升级**：Codex app-server 的协议 schema 由生成的证据锚定；更新 CLI 不靠猜字段。
   流程见 [`CODEX-UPGRADE.md`](CODEX-UPGRADE.md)。
 - **路由默认值升级**：v4 只合并准确出厂表（v1 Chat、v2 Chat + Agent、v3 Work + Agent）。
@@ -243,7 +254,7 @@ DSH Agent loop
   子代理严格模板、helper 只读与旧 v2 digest 经真实 placement 的迁移；
 - v0.2 离线探针：agent route policy/最终答复聚合/答案与状态归约、真实 storageDomain + Gateway
   授权读、隔离 DSH 运行时 + fake Codex 的完整委派/续聊/停止/模型拒绝/断连不重放、客户端
-  turnTail 渲染与真实 Cordis Client Gateway namespace 注入；
+  对话内进度节点渲染与真实 Cordis Client Gateway namespace 注入；
 - `v020-agent-route-check.mjs` 导入统一路由、专用委派与显式命令的 `v030-*` 探针及
   `v031-speed-check.mjs`。速度菜单、失效提示和恢复由 `v023-ui-react-check.mjs` 覆盖。
   设置页独立探针覆盖控制器、事件、目录刷新与客户端桥接；离线门禁直接运行真实 ReactDOM/jsdom
@@ -288,7 +299,7 @@ DSH Agent loop
   read-only/TurnEnvironment 与 `history:v3`（保持 v2 持久化容器）；compaction 裁剪不在本版启用。
 - `v0.2.0` 已实现 `codex-cli-agent`：DSH 本地 Codex CLI 子智能体，使用 Codex 自身原生工具
   而不注入 DSH 工具，并可从 DSH 侧栏进入子会话查看主要执行步骤和最终回复；
-  当时 `codex-cli-chat`（v0.2.2 起 Work）路由保持。活动摘要为受限的本地持久数据，展示入口复用
+  当时 `codex-cli-chat`（v0.2.2 起 Work）路由保持。活动摘要为受限的本地持久数据，当时的展示入口复用
   `conversation.chat.turnTail`；真实桌面走查/live verify 属授权验收。
 - `v0.2.1` 修复升级迁移：旧 profile 显式保存的 chat-only `routes` 自动补入 v2 agent default
   并写回版本标记，保留用户既有自定义；显式 `disabledDefaultRoutes` 可维持纯聊天。

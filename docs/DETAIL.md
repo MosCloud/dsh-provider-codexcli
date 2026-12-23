@@ -5,7 +5,7 @@ Harness (DSH) or delegate work to a child session. Both use **OpenAI (Codex CLI)
 The CLI handles sign-in and uses your existing quota. The plugin doesn't open
 another OAuth window, store credentials, refresh them or check your balance.
 
-**0.3.1 is a personal evaluation build, not a public release.** If you're
+**0.3.2 is a personal evaluation build, not a public release.** If you're
 [upgrading or rolling back](#route-configuration-upgrade), close the old pages
 and stop DSH first. Don't run two versions together.
 
@@ -23,7 +23,7 @@ and stop DSH first. Don't run two versions together.
 To install the bundle from a terminal, you need the `dsh` command and the
 package dependencies available locally. Open the directory containing the
 package. Replace `web` with your DSH profile name and run
-`dsh plugin --profile web add "$PWD/dsh-provider-codexcli-0.3.1.tgz" --offline`.
+`dsh plugin --profile web add "$PWD/dsh-provider-codexcli-0.3.2.tgz" --offline`.
 Start DSH and check that the bundle is enabled in the plugin manager. See
 [installation instructions](../README.en.md#install) or [中文安装说明](../README.md#安装)
 for building from source and installing the provider alone.
@@ -204,23 +204,56 @@ Main and child sessions share the same provider and enabled models. DSH
 identifies a child by its session origin, not the model name or the wording
 of a prompt. This applies even if a child started with a different provider.
 
-On the built-in `codex-cli` route, the progress bar above the input shows
-elapsed time, command names and file counts. It also recognizes the legacy
-`codex-cli-work` and `codex-cli-agent` IDs. It doesn't poll custom route IDs.
-Concurrent steps appear on separate lines. Scroll after three.
-If you steer a turn, one Codex run may finish and another start in the same
-turn. When DSH closes the turn, expand the summary below the answer to see
-the latest run and check whether it finished, failed or was stopped. There's
-no empty card for a run without steps.
+**Progress display.** On the built-in `codex-cli` route, look
+just above the running status in the conversation. DSH shows elapsed time.
+The plugin shows actions reported by Codex CLI, such as reading a file,
+browsing a directory, searching code or changing files. If the CLI doesn't
+identify a command, the plugin shows a generic action instead of parsing
+the shell command. Concurrent actions have separate lines. Scroll after three.
 
-- **What gets saved:** Up to 50 steps per DSH turn, 256 characters per label
-  and 64 KiB in total, including status, timing and the count of omitted steps. The plugin keeps these
-  separately from the DSH tool log. Summaries omit arguments, output, patches,
-  paths, drafts and reasoning. Step lists don't go to the model or parent.
+Click an action for details. A step can finish before the answer is ready.
+If you steer the conversation, a new run replaces the previous run's steps.
+DSH shows the final answer once, when the turn succeeds. To review the last
+run, expand the elapsed time **before** the answer. Click the step count
+inside to collapse the entire process, including injected context. Click
+the elapsed time to reopen it. If the duration isn't expandable, the step
+count toggles just the steps. With folding off, the list stays open and the
+heading isn't a button. A run without steps adds no control.
+
+In expanded details, consecutive successful “Run command” steps share
+one row, such as “Ran 3 commands”. Failed or running commands and
+recognized actions stay separate and break the group. Only adjacent
+entries in the retained list count toward a group. For example, if 55 of
+105 steps were omitted, the remaining 50 successful generic commands
+can share one row. The heading still reports 105 steps and 55 omitted.
+
+The list opens at the bottom and fits up to three, five or seven rows,
+depending on window height. Scroll up to review earlier steps or focus the
+list and use the keyboard. Return to the bottom to follow new steps.
+The heading includes any omitted steps in the total and reports how many
+were omitted. Older records show only what was saved, not necessarily the
+last steps.
+
+- **What gets saved:** Each DSH turn retains at most 50 steps, 256 characters
+  per label and 64 KiB total, including status, timing and the omitted count.
+  At capacity, a new step replaces the first finished step in list order.
+  If all 50 are running, the new step counts as omitted.
+- **What others can see:** People with access to this session can now see
+  the last component of a file or directory path when the CLI supplies a
+  recognizable action and name. Names may be sensitive. Summaries exclude
+  parent directories, command arguments, search terms, output, patches,
+  drafts and reasoning. They stay separate from the DSH tool log and aren't
+  sent to the model or copied into the parent conversation.
 - **Who can read it:** `codexCliAgentActivity/readTurn` checks access to the
   session and reads at most one record. The visible, connected page reads
   immediately, then waits at least 520 ms after a reply before reading again.
-  The timer runs locally. The page doesn't poll the session's history.
+  This polling applies only to a running turn, not its history. The client
+  also recognizes the legacy `codex-cli-work` and `codex-cli-agent` IDs.
+  Changing the selection doesn't interrupt the current progress display.
+  A follow-up in the same turn uses the next request's provider. Custom
+  route IDs aren't polled. Visible history can request one authorized
+  record regardless of route name; steps from before the last execution
+  are not shown.
 - **If progress is unavailable:** The answer and thread recovery still work.
   Permission loss stops live updates. A run still open when storage reopens
   shows as unknown, with unfinished steps marked failed. Late confirmations
@@ -487,7 +520,7 @@ to stop grouping without affecting conversation recovery.
 
 ## Route configuration upgrade
 
-**0.3.1 supports one user switching versions with DSH stopped.** An older Owner
+**0.3.2 supports one user switching versions with DSH stopped.** An older Owner
 page can reconnect and change shared settings, including the enabled model list.
 Refreshing one tab doesn't rule this out. Mixing versions is unsupported and
 still blocks public release (33B / 8R-C2).
@@ -504,9 +537,15 @@ still blocks public release (33B / 8R-C2).
    sessions, thread bindings or threads. If an old chat prompts you to choose
    a model, select the model and effort again.
 
+**Coming from 0.3.1?** Keep your routes and speed settings. Existing step
+records need no migration. To roll back, stop DSH and restore the old plugin
+and its matching configuration together. Version 0.3.1 may show newer read,
+directory and search steps as generic commands. Keep the sessions, threads
+and bindings.
+
 **Coming from 0.3.0?** Keep the same route. The first upgrade starts on
 Standard if you have no saved speed preference. Version 0.3.0 ignores
-these preferences on rollback. If you return to 0.3.1 with the file still
+these preferences on rollback. If you return to 0.3.2 with the file still
 in place, check the saved choices before sending.
 
 **What changes automatically?** `routeDefaultsVersion: 4` merges recognized

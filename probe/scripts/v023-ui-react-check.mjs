@@ -3240,75 +3240,245 @@ await test('R7 real slots: one snapshot, direct save, stale completion and tier 
   } finally { await act(async () => root.unmount()) }
 })
 
-await test('S6 live dock: requests, cancellation, stale data and fallback', async () => {
-  let dock
-  record.factory(() => React).apply({
-    effect: fn => fn(), locale: { register() {}, bind: () => key => key },
+await test('Transcript activity: ownership, disclosure, sampling and cancellation', async () => {
+  let Activity, zh
+  const ctx = {
+    effect: fn => fn(), locale: { register(_, dict) { zh = dict.zh }, bind: () => key => zh[key] },
+    inject: (_, fn) => fn(ctx), uiConversation: { events: { register() {} } },
     remote: {}, slots: { inject: (_, fn) => fn(), register(meta, component) {
-      if (meta.name === 'conversation.input.dock') dock = component
+      if (meta.name === 'conversation.chat.node' && meta.key === 'codex-cli-activity') Activity = component
     } },
-  })
+  }
+  record.factory(() => React).apply(ctx)
+  check(!!Activity, 'production turn activity node registered')
+  if (!Activity) return
   const container = document.createElement('div')
   const root = createRoot(container)
   const calls = []
   const readActivity = (req, signal) => new Promise(resolve => calls.push({ req, signal, resolve }))
-  const show = (sessionId, number, running = true, provider = 'codex-cli') => act(async () => {
-    const turn = { turn: number, status: running ? 'open' : 'closed' }
-    root.render(React.createElement(dock, {
-      sessionId, session: { running }, t: key => key, readActivity,
-      useChat: fn => fn({ timeline: { turnOrder: [number], turns: new Map([[number, turn]]) } }),
-      useProjection: () => ({ lastUsed: { provider } }),
+  const text = () => container.textContent
+  const button = () => container.querySelector('button')
+  const toggle = () => act(async () => button().click())
+  let connection = 1
+  const listeners = new Set()
+  const generation = { getSnapshot: () => connection, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) } }
+  const connect = value => act(async () => { connection = value; listeners.forEach(fn => fn()) })
+  const hostChanges = []
+  const show = (sessionId, number, { live = true, provider = 'codex-cli', expected, hasContent = true,
+    open = false, reason = 'completed', folding = true } = {}) => act(async () => {
+    const turn = { turn: number, status: live ? 'open' : 'closed', end: live ? undefined : { data: { reason: { kind: reason } } } }
+    root.render(React.createElement(Activity, {
+      sessionId, generation, progressT: key => zh[key], readActivity,
+      node: { location: { turn }, data: { route: provider, expected } },
+      turnProcess: { foldable: false, hasContent, open, setOpen: value => hostChanges.push(value) },
+      useSession: fn => fn({ running: live }),
+      usePresentation: fn => fn({ foldCompletedTurns: folding }),
+      useProjection: () => ({ lastUsed: { provider }, current: { provider: 'different' } }),
     }))
   })
-  const resolve = (i, label, state = 'running') => act(async () => {
-    const call = calls[i]
+  const resolve = (call, labels, state = 'running', extra = {}) => act(async () => {
     call.resolve({ ok: true, value: { available: true, turns: [{
-      ...call.req, state, startedAt: Date.now(), omittedSteps: 0,
-      steps: [label].flat().filter(Boolean).map((name, id) => ({ id, kind: 'command', label: name, state })),
+      ...call.req, state, startedAt: Date.now(), omittedSteps: 0, codexThreadId: 'thread', codexTurnId: 'first',
+      steps: labels.map((label, id) => ({ id: String(id), kind: 'command', ...(typeof label === 'string' ? { label, state } : label) })),
+      ...extra,
     }] } })
   })
   const delay = ms => act(async () => { await new Promise(r => setTimeout(r, ms)) })
-  try {
-    await show('p', 1, false)
-    await show('p', 1, true, 'other')
-    check(!calls.length, 'idle and non-Codex turns do not poll')
-    await show('p', 1)
-    await show('c', 2)
-    await resolve(1)
-    await resolve(0, 'STALE')
-    check(calls[0].signal.aborted && container.textContent.includes('activityRunning') && !container.textContent.includes('STALE'),
-      'switch aborts pending read; a late response cannot replace current no-step status')
-    await delay(560)
-    await resolve(2, 'echo /private/SECRET')
-    check(container.textContent.includes('command') && !container.textContent.includes('SECRET'), 'unsafe raw label never appears')
-    await show('c', 2, false)
+  const poll = async () => {
+    const before = calls.length
     await delay(570)
-    check(calls.length === 3 && !container.textContent, 'finish removes dock and cancels polling')
+    check(calls.length === before + 1, 'one more live sample for the open DSH turn')
+    return calls.at(-1)
+  }
+  const closed = { live: false }
+  const done = name => ({ label: '@1:read:' + name, state: 'completed' })
+  const read = '@1:read:adapter.ts'
+  try {
+    await show('p', 1, closed)
+    await show('p', 1, { provider: 'other' })
+    await show('p', 1, { expected: 'other' })
+    check(!calls.length, 'folded history, other routes and stale lastUsed before a route switch do not poll')
+    await show('p', 1)
+    await show('c', 2, { provider: 'codex-cli-agent' })
+    await resolve(calls[1], [])
+    await resolve(calls[0], ['@1:read:STALE'])
+    check(calls[0].signal.aborted && !container.childElementCount, 'switch aborts pending read; late response cannot replace empty activity')
+    await resolve(await poll(), ['echo /private/SECRET'])
+    check(text().includes('正在运行命令') && !container.innerHTML.includes('SECRET'), 'unsafe raw label never appears')
+    await show('c', 2, closed)
+    await delay(570)
+    check(calls.length === 3 && !text(), 'native collapse removes live view and cancels polling')
     await show('c', 3)
     await act(async () => calls[3].resolve({ ok: false, error: { code: 'remote-access/denied' } }))
     await delay(570)
-    check(calls.length === 4 && !container.textContent, 'denied read stops rather than retrying indefinitely')
+    check(calls.length === 4 && !text(), 'denied read stops rather than retrying indefinitely')
     await show('c', 4)
-    await show('c', 4, false)
-    await resolve(4, 'LATE')
-    check(calls[4].signal.aborted && !container.textContent, 'closed turn cannot be relit by an old response')
+    await show('c', 4, closed)
+    await resolve(calls[4], ['@1:read:LATE'])
+    check(calls[4].signal.aborted && !text(), 'closed turn cannot be relit by an old response')
+
     await show('c', 5)
-    await resolve(5, ['earlycmd', 'latecmd'])
-    check(container.textContent.includes('earlycmd') && container.textContent.includes('latecmd'),
-      'both overlapping commands are visible during execution')
-    await delay(560)
-    await resolve(6, 'earlycmd', 'completed')
-    await delay(560)
-    check(!container.textContent && calls.length === 8 && calls[7].req.turn === 5,
-      'Codex completion clears the dock but an open DSH turn continues sampling')
-    if (calls[7]) {
-      await resolve(7, 'nextcmd')
-      check(container.textContent.includes('nextcmd') && !container.textContent.includes('earlycmd'), 'steer updates the same turn')
-      await show('c', 5, false)
-      await delay(560)
-      check(!container.textContent && calls.length === 8, 'DSH close stops even the second execution')
+    const prior = [done('a'), done('b'), done('c')]
+    await resolve(calls.at(-1), [...prior, read])
+    check(text().includes('正在读取 adapter.ts') && text().includes('已读 3 个文件')
+      && !/Codex|\d:\d\d/.test(text()), 'three successful distinct previous reads, no duplicate clock')
+    await toggle()
+    const list = container.querySelector('ol')
+    check(list && button().getAttribute('aria-controls') === list.id && button().getAttribute('aria-expanded') === 'true'
+      && text().includes('1 项进行中') && text().split('adapter.ts').length === 2, 'one named list, current action not repeated')
+    await resolve(await poll(), [...prior, read, '@1:search'])
+    check(button().getAttribute('aria-expanded') === 'true' && text().includes('2 项进行中') && list.children.length === 5,
+      'sampling updates the open list in place')
+    await toggle()
+    check(text().includes('正在读取 adapter.ts') && text().includes('正在搜索代码') && !text().includes('已读')
+      && container.querySelectorAll('button').length === 1, 'both overlapping commands visible with one disclosure, no suffix')
+    await resolve(await poll(), [done('a'), done('a'), read])
+    check(!text().includes('个文件') && text().includes('已执行 2 步'), 'same name does not imply distinct files')
+    await resolve(await poll(), [done('a'), done('b'), { ...done('c'), state: 'failed' }, read])
+    check(!text().includes('个文件'), 'failure breaks the consecutive group')
+    await resolve(await poll(), [...prior, read], 'running', { omittedSteps: 3 })
+    check(!text().includes('个文件') && text().includes('adapter.ts') && !text().includes('省略'),
+      'omissions prevent an unreliable file count without replacing the current action')
+    await toggle()
+    check(button().textContent.includes('共 7 步') && button().textContent.includes('1 项进行中')
+      && button().textContent.includes('省略 3 步') && text().split('省略').length === 2,
+      'expanded live heading carries total, running and omitted counts exactly once')
+    await toggle()
+    await resolve(await poll(), [...prior, done('adapter.ts')])
+    check(text().includes('已执行 4 步') && !text().includes('正在'), 'between steps reports count only')
+    await resolve(await poll(), [read], 'completed')
+    check(!text(), 'Codex completion clears live actions without sealing the DSH turn')
+    const next = await poll()
+    check(next.req.turn === 5, 'same DSH turn after steer')
+    await resolve(next, ['@1:read:next.ts'], 'running', { codexTurnId: 'second' })
+    check(text().includes('next.ts') && !text().includes('adapter.ts'), 'steer replaces rather than appends')
+    await resolve(await poll(), [read], 'running', { startedAt: 1 })
+    check(text().includes('next.ts') && !text().includes('adapter.ts'), 'late sample from an older attempt cannot replace the new one')
+    await resolve(await poll(), [read], 'completed', { codexTurnId: 'first' })
+    check(text().includes('next.ts'), 'retired execution cannot clear the new attempt even with a later timestamp')
+    await toggle()
+    await show('c', 5, { ...closed, hasContent: false })
+    const last = calls.length
+    await resolve(calls.at(-1), [], 'completed', { codexTurnId: 'second' })
+    await delay(570)
+    check(!text() && calls.length === last, 'DSH close stops polling; empty final execution never falls back')
+    await show('c', 6)
+    await resolve(calls.at(-1), [read])
+    await toggle()
+    await show('c', 6, closed)
+    check(!text(), 'DSH close folds even when live was open')
+    await show('c', 6, { ...closed, open: true })
+    await resolve(calls.at(-1), ['@1:read:目录 A.ts', '@1:read:/SECRET', '@1:read:-SECRET', '@1:search:SECRET', 'zsh'], 'completed')
+    check(button()?.getAttribute('aria-expanded') === 'true' && button().getAttribute('aria-label').includes('收起')
+      && text().includes('已执行 5 步') && text().includes('目录 A.ts') && !/SECRET|zsh/.test(container.innerHTML),
+      'native disclosure owns history; complete tags only, old executable stays generic')
+    await act(async () => button()?.click())
+    check(hostChanges.length === 1 && hostChanges[0] === false && text().includes('目录 A.ts'),
+      'step heading delegates to the host without locally hiding the list')
+    await show('c', 6, closed)
+    check(!text() && !button(), 'closed native process leaves no second entry')
+    for (const reason of ['error', 'interrupted', 'aborted']) {
+      await show(reason, 1, { ...closed, open: true, reason })
+      await resolve(calls.at(-1), ['@1:listFiles:src'], 'failed')
+      check(button()?.getAttribute('aria-expanded') === 'false', reason + ' has content but no operable native disclosure')
+      await toggle()
+      check(text().includes('浏览目录 src') && text().includes('未成功'), 'failed item not shown as completed')
     }
-  } finally { await act(async () => root.unmount()) }
+    await show('verbose', 1, { ...closed, folding: false })
+    await resolve(calls.at(-1), [read], 'unknown')
+    check(!button() && !text().includes('正在') && text().includes('结果未知'), 'unfolded host and cold unknown never imply running or success')
+    await show('c', 7, { provider: 'codex-cli-work' })
+    const stale = calls.at(-1)
+    await connect(undefined)
+    await resolve(stale, [read])
+    check(stale.signal.aborted && !text(), 'disconnect suppresses late data')
+    await connect(2)
+    await resolve(calls.at(-1), ['@1:search'])
+    check(text().includes('正在搜索代码'), 'reconnect reads under new identity')
+    const hide = hidden => act(async () => {
+      Object.defineProperty(document, 'hidden', { value: hidden, configurable: true })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    const pending = await poll()
+    await hide(true)
+    await resolve(pending, [read])
+    check(pending.signal.aborted && !text(), 'hidden page aborts and ignores delayed data')
+    await hide(false)
+    await resolve(calls.at(-1), [read])
+    check(text().includes('adapter.ts'), 'foreground resumes from a new sample')
+    const command = { label: '@1:command', state: 'completed' }
+    const batch = Array.from({ length: 31 }, (_, i) => i % 8 === 7 ? { ...command, state: 'failed' } : command)
+    const lines = () => [...container.querySelectorAll('li')].map(li => li.textContent)
+    await show('commands', 1)
+    await resolve(calls.at(-1), batch)
+    check(button().textContent.includes('已执行 31 步'), 'collapsed count is independent of command groups')
+    await toggle()
+    const grouped = lines()
+    check(grouped.length === 7 && grouped.every((line, i) => line === (i % 2 ? '运行命令未成功' : '运行了 7 条命令')),
+      '31 commands retain three individual failures in order', grouped)
+    await resolve(await poll(), [command, command, '@1:command', command, done('a'), command, command])
+    check(lines().join('|') === '运行了 2 条命令|运行命令执行中|运行命令|读取 a|运行了 2 条命令',
+      'running and named actions break runs; one success keeps its label', lines())
+    await resolve(await poll(), Array(50).fill(command), 'running', { omittedSteps: 55 })
+    check(lines().length === 1 && lines()[0] === '运行了 50 条命令' && text().includes('已执行 105 步') && text().includes('省略 55 步'),
+      '105 total groups only the 50 retained commands')
+    await resolve(await poll(), batch, 'running', { omittedSteps: 55 })
+    check(lines().length === 7 && lines().join('|') === grouped.join('|') && text().includes('已执行 86 步'),
+      'failures still separate retained commands after omissions')
+    await show('commands', 1, { ...closed, open: true })
+    await resolve(calls.at(-1), batch, 'completed')
+    check(lines().length === 7 && lines().join('|') === grouped.join('|'), 'native history uses the same command groups')
+    await show('commands', 2, { ...closed, open: true })
+    await resolve(calls.at(-1), Array(31).fill(command), 'completed')
+    check(lines().length === 1 && lines()[0] === '运行了 31 条命令' && text().includes('已执行 31 步'),
+      'all successful commands collapse within just this turn')
+    // jsdom has no layout. Supply geometry only; the real turn node owns scroll policy.
+    await show('rolling', 1)
+    const items = n => Array.from({ length: n }, (_, i) => done('step-' + (i + 1)))
+    await resolve(calls.at(-1), items(8))
+    const ol = container.querySelector('ol')
+    const end = () => Math.max(0, (ol.children.length - 5) * 25)
+    let position = 0
+    Object.defineProperties(ol, {
+      scrollHeight: { get: () => ol.children.length * 25 },
+      clientHeight: { value: 125 },
+      scrollTop: { get: () => position, set: value => { position = Math.min(value, end()) } },
+    })
+    const scroll = value => act(async () => {
+      ol.scrollTop = value
+      ol.dispatchEvent(new Event('scroll'))
+    })
+    await toggle()
+    check(ol.tabIndex === 0 && position === 75, 'long list opens at the end of the simulated viewport and is keyboard reachable')
+    await scroll(25)
+    await resolve(await poll(), items(9))
+    check(position === 25, 'reading earlier steps suspends following')
+    await scroll(end())
+    await resolve(await poll(), items(10))
+    check(position === 125, 'returning to the end resumes following')
+    await scroll(0)
+    await toggle()
+    await toggle()
+    check(position === 125, 'reopening a scrolled list starts at the latest retained steps')
+    let observe
+    globalThis.IntersectionObserver = class {
+      constructor(fn) { observe = isIntersecting => fn([{ isIntersecting }]) }
+      observe() {}
+      disconnect() {}
+    }
+    const before = calls.length
+    await show('past', 8, { ...closed, hasContent: false })
+    await act(async () => observe(false))
+    check(calls.length === before, 'offscreen history does not read')
+    await act(async () => observe(true))
+    await resolve(calls.at(-1), [read], 'completed')
+    await delay(570)
+    check(calls.length === before + 1 && button()?.getAttribute('aria-expanded') === 'false', 'visible history reads a single key once, no timer')
+  } finally {
+    await act(async () => root.unmount())
+    delete document.hidden
+    delete globalThis.IntersectionObserver
+  }
 })
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)
 process.exitCode = failed === 0 ? 0 : 1

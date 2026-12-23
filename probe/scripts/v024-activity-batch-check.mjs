@@ -89,6 +89,31 @@ try {
     await ctx.fiber.dispose()
   }
   {
+    // Partly running window: batch rollback must undo eviction as well as omission tracking.
+    const { ctx, domain } = await boot()
+    const tool = instrument(domain)
+    const store = new AgentActivityStore(domain)
+    const key = { ...identity, sessionId: 'rolling' }
+    const put = (i, state) => store.applyStep({ ...key, at: 10 + i, step: { id: String(i), kind: 'command', label: 'echo', state } })
+    const read = () => store.readSession(key.sessionId).turns[0]
+    await store.startTurn({ ...key, startedAt: 1 })
+    await Promise.all(Array.from({ length: 50 }, (_, i) => put(i, i === 1 ? 'completed' : 'running')))
+    const before = read()
+    tool.failOnce()
+    const failedWrite = await Promise.allSettled([put(50, 'running'), put(50, 'failed')])
+    check(failedWrite.every(x => x.status === 'rejected') && isDeepStrictEqual(read(), before),
+      'failed rolling batch leaves the full committed window untouched')
+    await put(50, 'running')
+    await put(50, 'failed')
+    const writes = tool.counts.put
+    await Promise.all([put(1, 'running'), put(1, 'completed'), put(50, 'completed')])
+    const row = read()
+    check(row.steps.length === 50 && row.omittedSteps === 1 && row.steps[0].id === '0'
+      && row.steps[1].id === '2' && row.steps.at(-1).id === '50' && row.steps.at(-1).state === 'failed'
+      && writes === tool.counts.put, 'retry evicts earliest settled only; cross-batch replays have zero writes')
+    await ctx.fiber.dispose()
+  }
+  {
     // First write / final write ordinary failures reject without poison; same ID retry and finish retry succeed.
     const { ctx, domain } = await boot(); const tool = instrument(domain); const store = new AgentActivityStore(domain); const id = { sessionId: 's-retry', turn: 1, codexThreadId: 'th', codexTurnId: 'u' }
     tool.failOnce(); let startFailed = false; try { await store.startTurn({ ...id, startedAt: 1 }) } catch { startFailed = true }

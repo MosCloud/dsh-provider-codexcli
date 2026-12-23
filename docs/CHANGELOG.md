@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.3.2 — Personal evaluation build
+
+**For one user switching versions with DSH stopped. This is not a public release.**
+
+- Follow Codex CLI actions in the conversation, next to DSH's running
+  status. Review steps before the answer, not below it. Answers still
+  appear all at once after a successful turn.
+- [Step summaries](DETAIL.md#session-roles-and-native-activity) can now
+  store and show file and directory names without their parent paths.
+  Long runs keep up to 50 steps, prioritizing active and recent ones.
+  Scroll up to review the list. Older records are unchanged.
+- Progress follows provider switches between requests in the same turn.
+  Custom Codex routes retain step history without live polling.
+- Expanded lists group consecutive successful generic commands without
+  changing step totals. Failures and named actions remain separate.
+  Click the step count inside an expanded turn to collapse the entire process.
+- **Checks:** Isolated DSH Desktop and npm hosts (0.3.0-rc.4), Chromium
+  and a fake Codex CLI covered main and child sessions, reconnection and
+  history. These checks did not use a real account or model.
+
 ## 0.3.1 — Personal evaluation build
 
 **For one user switching versions with DSH stopped. This is not a public release.**

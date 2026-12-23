@@ -63,10 +63,13 @@ check(slotDirect, 'production slot registers V023Section')
 check(!/function ModelPicker\b/.test(src) && !/function Section\s*\(/.test(src), 'legacy settings components removed')
 check(!/const loadCatalogue\s*=/.test(src) && !/refreshCatalogue\s*=/.test(src), 'old refresh and draft state machine removed')
 
-// 10. Turn-tail and dynamic activity remote remain in the production client.
-const tailPreserved = src.includes('function AgentStepsTail(props)') && src.includes('AGENT_ACTIVITY_REMOTE')
+// 10. Activity has exactly one home in the transcript, never a separate clock.
+check(src.includes('function TurnActivity(props)') && src.includes('AGENT_ACTIVITY_REMOTE')
   && src.includes('remote.$mount') && src.includes('const readActivity =')
-check(tailPreserved, 'AgentStepsTail and dynamic activity remote preserved')
+  && src.includes("name: 'conversation.chat.node'") && src.includes("groupTree: 'turn'"),
+'turn node and dynamic activity remote preserved')
+check(!/conversation\.chat\.turnTail|conversation\.input\.dock|data-codex-(live|tail)|\b(?:LiveSteps|AgentStepsTail|elapsed)\b/.test(src),
+  'no legacy activity dock, answer tail or second clock')
 
 // 11. Exactly one embedded runtime region exposes the five tested modules.
 const starts = (src.match(/@generated v023-settings-runtime:start/g) ?? []).length

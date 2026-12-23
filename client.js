@@ -1971,7 +1971,7 @@ exports.CatalogViewGate = CatalogViewGate;
     /** The row id this bundle's patch declares; the Host keys its settings entry by it. */
     const ROW_ID = 'llm-codex-cli'
     // @sync package.json version
-    const PLUGIN_VERSION = '0.3.1'
+    const PLUGIN_VERSION = '0.3.2'
 
     const zh = {
       speedTitle: '回答速度', speedDefault: '默认速度', speedStandard: '标准',
@@ -2001,7 +2001,25 @@ exports.CatalogViewGate = CatalogViewGate;
       dedicatedUnknown: '保存结果未确认，请重新读取，勿重复提交。',
       dedicatedReload: '已保存，运行中尚未确认，请重载后核实。',
       dedicatedDenied: '当前无权访问专用委派设置。', dedicatedKeep: '这是专用委派默认模型，请先更改默认模型。',
-      activityFiles: '更改 {n} 个文件', activityRunning: 'Codex 正在执行', activitySteps: '步', activityStep: '步', stepStateRunning: '执行中',
+      readFile: '读取',
+      readingFile: '正在读取',
+      listFiles: '浏览目录',
+      listingFiles: '正在浏览目录',
+      runCommand: '运行命令',
+      ranCommands: '运行了 {n} 条命令',
+      collapseProcess: '收起整个执行过程',
+      runningCommand: '正在运行命令',
+      searchCode: '搜索代码',
+      searchingCode: '正在搜索代码',
+      changeFile: '修改 {n} 个文件',
+      changingFile: '正在修改 {n} 个文件',
+      changeFiles: '修改 {n} 个文件',
+      changingFiles: '正在修改 {n} 个文件',
+      activityStep: '已执行 {n} 步',
+      activitySteps: '已执行 {n} 步',
+      activeCount: '{n} 项进行中',
+      filesRead: '已读 {n} 个文件',
+      stepStateRunning: '执行中',
       routeUnifiedHelp: '主会话和子会话共用模型目录 · 按会话身份执行',
       routeWorkHelp: '普通会话可直接选择 · 可使用 Codex 原生工具，不调用 DSH 工具',
       routeAgentHelp: '旧版委派路由 · 不在普通模型菜单显示',
@@ -2093,13 +2111,11 @@ exports.CatalogViewGate = CatalogViewGate;
       fieldProfile: '第三方 Profile',
       fieldModels: '模型',
       fieldCli: 'CLI',
-      agentSteps: 'Codex 执行步骤',
-      agentStepsOmitted: '另有省略步骤',
+      agentSteps: '执行步骤',
+      activityTotal: '共 {n} 步',
+      agentStepsOmitted: '省略 {n} 步',
       stepStateCompleted: '已完成',
-      stepStateFailed: '未完成',
-      turnStateCompleted: '完成',
-      turnStateFailed: '失败',
-      turnStateInterrupted: '已停止',
+      stepStateFailed: '未成功',
       turnStateUnknown: '结果未知',
     }
     const en = {
@@ -2130,7 +2146,25 @@ exports.CatalogViewGate = CatalogViewGate;
       dedicatedUnknown: 'Save not confirmed. Reload before trying again.',
       dedicatedReload: 'Saved but not confirmed active. Restart and check again.',
       dedicatedDenied: 'No access to delegation settings.', dedicatedKeep: 'Change the delegation default before disabling this model.',
-      activityFiles: 'Files changed: {n}', activityRunning: 'Codex is running', activitySteps: 'steps', activityStep: 'step', stepStateRunning: 'Running',
+      readFile: 'Read',
+      readingFile: 'Reading',
+      listFiles: 'Browse directory',
+      listingFiles: 'Browsing directory',
+      runCommand: 'Run command',
+      ranCommands: 'Ran {n} commands',
+      collapseProcess: 'Collapse the entire turn process',
+      runningCommand: 'Running command',
+      searchCode: 'Search code',
+      searchingCode: 'Searching code',
+      changeFile: 'Edit {n} file',
+      changingFile: 'Editing {n} file',
+      changeFiles: 'Edit {n} files',
+      changingFiles: 'Editing {n} files',
+      activityStep: 'Executed {n} step',
+      activitySteps: 'Executed {n} steps',
+      activeCount: '{n} in progress',
+      filesRead: '{n} files read',
+      stepStateRunning: 'Running',
       routeUnifiedHelp: 'One model list for main and child sessions · execution follows the session role',
       routeWorkHelp: 'Ordinary sessions can select it · Codex-native tools allowed, no DSH tool calls',
       routeAgentHelp: 'Legacy delegation route · hidden from the ordinary model menu',
@@ -2222,13 +2256,11 @@ exports.CatalogViewGate = CatalogViewGate;
       fieldProfile: 'Third-party profile',
       fieldModels: 'Models',
       fieldCli: 'CLI',
-      agentSteps: 'Codex steps',
-      agentStepsOmitted: 'more steps omitted',
+      agentSteps: 'Execution steps',
+      activityTotal: '{n} steps',
+      agentStepsOmitted: '{n} omitted',
       stepStateCompleted: 'done',
       stepStateFailed: 'not completed',
-      turnStateCompleted: 'completed',
-      turnStateFailed: 'failed',
-      turnStateInterrupted: 'stopped',
       turnStateUnknown: 'outcome unknown',
     }
 
@@ -2652,71 +2684,290 @@ exports.CatalogViewGate = CatalogViewGate;
       return visible
     }
 
-    function stepLabel(step, t) {
-      if (step.kind === 'fileChange') {
-        const count = /^(\d+) files? changed$/.exec(step.label)?.[1]
-        return t('activityFiles').replace('{n}', count ?? '–')
-      }
-      return /^[\w.+-]{1,256}$/.test(step.label) ? step.label : 'command'
+    const activityKind = 'codex-cli-activity'
+    const isCodex = provider => ['codex-cli', 'codex-cli-work', 'codex-cli-agent'].includes(provider)
+
+    // Selection can precede the request, or be changed during an execution.
+    // Only veto a stale lastUsed at step admission; never attribute history to a pick.
+    function registerActivity(events) {
+      const routeKind = 'codex-cli-route'
+      const admissionKind = 'codex-cli-admission'
+      events.register({
+        kind: routeKind,
+        match: e => ['request/context', 'request/header', 'model/selection'].includes(e.type)
+          ? { id: String(e.seq), role: 'start' } : null,
+        start: (_, { event }) => ({ expected: event.data.header?.config?.provider ?? event.data.provider }),
+        update: c => c.state,
+        publication: () => 'none',
+      })
+      // A turn can span several model requests. Freeze the predecessor for
+      // each step, not the whole turn; later picks only affect the next step.
+      events.register({
+        kind: admissionKind,
+        match: e => e.type === 'step/start' ? { id: String(e.seq), role: 'start' } : null,
+        start: (_, { event }, reader) => {
+          const value = reader.previous(routeKind)?.state.expected
+          return value ? { kind: 'step', turn: event.data.turn, step: event.data.step, key: admissionKind, value } : null
+        },
+        update: c => c.state,
+        buildLocationData: (c, scope) => scope === 'step' ? c.state : null,
+      })
+      events.register({
+        kind: activityKind, target: 'chat',
+        // The earliest loaded match owns the key, even on a partial history page.
+        match: e => ['step/start', 'assistant/message', 'step/end', 'turn/end'].includes(e.type)
+          ? { id: String(e.data.turn), role: 'start' } : null,
+        start: () => ({}),
+        update: c => c.state,
+        buildViewNode: c => {
+          const location = c.start?.location
+          const turn = location?.turn
+          if (!turn) return null
+          // History uses the authorized plugin record and last-step time,
+          // not a provider allowlist (custom routes have arbitrary IDs).
+          const expected = turn.steps?.at(-1)?.data?.get(admissionKind)
+          // Only a sort position: tail of the open transcript, then immediately
+          // before the host's final response (or end if the turn has no reply).
+          const boundary = turn.data.get('turn-process')?.answerAnchorSeq ?? turn.end?.seq
+          const anchorSeq = boundary == null ? Number.MAX_SAFE_INTEGER : boundary - 0.05
+          return { key: c.key, kind: activityKind, id: c.id, target: 'chat', location, anchorSeq,
+            groupTree: 'turn', visibility: 'visible', data: { expected } }
+        },
+      })
     }
 
-    function LiveSteps({ session, sessionId, useChat, useProjection, readActivity, generation, t }) {
-      const turn = useChat(state => {
-        const timeline = state.timeline
-        return timeline.turns.get(timeline.turnOrder.at(-1))
-      })
-      const provider = useProjection('modelSelection')?.lastUsed?.provider
+    // A command label is not display text. Accept only the v1 action grammar
+    // from agent-activity.ts, never an old executable, query or arbitrary path.
+    function activityAction(step) {
+      if (step.kind === 'fileChange') {
+        const count = /^(\d+) files? changed$/.exec(step.label)?.[1]
+        return { kind: 'edit', count }
+      }
+      if (step.kind === 'command') {
+        if (step.label === '@1:search') return { kind: 'search' }
+        const match = /^@1:(read|listFiles)(?::([\p{L}\p{N}\p{M}._+() -]{1,120}))?$/u.exec(step.label)
+        if (match) {
+          const name = match[2]
+          if (!name || (name === name.trim() && !name.endsWith('.') && !name.startsWith('-') && !name.includes(' -'))) {
+            return { kind: match[1], name }
+          }
+        }
+      }
+      return { kind: 'command' }
+    }
+
+    // Group adjacent retained rows only. Omissions belong to the heading.
+    function activityDetails(steps) {
+      const rows = []
+      const success = step => step?.kind === 'command' && step.state === 'completed'
+      for (const step of steps) {
+        const last = rows.at(-1)
+        if (success(step) && success(last)) {
+          rows[rows.length - 1] = { ...last, commands: (last.commands ?? 1) + 1 }
+        } else rows.push(step)
+      }
+      return rows
+    }
+
+    function activitySummary(steps, omitted, t) {
+      const total = steps.length + omitted
+      const active = steps.filter(step => step.state === 'running')
+      const executed = n => t(n === 1 ? 'activityStep' : 'activitySteps').replace('{n}', n)
+      const title = executed(total)
+      let suffix
+      if (active.length === 1) {
+        const current = active[0]
+        const prior = steps.slice(0, steps.indexOf(current))
+        const names = []
+        for (let i = prior.length - 1; i >= 0; i--) {
+          const item = prior[i]
+          if (item.state !== 'completed' || item.kind !== 'read') break
+          names.push(item.name)
+        }
+        if (!omitted && current.kind === 'read' && current.name && names.length >= 2
+          && names.every(Boolean) && new Set([...names, current.name]).size === names.length + 1) {
+          suffix = t('filesRead').replace('{n}', names.length)
+        } else if (steps.length > 2 && !omitted) suffix = executed(steps.length - 1)
+      }
+      return { title, active, suffix, total }
+    }
+
+    const activityPaths = {
+      listFiles: 'M3 6h6l2 2h10v11H3z M3 10h18',
+      read: 'M5 3h14v18H5z M9 8h6 M9 12h4',
+      search: 'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0 M15 15l6 6',
+      command: 'M3 5h18v14H3z M7 9l3 3-3 3 M13 15h4',
+      edit: 'M4 20l4-1L20 7l-3-3L5 16z M14 7l3 3',
+      list: 'M10 7h10 M10 17h10 M7 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0 M7 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0',
+      check: 'M5 12l5 5L20 7',
+      down: 'M5 9l7 7 7-7',
+    }
+    function activityIcon(kind, size = 15) {
+      return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+        strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true,
+        style: { flex: 'none' } }, h('path', { d: activityPaths[kind] }))
+    }
+
+    const activityCSS = `
+[data-codex-activity] { container-type: inline-size; color: ${T.tertiary}; font-size: calc(14px + var(--dsh-content-font-delta, 0px)); }
+[data-codex-activity] button { display: block; font: inherit; color: inherit; border: 0; background: none; padding: 0; text-align: start; cursor: pointer; border-radius: 4px; max-width: 100%; }
+[data-codex-activity] button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+[data-codex-activity] button:is(:hover,:focus-visible) :is(span,bdi) { color: ${T.label}; }
+[data-codex-activity] .cx-row { display: flex; align-items: center; min-width: 0; white-space: nowrap; gap: 7px; line-height: 1.72; }
+[data-codex-activity] .cx-rows { display: grid; gap: 4px; max-height: calc(5.16em + 8px); overflow-y: auto; }
+[data-codex-activity] .cx-action { display: flex; min-width: 0; gap: .3em; align-items: baseline; }
+[data-codex-activity] bdi { font: .93em ${T.code}; color: ${T.secondary}; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+[data-codex-activity] .cx-note { flex: none; font-size: .93em; }
+[data-codex-activity] .cx-heading { display: flex; flex-wrap: wrap; column-gap: .45em; align-items: baseline; }
+[data-codex-activity] ol {
+  --step-rows: 5;
+  --step-height: calc(22px + 2 * var(--dsh-content-font-delta, 0px));
+  list-style: none; margin: 7px 0 5px 7px; padding: 0 0 0 15px; border-left: 1px solid ${T.border};
+  max-height: calc(var(--step-rows) * (var(--step-height) + 3px) - 3px);
+  overflow-y: auto; scroll-snap-type: y mandatory;
+}
+@media (max-height: 679px) { [data-codex-activity] ol { --step-rows: 3; } }
+@media (min-height: 960px) { [data-codex-activity] ol { --step-rows: 7; } }
+[data-codex-activity] ol:focus-visible { outline: 1px solid currentColor; outline-offset: 2px; }
+[data-codex-activity] li { height: var(--step-height); font-size: .93em; scroll-snap-align: end; }
+[data-codex-activity] li + li { margin-top: 3px; }
+@container (max-width: 340px) {
+  [data-codex-activity] .cx-row { gap: 4px; font-size: calc(13px + var(--dsh-content-font-delta, 0px)); }
+  [data-codex-activity] .cx-secondary { display: none; }
+}
+`
+    function actionLabel(step, live, t) {
+      const keys = { read: ['readFile', 'readingFile'], listFiles: ['listFiles', 'listingFiles'],
+        command: ['runCommand', 'runningCommand'], search: ['searchCode', 'searchingCode'],
+        edit: step.count === '1' ? ['changeFile', 'changingFile'] : ['changeFiles', 'changingFiles'] }
+      const label = step.commands
+        ? t('ranCommands').replace('{n}', step.commands)
+        : t(keys[step.kind][live ? 1 : 0]).replace('{n}', step.count ?? '–')
+      return h('span', { className: 'cx-action', style: { color: live ? T.secondary : undefined } },
+        label, step.name ? h('bdi', null, ' ', step.name) : null)
+    }
+
+    function useTurnActivity({ sessionId, readActivity, generation }, turn, live, enabled) {
       const connection = useConnection(generation)
       const visible = useVisible()
-      const running = visible && !!connection && session.running && turn?.status === 'open' && Number.isSafeInteger(turn.turn)
-        && (provider === 'codex-cli' || provider === 'codex-cli-work' || provider === 'codex-cli-agent')
-      const number = turn?.turn
-      const [view, set] = React.useState()
-      const [now, tick] = React.useState(Date.now)
+      const number = turn.turn
+      const fetching = !!(enabled && visible && connection && sessionId && Number.isSafeInteger(number))
+      const anchor = React.useRef(null)
+      const [snapshot, set] = React.useState()
       React.useEffect(() => {
         set(undefined)
-        if (!running) return
+        if (!fetching) return
         const ctl = new AbortController()
-        let timer
-        let latest, clock
-        const clear = () => { clearInterval(clock); clock = undefined; latest = undefined; set(undefined) }
-        const update = async () => {
-          try {
-            const result = await readActivity({ sessionId, turn: number }, ctl.signal, true)
-            if (ctl.signal.aborted) return
-            if (!result?.ok || !result.value?.available) return clear()
-            const row = result.value.turns.find(r => r.turn === number && r.sessionId === sessionId)
-            // Clear a finished execution, but only DSH closing the turn ends sampling.
-            if (row && row.state !== 'running') clear()
-            else if (row && (!latest || row.startedAt >= latest.startedAt)) {
-              latest = row
-              set({ row, connection })
-              if (!clock) {
-                tick(Date.now())
-                clock = setInterval(() => tick(Date.now()), 1000)
-              }
+        const retired = new Set()
+        let timer, observer, attempt, startedAt
+        const sample = async () => {
+          let result
+          try { result = await readActivity({ sessionId, turn: number }, ctl.signal, live) } catch {}
+          if (ctl.signal.aborted) return
+          const available = result?.ok && result.value?.available
+          const row = available ? result.value.turns.find(r => r.sessionId === sessionId && r.turn === number) : undefined
+          // Never merge attempts. A terminal execution clears the live view,
+          // but only DSH closing the turn ends sampling across a steer.
+          const id = row && JSON.stringify([row.codexThreadId, row.codexTurnId])
+          if (!row || (!retired.has(id) && (startedAt === undefined || row.startedAt >= startedAt))) {
+            if (row) {
+              if (attempt && id !== attempt) retired.add(attempt)
+              attempt = id
+              startedAt = row.startedAt
             }
-            timer = setTimeout(update, 520)
-          } catch { if (!ctl.signal.aborted) clear() }
+            set({ sessionId, number, connection, live, row })
+          }
+          if (live && available) timer = setTimeout(sample, 520)
         }
-        void update()
-        return () => { ctl.abort(); clearTimeout(timer); clearInterval(clock) }
-      }, [running, connection, sessionId, number, readActivity])
-      const row = view?.row
-      if (!running || view?.connection !== connection || row?.sessionId !== sessionId || row.turn !== number) return null
-      const seconds = Math.max(0, Math.floor((now - row.startedAt) / 1000))
-      const elapsed = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0')
-      const active = row.steps.filter(item => item.state === 'running')
-      const shown = active.length ? active : row.steps.slice(-1)
-      const count = row.steps.length + row.omittedSteps
-      return h('div', { 'data-codex-live': number,
-        style: { ...agentTail, display: 'flex', alignItems: 'center', gap: 9, padding: '2px 10px', minWidth: 0 } },
-        h('span', { style: { color: T.label, flexShrink: 0 } }, t('activityRunning')),
-        shown.length ? h('span', { style: { minWidth: 0, maxHeight: 54, overflowY: 'auto' } },
-          shown.map(step => h('span', { key: step.id, style: { display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
-            stepLabel(step, t), ' · ', t(step.state === 'running' ? 'stepStateRunning' : step.state === 'failed' ? 'stepStateFailed' : 'stepStateCompleted')))) : null,
-        h('span', { style: { marginLeft: 'auto', flexShrink: 0, fontVariantNumeric: 'tabular-nums' } },
-          shown.length ? count + ' ' + t(count === 1 ? 'activityStep' : 'activitySteps') + ' · ' : '', elapsed))
+        if (!live && anchor.current && typeof IntersectionObserver === 'function') {
+          observer = new IntersectionObserver(entries => {
+            if (!entries.some(e => e.isIntersecting)) return
+            observer.disconnect()
+            void sample()
+          })
+          observer.observe(anchor.current)
+        } else void sample()
+        return () => { observer?.disconnect(); ctl.abort(); clearTimeout(timer) }
+      }, [fetching, connection, sessionId, number, live, readActivity])
+      if (!fetching) return {}
+      if (snapshot?.sessionId !== sessionId || snapshot.number !== number
+        || snapshot.live !== live || snapshot.connection !== connection) return live ? {} : { anchor }
+      const row = snapshot.row
+      // A new DSH step may already be admitted while the previous attempt
+      // still owns the storage key. Both timestamps originate on the host.
+      const lastStep = turn.steps?.at(-1)
+      const lastStart = lastStep?.start?.time
+      if (lastStep?.step > 1 && lastStart == null) return {}
+      if (!row || live !== (row.state === 'running') || row.startedAt < lastStart) return {}
+      return { row }
+    }
+
+    function TurnActivity(props) {
+      const { node, turnProcess, progressT: t } = props
+      const turn = node.location.turn
+      const live = turn.status === 'open'
+      const running = props.useSession(s => s.running)
+      const provider = props.useProjection('modelSelection')?.lastUsed?.provider
+      const folding = props.usePresentation(policy => policy.foldCompletedTurns)
+      const reason = turn.end?.data.reason.kind
+      // This turn-level node isn't a process member. Its own foldable flag
+      // cannot say whether the native duration button actually toggles.
+      const native = folding && turnProcess?.hasContent && !['aborted', 'interrupted', 'error'].includes(reason)
+      const own = live || (folding && !native)
+      const enabled = live
+        ? running && isCodex(provider) && (!node.data.expected || node.data.expected === provider)
+        : turn.status === 'closed' && (!native || turnProcess.open)
+      const { row, anchor } = useTurnActivity(props, turn, live, enabled)
+      const [expanded, toggle] = React.useState(false)
+      React.useEffect(() => { toggle(false) }, [props.sessionId, turn.turn, live])
+      const listId = React.useId()
+      const list = React.useRef(null)
+      const follow = React.useRef(true)
+      const open = own ? expanded : !native || turnProcess.open
+      const steps = row?.steps.map(s => ({ id: s.id, state: s.state, ...activityAction(s) }))
+      const details = open && steps ? activityDetails(steps) : []
+      // Only move the inner list. A rolling window can append without growing.
+      React.useLayoutEffect(() => { follow.current = true }, [open, row?.codexThreadId, row?.codexTurnId])
+      React.useLayoutEffect(() => {
+        if (open && follow.current && list.current) list.current.scrollTop = list.current.scrollHeight
+      }, [open, row?.codexThreadId, row?.codexTurnId, row?.steps.at(-1)?.id, details.length])
+      if (anchor) return h('span', { ref: anchor, 'aria-hidden': true, style: { display: 'block', height: 0 } })
+      if (!row || (!row.steps.length && !row.omittedSteps)) return null
+
+      const { title, active, suffix, total } = activitySummary(steps, row.omittedSteps, t)
+      const omitted = open && row.omittedSteps > 0 ? t('agentStepsOmitted').replace('{n}', row.omittedSteps) : ''
+      const shared = !own && native && open && typeof turnProcess.setOpen === 'function'
+      const arrow = (own || shared) && h('span', { style: { display: 'flex', transform: open ? 'rotate(180deg)' : undefined } }, activityIcon('down', 13))
+      const header = active.length && !open
+        ? h('span', { className: 'cx-rows' }, active.map((step, i) => h('span', { key: step.id, className: 'cx-row' },
+          activityIcon(step.kind), actionLabel(step, true, t),
+          suffix && h('span', { className: 'cx-note cx-secondary' }, '· ', suffix), !i && arrow)))
+        : h('span', { className: 'cx-row' }, activityIcon('list'),
+          h('span', { className: 'cx-heading' },
+            !active.length ? title : row.omittedSteps ? t('activityTotal').replace('{n}', total) : t('agentSteps'),
+            active.length ? h('span', { className: 'cx-note' }, '· ', t('activeCount').replace('{n}', active.length)) : null,
+            omitted && h('span', { className: 'cx-note' }, '· ', omitted)),
+          arrow)
+      return h('div', { 'data-codex-activity': turn.turn },
+        h('style', null, activityCSS),
+        own || shared ? h('button', { type: 'button', 'aria-expanded': open, 'aria-controls': listId,
+          'aria-label': shared ? [title, omitted, t('collapseProcess')].filter(Boolean).join(' · ') : undefined,
+          onClick: shared ? () => turnProcess.setOpen(false) : () => toggle(value => !value) }, header) : header,
+        h('ol', {
+          id: listId, ref: list, hidden: !open, 'aria-label': t('agentSteps'),
+          tabIndex: details.length > 3 ? 0 : undefined,
+          onScroll: ({ currentTarget: el }) => {
+            follow.current = el.scrollHeight - el.clientHeight - el.scrollTop <= 1
+          },
+        },
+          details.map(step => h('li', { key: step.id, className: 'cx-row',
+            style: { color: step.state === 'running' ? T.secondary : undefined } },
+            activityIcon(step.kind, 14), actionLabel(step, false, t),
+            step.state === 'completed'
+              ? h('span', { role: 'img', 'aria-label': t('stepStateCompleted'), style: { display: 'flex' } }, activityIcon('check', 13))
+              : h('span', { className: 'cx-note', style: { color: step.state === 'failed' ? T.error : T.label } },
+                t(step.state === 'running' ? 'stepStateRunning' : 'stepStateFailed'))))),
+        open && row.state === 'unknown' ? h('div', { className: 'cx-note' }, t('turnStateUnknown')) : null)
     }
 
     // Typography mirrors the system settings sections: 18/28/500 for the page
@@ -2724,94 +2975,6 @@ exports.CatalogViewGate = CatalogViewGate;
     // (`:37-42`), 14/22 for a page-level description (`ModelsSection.module.css:22-27`).
     const pageTitle = { margin: 0, fontSize: 18, lineHeight: '28px', fontWeight: 500, color: T.label }
     const muted = { margin: '6px 0 0', fontSize: 12, lineHeight: '18px', color: T.tertiary }
-    const agentTail = { margin: '6px 0', fontSize: 12, lineHeight: '18px', color: T.secondary }
-    const agentTailToggle = {
-      display: 'inline-flex',
-      alignItems: 'center',
-      gap: 6,
-      padding: '4px 8px',
-      border: `${T.hairline} solid ${T.border}`,
-      borderRadius: T.radiusSm,
-      background: T.cardFill,
-      color: T.secondary,
-      font: 'inherit',
-      cursor: 'pointer',
-    }
-    const agentTailList = {
-      display: 'grid',
-      gap: 4,
-      marginTop: 6,
-      padding: '6px 8px',
-      border: `${T.hairline} solid ${T.border}`,
-      borderRadius: T.radiusSm,
-      background: T.cardFill,
-    }
-    const agentTailRow = { display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8 }
-
-    /** Completed-turn summary. It is display-only and never a tool-call card. */
-    function AgentStepsTail(props) {
-      const t = props.t ?? (key => key)
-      const turnNumber = props.turn?.turn
-      const { sessionId, readActivity } = props
-      const connection = useConnection(props.generation)
-      const visible = useVisible()
-      const [snapshot, setSnapshot] = React.useState()
-      const [open, setOpen] = React.useState(false)
-      const anchor = React.useRef(null)
-      const closed = props.turn?.status === 'closed' && Number.isSafeInteger(turnNumber)
-      React.useEffect(() => {
-        setOpen(false)
-        setSnapshot(undefined)
-        if (!visible || !connection || !closed || !sessionId || !readActivity) return
-        const controller = new AbortController()
-        const signal = controller.signal
-        const load = async () => {
-          let result
-          try { result = await readActivity({ sessionId, turn: turnNumber }, signal) } catch {}
-          if (signal.aborted) return
-          const record = result?.ok && result.value?.available
-            ? result.value.turns.find(item => item.sessionId === sessionId && item.turn === turnNumber) : undefined
-          setSnapshot({ sessionId, turn: turnNumber, connection, record })
-        }
-        // Only materialized rows in the viewport may request historical activity.
-        let observer
-        if (anchor.current && typeof IntersectionObserver === 'function') {
-          observer = new IntersectionObserver(entries => {
-            if (!entries.some(e => e.isIntersecting)) return
-            observer.disconnect()
-            void load()
-          })
-          observer.observe(anchor.current)
-        } else void load()
-        return () => { observer?.disconnect(); controller.abort() }
-      }, [closed, visible, connection, sessionId, turnNumber, readActivity])
-      if (!visible || !closed || !connection) return null
-      if (snapshot?.sessionId !== sessionId || snapshot?.turn !== turnNumber || snapshot?.connection !== connection) {
-        return h('span', { ref: anchor, 'aria-hidden': true, style: { display: 'block', height: 1 } })
-      }
-      const record = snapshot.record
-      if (!record || record.state === 'running' || (!record.steps?.length && !record.omittedSteps)) return null
-      const steps = Array.isArray(record.steps) ? record.steps : []
-      const omitted = Number.isInteger(record.omittedSteps) && record.omittedSteps > 0 ? record.omittedSteps : 0
-      const count = steps.length + omitted
-      const stateName = typeof record.state === 'string' && record.state.length > 0 ? record.state : 'unknown'
-      const turnLabel = t(`turnState${stateName.charAt(0).toUpperCase()}${stateName.slice(1)}`)
-      return h('div', { style: agentTail, 'data-codex-tail': turnNumber },
-        h('button', {
-          type: 'button',
-          'aria-expanded': open,
-          onClick: () => setOpen(value => !value),
-          style: agentTailToggle,
-        }, `${open ? '▾' : '▸'} ${t('agentSteps')} · ${count} · ${turnLabel}`),
-        open
-          ? h('div', { style: agentTailList },
-            steps.map((step, index) => h('div', { key: `${step.id}-${index}`, style: agentTailRow },
-                h('span', { style: { overflowWrap: 'anywhere' } }, stepLabel(step, t)),
-                h('span', { style: { color: step.state === 'failed' ? T.error : T.tertiary } },
-                  t(step.state === 'failed' ? 'stepStateFailed' : 'stepStateCompleted')))),
-            omitted > 0 ? h('div', { style: muted }, `${t('agentStepsOmitted')}: ${omitted}`) : null)
-          : null)
-    }
 
     /**
      * Surface a render failure as text.
@@ -4701,17 +4864,17 @@ exports.CatalogViewGate = CatalogViewGate;
           }),
         }, SectionEntry)))
 
-        ctx.effect(() => ctx.slots.inject('conversation.chat.turnTail', () => ctx.slots.register({
-          name: 'conversation.chat.turnTail',
-          id: NS,
-          order: 30,
-          label: () => t('agentSteps'),
-          inject: () => ({ t, generation, readActivity }),
-        }, AgentStepsTail)), 'codex-cli agent activity turn tail')
-        ctx.effect(() => ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
-          name: 'conversation.input.dock', id: NS, order: 30,
-          inject: () => ({ t, generation, readActivity }),
-        }, LiveSteps)), 'codex-cli live activity')
+        ctx.inject?.(['uiConversation'], scope => {
+          const events = scope.uiConversation?.events
+          if (!events?.register) return
+          scope.slots.inject('conversation.chat.node', () => {
+            registerActivity(events)
+            return scope.slots.register({
+              name: 'conversation.chat.node', key: activityKind,
+              inject: sessionId => ({ sessionId, progressT: t, generation, readActivity }),
+            }, TurnActivity)
+          })
+        })
       },
     }
   },

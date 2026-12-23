@@ -232,7 +232,7 @@ function sessionSummaries(home) {
     && record.steps.length === 2 && record.steps[0].kind === 'command' && record.steps[1].kind === 'fileChange'
     && record.steps[0].id === 'fake-command-1' && record.steps[1].id === 'fake-file-1'
     && record.steps.every(step => step.state === 'completed')
-    && record.steps[0].label === 'echo' && record.steps[1].label === '1 file changed')
+    && record.steps[0].label === '@1:command' && record.steps[1].label === '1 file changed')
     && !activityRaw.includes('secret') && !activityRaw.includes('TOKEN') && !activityRaw.includes('SECRET_DIFF'),
   'DSH turns 1/2 persist the corresponding CLI turn and bounded step summaries', JSON.stringify(activityTurns))
   check(!codex.some(entry => entry.method === 'thread/delete' || entry.method === 'thread/archive'),

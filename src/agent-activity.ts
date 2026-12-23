@@ -95,10 +95,33 @@ function stateOf(raw: unknown): ActivityStepState {
   return 'running'
 }
 
-/**
- * Convert one Codex thread item into a tiny safe summary. Raw arguments, output,
- * patch contents and paths are intentionally discarded.
- */
+// v1 label grammar: @1:command | @1:search | @1:(read|listFiles)[:leaf].
+// The old executable allowlist admitted neither '@' nor ':'.
+const GENERIC_COMMAND = '@1:command'
+
+function activityLeaf(path: unknown, directory: boolean): string | undefined {
+  if (typeof path !== 'string' || path.length > 4096 || /[\p{C}\p{Zl}\p{Zp}]/u.test(path)) return undefined
+  // The path may use a foreign platform's separators. Exclude URIs and
+  // alternate streams, but accept an absolute Windows drive prefix.
+  const local = path.replace(/^[a-z]:[/\\]/i, '')
+  if (local.includes(':')) return undefined
+  const parts = local.split(/[/\\]/)
+  if (directory && parts.at(-1) === '') parts.pop()
+  const leaf = parts.at(-1)
+  if (!leaf || leaf !== leaf.trim() || leaf.endsWith('.') || leaf.startsWith('-') || leaf.includes(' -')) return undefined
+  return /^[\p{L}\p{N}\p{M}._+() -]{1,120}$/u.test(leaf) ? leaf : undefined
+}
+
+function commandLabel(actions: unknown): string {
+  if (!Array.isArray(actions) || actions.length !== 1) return GENERIC_COMMAND
+  const action = actions[0]
+  if (action?.type === 'search') return '@1:search'
+  if (action?.type !== 'read' && action?.type !== 'listFiles') return GENERIC_COMMAND
+  const leaf = activityLeaf(action.path, action.type === 'listFiles')
+  return leaf ? '@1:' + action.type + ':' + leaf : '@1:' + action.type
+}
+
+/** Keep structured actions and safe leaves only; never parse shell text. */
 export function activityStepFromItem(item: unknown): ActivityStepSource | undefined {
   if (typeof item !== 'object' || item === null) return undefined
   const value = item as Record<string, unknown>
@@ -106,17 +129,10 @@ export function activityStepFromItem(item: unknown): ActivityStepSource | undefi
   if (typeof rawId !== 'string' || rawId.length === 0) return undefined
   const id = boundActivityText(rawId, 96)
   if (value['type'] === 'commandExecution') {
-    const command = typeof value['command'] === 'string' ? value['command'].trim() : ''
-    const first = command.split(/\s+/)[0] ?? ''
-    // Only a plain executable token or path is safe to expose. Assignments,
-    // quotes, substitutions and shell syntax fall back without echoing input.
-    const safeToken = /^[A-Za-z0-9._+/-]+$/.test(first) ? first : ''
-    const candidate = safeToken.slice(safeToken.lastIndexOf('/') + 1)
-    const executable = /^[A-Za-z0-9._+-]+$/.test(candidate) && candidate.length > 0 ? candidate : ''
     return {
       id,
       kind: 'command',
-      label: boundActivityText(executable.length > 0 ? executable : 'command'),
+      label: commandLabel(value['commandActions']),
       state: stateOf(value['status']),
     }
   }
@@ -160,20 +176,34 @@ export function reduceActivityStep(
     const old = steps[existing]!
     if (old.state !== 'running') return record
     if (step.state === 'running') return record
+    // Completion can supply the first action or its missing leaf, never
+    // replace a known action/object or turn an old executable into a tag.
+    const addsLeaf = (old.label === '@1:read' || old.label === '@1:listFiles')
+      && step.label.startsWith(old.label + ':')
+    const refine = old.kind === 'command' && step.kind === 'command'
+      && (old.label === GENERIC_COMMAND || addsLeaf)
     steps[existing] = {
       ...old,
+      label: refine ? boundActivityText(step.label) : old.label,
       state: step.state,
       completedAt: at,
     }
     return { ...record, steps }
   }
-  if (record.steps.length >= ACTIVITY_MAX_STEPS) {
+  const steps = [...record.steps]
+  let omittedSteps = record.omittedSteps
+  if (steps.length >= ACTIVITY_MAX_STEPS) {
     if (omittedSeen.has(step.id)) return record
-    omittedSeen.add(step.id)
-    return {
-      ...record,
-      omittedSteps: record.omittedSteps + 1,
+    // Keep in-flight items until their completion can update them in place.
+    // Replays of either an eviction or an overflow must not rotate the window.
+    const oldest = steps.findIndex(entry => entry.state !== 'running')
+    omittedSteps++
+    if (oldest < 0) {
+      omittedSeen.add(step.id)
+      return { ...record, omittedSteps }
     }
+    omittedSeen.add(steps[oldest]!.id)
+    steps.splice(oldest, 1)
   }
   const next: ActivityStepRecord = {
     id: step.id,
@@ -183,7 +213,8 @@ export function reduceActivityStep(
     startedAt: at,
     ...step.state === 'running' ? {} : { completedAt: at },
   }
-  return { ...record, steps: [...record.steps, next] }
+  steps.push(next)
+  return { ...record, steps, omittedSteps }
 }
 
 export function finishActivityTurn(
