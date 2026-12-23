@@ -13,6 +13,13 @@ const classify = candidate => classifyConsumedSurface({ baseline: base, candidat
 const branchOf = (doc, method) => doc.oneOf.find(b => b?.properties?.method?.enum?.includes(method))
 try {
   check(resolveJsonPointer(base.full, '#/definitions/ServerRequest') !== undefined && resolveJsonPointer(base.full, '#/definitions/v2/ThreadStartParams') !== undefined && collectLocalRefs(base.full).size > 100, 'JSON pointer resolver handles full aggregate top-level and nested v2 references; reference set collected')
+  {
+    const c = clone()
+    const branch = branchOf(c.clientRequest, 'configRequirements/read')
+    branch.properties.params.type = 'object'
+    const r = classify(c)
+    check(r.status === 'FAIL', 'no-parameter speed policy request shape change fails audit', JSON.stringify(r))
+  }
   const same = classify(clone()); check(same.status === 'PASS' && same.failures.length === 0 && same.reviewItems.length === 0 && same.descriptionOnly.length === 0, 'unchanged candidate consumed surface is PASS', JSON.stringify(same))
   { const c = clone(); c.v2.definitions.ThreadStartParams.properties.cwd = { type: 'number' }; c.full.definitions.v2.ThreadStartParams.properties.cwd = { type: 'number' }; const r = classify(c); check(r.status === 'FAIL' && r.failures.length > 0, 'forward consumed field type break in full aggregate is FAIL', JSON.stringify(r)) }
   { const c = clone(); const b = branchOf(c.serverRequest, 'item/commandExecution/requestApproval'); b.properties.method.enum = ['item/commandExecution/requestApprovalRenamed']; const r = classify(c); check(r.status === 'FAIL' && r.failures.some(x => x.includes('item/commandExecution/requestApproval')), 'single-file ServerRequest consumed method rename is FAIL', JSON.stringify(r)) }

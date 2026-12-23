@@ -33,6 +33,7 @@ interface WireModel {
   readonly model?: string
   readonly displayName?: string
   readonly hidden?: boolean
+  readonly serviceTiers?: unknown
   readonly description?: string
   readonly supportedReasoningEfforts?: readonly { readonly reasoningEffort?: string; readonly description?: string }[]
   readonly defaultReasoningEffort?: string
@@ -54,8 +55,16 @@ export interface CatalogueModel {
   readonly defaultEffort?: string
 }
 
+// Keep speed evidence private: neither LlmModelInfo nor the public catalog
+// snapshot confers permission to request a paid tier.
+function speedTiers(raw: unknown): string[] {
+  if (!Array.isArray(raw) || raw.some(t => typeof t?.id !== 'string')) return []
+  return ['priority', 'ultrafast'].filter(id => raw.some(t => t.id === id))
+}
+
 /** A catalog entry plus the extra facts `resolveModel` must answer with. */
 export interface CatalogEntry {
+  readonly serviceTiers?: readonly string[]
   readonly info: LlmModelInfo
   readonly contextWindow: number | undefined
   readonly efforts: readonly { readonly id: ReasoningEffortId; readonly name: string }[]
@@ -180,6 +189,7 @@ interface RefreshTask {
 }
 
 export interface ModelCatalogOptions {
+  readonly onList?: (server: CodexAppServer, generation: number) => void
   readonly sharedBudgetMs?: () => number
   readonly defaultWaitMs?: () => number
   readonly readContextWindows?: () => Promise<Map<string, number>>
@@ -483,6 +493,7 @@ export class ModelCatalog {
       const readWindows = this.options.readContextWindows ?? readContextWindows
       const [, windows] = await Promise.all([null, this.rpcWithBudget(server, () => readWindows(), deadline, abortAtDeadline)])
       if (!taskIsCurrent()) return false
+      this.options.onList?.(server, generation)
       const rows: WireModel[] = []
       let pages = 0
       let explicitEnd = false
@@ -546,6 +557,7 @@ export class ModelCatalog {
             ...typeof row.description === 'string' && row.description.length > 0 ? { description: row.description } : {},
             inputModalities: ['text'],
           },
+          serviceTiers: speedTiers(row.serviceTiers),
           contextWindow: windows.get(id),
           efforts,
           defaultEffort,
@@ -553,6 +565,9 @@ export class ModelCatalog {
         const prior = byId.get(id)
         if (prior !== undefined) {
           if (prior.signature !== signature || prior.hidden !== hidden) conflict = true
+          if (prior.entry && prior.entry.serviceTiers?.join() !== entry?.serviceTiers?.join()) {
+            byId.set(id, { ...prior, entry: { ...prior.entry, serviceTiers: [] } })
+          }
           continue
         }
         byId.set(id, { entry, hidden, valid: rowValid, signature })

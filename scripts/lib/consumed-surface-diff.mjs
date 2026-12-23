@@ -219,6 +219,7 @@ export function classifyConsumedSurface({ baseline, candidate }) {
   }
   for (const [kind, mapping] of [['forward.request', REQUEST_SCHEMAS], ['forward.response', RESPONSE_SCHEMAS], ['forward.notification', NOTIFICATION_SCHEMAS]]) {
     for (const definition of Object.values(mapping)) {
+      if (definition === null) continue // checked in ClientRequest branches below
       // Compare the standalone v2 aggregate and full aggregate nested v2 definitions separately (never one fallback only).
       checkDefinition(`${kind}.v2.${definition}`, baseline.v2?.definitions?.[definition], candidate.v2?.definitions?.[definition])
       const oldFull = baseline.full?.definitions?.v2?.[definition], newFull = candidate.full?.definitions?.v2?.[definition]
@@ -262,7 +263,7 @@ export function classifyConsumedSurface({ baseline, candidate }) {
   // Transitive local-pointer closure for every consumed root, in full aggregate and standalone files.
   const fullRootsOf = doc => {
     const roots = []
-    for (const mapping of [REQUEST_SCHEMAS, RESPONSE_SCHEMAS, NOTIFICATION_SCHEMAS]) for (const name of Object.values(mapping)) roots.push(doc?.definitions?.v2?.[name] ?? doc?.definitions?.[name])
+    for (const mapping of [REQUEST_SCHEMAS, RESPONSE_SCHEMAS, NOTIFICATION_SCHEMAS]) for (const name of Object.values(mapping)) if (name !== null) roots.push(doc?.definitions?.v2?.[name] ?? doc?.definitions?.[name])
     roots.push(doc?.definitions?.ServerRequest, doc?.definitions?.ClientRequest, doc?.definitions?.ServerNotification, doc?.definitions?.InitializeResponse, doc?.definitions?.JSONRPCError, ...Object.values(REVERSE_RESPONSE_SCHEMAS).map(n => doc?.definitions?.[n]))
     return roots.filter(v => v !== undefined)
   }

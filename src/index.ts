@@ -6,6 +6,7 @@
  */
 
 import { execFile } from 'node:child_process'
+import { isAbsolute } from 'node:path'
 import { promisify } from 'node:util'
 
 import type {} from '@deepseek-ai/cordis-plugin-loader'
@@ -18,6 +19,8 @@ import { CodexChatAdapter, DEFAULT_IDLE_TIMEOUT_MS } from './adapter.ts'
 import type { RouteMode, RouteProfile } from './adapter.ts'
 import type { AgentActivitySink } from './agent-activity.ts'
 import { AgentActivityRemote } from './agent-activity-remote.ts'
+import { Speed, SpeedRemote } from './speed.ts'
+import { liveSpeedModel } from './speed-target.ts'
 import { CatalogRemote } from './catalog-remote.ts'
 import type { DelegationSource } from './delegation.ts'
 import { registerCommands } from './delegation-commands.ts'
@@ -359,7 +362,9 @@ export function apply(ctx: Context, config: Config): void {
   let disposed = false
   let server: CodexAppServer | undefined
   let starting: { epoch: number; bin: string; promise: Promise<void>; instance?: CodexAppServer } | undefined
+  let speed: Speed | undefined
   const catalog = new ModelCatalog(catalogSource, () => config.modelCacheTtlMinutes.get() * 60_000, {
+    onList: (active, generation) => speed?.onList(active, generation),
     sharedBudgetMs: () => 30_000,
     defaultWaitMs: () => 6_000,
   })
@@ -484,6 +489,7 @@ export function apply(ctx: Context, config: Config): void {
             } })
             newTask.instance = instance
             instance.onNotification((method) => {
+              if (server === instance && (method === 'account/updated' || method === 'account/login/completed')) speed?.invalidate()
               if (method === 'transport/closed') {
                 const wasCurrent = instance !== undefined && server === instance
                 if (wasCurrent) {
@@ -711,6 +717,7 @@ export function apply(ctx: Context, config: Config): void {
         idleRecycleMs: () => config.idleRecycleMinutes.get() * 60_000,
         maxThreads: () => config.maxThreads.get(),
         enabledModels: () => config.models.get(),
+        speed: () => speed,
         threadSection: () => readSectionState().name,
         threadSectionState: () => readSectionState(),
         injectThirdPartyProfile: () => config.injectThirdPartyProfile.get(),
@@ -754,6 +761,22 @@ export function apply(ctx: Context, config: Config): void {
       },
     }
     ctx.provide('codexCliBuiltin', source)
+    const adapter = adapters[profiles.findIndex(profile => profile.builtin)]
+    ctx.inject(['profileContext', 'typertGateway', 'agents', 'sessions'], scope => {
+      const dir = scope.get?.('profileContext')?.dir
+      if (!dir || !isAbsolute(dir) || !scope.get('typertGateway')) return
+      const live = new Speed(dir, catalog, () => {
+        if (disposed || speed !== live || !currentRoutePlan()?.builtin) return
+        return { server: catalogSource().server, models: config.models.get(), scopeEpoch }
+      }, (id, active, prepared) => {
+        const thread = adapter.speedThread(id, active)
+        if (thread && !prepared && (!thread.cwd || thread.cwd !== sessionSurface?.(id)?.cwd)) return { threadId: thread.threadId }
+        return thread
+      }, session => liveSpeedModel(scope, session))
+      speed = live
+      new SpeedRemote(scope, live)
+      scope.effect(() => () => { if (speed === live) speed = undefined })
+    })
     ctx.inject(['commands', 'agents', 'sessions', 'tools', 'subagents', 'typertGateway'], scope => {
       if (scope.commands) registerCommands(scope, source)
     })

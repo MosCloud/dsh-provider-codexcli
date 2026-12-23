@@ -6,7 +6,7 @@
 
 ## 1. 系统定位
 
-0.3.0 的默认 bundle 只注册一个公开 provider：`codex-cli`。主会话和子会话共用目录，
+默认 bundle 只注册一个公开 provider：`codex-cli`。主会话和子会话共用目录，
 按 DSH Session 决定执行职责；下文 Work / Agent 指两种答复规则，不代表两个默认 provider。
 
 - 复用本机已登录的 `codex` CLI 和订阅；
@@ -35,6 +35,9 @@ src/delegation.ts   仅在随包专用工具行注册，依赖内置路由、预
                     实际父作用域定义、执行函数、代次、宿主限制和目录均须吻合
 src/delegation-selection.ts  单次选型规则、profile 独立记录与条件写入
 src/delegation-settings.ts   Owner 专属 read/save，版本、权限与生效复核；旧 witness 不作写授权
+src/speed.ts        内置速度候选、Owner 读写和单次执行前的资格判断
+src/speed-target.ts 真实选型与会话归属；已卸载子会话只读可续聊投影和父目录
+src/speed-store.ts  profile 私有的默认与会话意图、原子条件写入和主体摘要
 src/index.ts        Bundle 入口：注册 model route/adapter、解析配置、共享 durable store/
                     coordinator/placement manager 与进程/目录生命周期；对外发布设置与连接状态
 src/adapter.ts      CodexChatAdapter（LlmAdapter）：模型路由、历史快照/摘要、
@@ -171,6 +174,24 @@ DSH Agent loop
   目标 profile 可证明，锁内复核 revision、实例和原树，单次更新并回读。旧会话、绑定和
   全局选择不迁移；旧 ID 失效需重选。各自定义 provider 仍使用独立 adapter。
 
+### 内置路由的单次请求速度
+
+目录读取时并行记录同连接的账号与工作区摘要，不等待该查询来发布模型。
+速度设置取启用模型的并集，会话看下一次选型；精确档位还要通过策略及完整开关列表。
+默认标准，子会话不继承父覆盖。拟加速的执行在取得实际线程后，按该线程复核；
+切换账号或失去资格时回标准，不替换付费档。已禁用的模型仍拒绝派发。
+
+内置路由的主、子会话执行显式发送 `turn/start.serviceTierForTurn`，包括标准
+`default`，避免继承线程旧值。速度不参与绑定、历史比较或重试；辅助、无会话和
+自定义路由不注入该字段。单轮请求不证明上游实际加速或计费。
+
+客户端在原设置页和宿主模型菜单的 options / pane 插槽接入同一 Owner Remote。
+按连接、会话和宿主 modelDirectories 的当前选型共享一份只在订阅期间存在的快照；
+保存后回读确认。闪电只看当前有效档位。快照的 `wantsAcceleration` 只表示用户是否
+选择加速，不透露不可用档名。即使本轮回退，仍按偏好展示失败提示并由 input.right
+在执行结束时触发一次共享回读。标准偏好不触发这次读取。已卸载子任务的
+工作目录来自已验证的 workingDirectory 投影；与已加载线程不符时不提供加速。
+
 ## 4. 当前边界
 
 - 只支持文本输入；图片/普通文件不向模型发送原生字节。目录已知型号声明 text-only，宿主把图片换成省略标记、文件换成句柄文本（可解析时含只读路径，否则说明不可读）；纯附件经占位后可能作为文本发送。未知/手工 Work 型号尚缺模态声明（混合消息丢图、纯图拒绝），08b 统一与产品确认仍待定。
@@ -220,7 +241,8 @@ DSH Agent loop
 - v0.2 离线探针：agent route policy/最终答复聚合/答案与状态归约、真实 storageDomain + Gateway
   授权读、隔离 DSH 运行时 + fake Codex 的完整委派/续聊/停止/模型拒绝/断连不重放、客户端
   turnTail 渲染与真实 Cordis Client Gateway namespace 注入；
-- 统一路由、专用委派与显式命令的 `v030-*` 探针由 `v020-agent-route-check.mjs` 导入。
+- `v020-agent-route-check.mjs` 导入统一路由、专用委派与显式命令的 `v030-*` 探针及
+  `v031-speed-check.mjs`。速度菜单、失效提示和恢复由 `v023-ui-react-check.mjs` 覆盖。
   设置页独立探针覆盖控制器、事件、目录刷新与客户端桥接；离线门禁直接运行真实 ReactDOM/jsdom
   的 Flat Ledger 交互、双标签设置集成和目录刷新代际检查。d0 源级烟测不能替代真实交互；
 - `v024-package-gate-check.mjs` 独立校验实际包与错误变体。`v024-package-host-smoke.mjs`

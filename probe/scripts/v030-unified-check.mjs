@@ -199,6 +199,21 @@ function fixture({ role = 'ordinary', status = 'ready', answer = 'final', mutate
   }
   return { adapter, run, calls, activity, commits, catalog, runtime }
 }
+await test('only ordinary built-in session executions explicitly override the thread tier', async () => {
+  for (const [opts,extra,expected] of [
+    [{}, {}, 'default'], [{ role: 'subagent' }, {}, 'default'],
+    [{ builtin: false }, {}, undefined], [{}, { sessionId: undefined }, undefined],
+    [{}, { purpose: 'title' }, undefined],
+  ]) {
+    const { run, calls } = fixture(opts)
+    assert.ifError((await run(extra)).error)
+    const turns = calls.filter(x => x.method === 'turn/start')
+    assert.equal(turns.length, 1)
+    assert.equal(turns[0].p.serviceTierForTurn, expected)
+    assert.equal(Object.hasOwn(turns[0].p, 'serviceTierForTurn'), expected !== undefined)
+    assert(!Object.hasOwn(turns[0].p, 'serviceTier'))
+  }
+})
 for (const mutate of ['steady', 'replace-at-ack', 'advance-at-ack', 'advance-after-finish']) {
   await test('DSH turn ownership: ' + mutate, async () => {
     const { run, calls, activity, commits } = fixture({ mutate, role: 'subagent' })

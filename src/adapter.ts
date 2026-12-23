@@ -10,6 +10,7 @@
  * @module dsh-provider-codexcli/adapter
  */
 
+import type { Speed, SpeedThread } from './speed.ts'
 import {
   EMPTY_RESPONSE_CODE, LlmAdapter, LlmError, resolveRetryPolicy,
 } from '@deepseek-ai/dsh-llm'
@@ -156,6 +157,7 @@ export interface RouteProfile {
  * next reload.
  */
 export interface RouteRuntime {
+  readonly speed?: () => Speed | undefined
   /** Thread working directory. */
   readonly cwd: () => string
   /** Idle window after which a thread is dropped from the pool. */
@@ -256,6 +258,8 @@ export interface RouteRuntime {
 }
 
 interface ThreadState {
+  /** Loaded-thread evidence is process-local, never persisted in a binding. */
+  speedThread?: SpeedThread
   threadId: string
   lastUsed: number
   /** Server identity under which this state was last validated or opened. */
@@ -296,6 +300,8 @@ interface TurnSurface {
  * binding up from `options.sessionId` on its own.
  */
 type DispatchRequest = GenerateOptions & {
+  readonly intent?: ReturnType<Speed['capture']>
+  readonly resolveTier?: Awaited<ReturnType<Speed['prepare']>>
   readonly dshTurn: number | undefined
   readonly ownsTurn: () => boolean
   readonly verifyDispatch: () => void
@@ -821,7 +827,9 @@ export class CodexChatAdapter extends LlmAdapter {
         throw new LlmError('codex-cli: unsupported reasoning effort for this model', 'UNSUPPORTED_REASONING_EFFORT')
       }
     }
-    return { ...request, dshTurn, ownsTurn, verifyDispatch }
+    const intent = this.profile.builtin && sessionId && request.purpose === undefined
+      ? this.runtime.speed?.()?.capture(identity as Session) : undefined
+    return { ...request, dshTurn, ownsTurn, verifyDispatch, intent }
   }
 
   override async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
@@ -968,7 +976,7 @@ export class CodexChatAdapter extends LlmAdapter {
       }
     }
     try {
-      const threadId = await this.startThread(server, dispatch, signal, surface, true, auxiliary.baseInstructions)
+      const { threadId } = await this.startThread(server, dispatch, signal, surface, true, auxiliary.baseInstructions)
       yield* this.executeTurn(server, dispatch, {
         mode: 'auxiliary',
         threadId,
@@ -1021,8 +1029,12 @@ export class CodexChatAdapter extends LlmAdapter {
     }
     let turnReturned = false
     try {
+      const speed = options.intent && this.runtime.speed?.()
+      const resolveTier = speed && options.intent && binding?.speedThread
+        ? await speed.prepare(options.intent, server, options.model, binding.speedThread, surface.cwd, signal)
+        : undefined
       this.assertCoordinatorWritable(options.sessionId)
-      yield* this.executeTurn(server, options, {
+      yield* this.executeTurn(server, { ...options, resolveTier }, {
         mode: delegated ? 'agent' : 'chat',
         threadId,
         text: pending.text,
@@ -1508,6 +1520,7 @@ export class CodexChatAdapter extends LlmAdapter {
       // Publish local state only after the store's exact durable ack (or the
       // isolated memory-only probe callback). A failed/unknown persist leaves
       // this binding dirty and the previous committed snapshot exported.
+      if (current.speedThread) current.speedThread.cwd = surface.cwd
       current.lastUsed = lastUsed
       current.dirty = false
       current.committed = committed
@@ -1689,8 +1702,15 @@ export class CodexChatAdapter extends LlmAdapter {
     return { mode, cwd }
   }
 
+  speedThread(id: string, server: CodexAppServer): SpeedThread | undefined {
+    const entry = this.threads.get(id)
+    if (entry && !entry.restored && entry.serverGeneration === this.runtime.sessionCoordinator?.serverGeneration(server)) {
+      return entry.speedThread
+    }
+  }
+
   /**
-   * Open one Codex thread and return its id. This is the protocol step only:
+   * Open one Codex thread and return its execution context. This is the protocol step only:
    * it has no binding, pool, filing or deletion side effects. `ephemeral` and
    * `base` are explicit so an auxiliary call cannot inherit chat ownership.
    */
@@ -1701,9 +1721,9 @@ export class CodexChatAdapter extends LlmAdapter {
     surface: TurnSurface,
     ephemeral: boolean,
     base: string,
-  ): Promise<string> {
+  ): Promise<SpeedThread> {
     options.verifyDispatch()
-    const started = server.request<{ thread?: { id?: unknown }; activePermissionProfile?: unknown }>('thread/start', {
+    const started = server.request<{ thread?: { id?: unknown }; activePermissionProfile?: unknown; modelProvider?: string; cwd?: string }>('thread/start', {
       model: options.model,
       cwd: surface.cwd,
       ephemeral,
@@ -1723,7 +1743,7 @@ export class CodexChatAdapter extends LlmAdapter {
     if (typeof threadId !== 'string' || threadId.length === 0) {
       throw new LlmError('codex-cli: thread/start returned no thread id', 'MALFORMED_RESPONSE')
     }
-    return threadId
+    return { threadId, modelProvider: result.modelProvider, cwd: result.cwd }
   }
 
   /** Create a chat thread, bind it to its session, and stage it as a candidate. */
@@ -1737,14 +1757,15 @@ export class CodexChatAdapter extends LlmAdapter {
     sectionGuard?: SectionGuard,
     sectionState?: () => { name: string; epoch: number; usable?: boolean },
   ): Promise<{ threadId: string; binding?: ThreadState }> {
-    const threadId = await this.startThread(
+    const speedThread = await this.startThread(
       server, options, signal, surface, options.sessionId === undefined, baseInstructions,
     )
+    const { threadId } = speedThread
     const sessionId = options.sessionId
     let binding: ThreadState | undefined
     if (sessionId !== undefined) {
       binding = {
-        threadId,
+        threadId, speedThread,
         lastUsed: Date.now(),
         // A fresh thread has no previous frontier; a replacement carrying the old
         // committed snapshot starts dirty so a rejected first turn cannot look like an
@@ -1976,7 +1997,7 @@ export class CodexChatAdapter extends LlmAdapter {
     let resumedId: string | undefined
     try {
       const resumed = await this.withDeadline(
-        server.request<{ thread?: { id?: unknown }; activePermissionProfile?: unknown }>('thread/resume', {
+        server.request<{ thread?: { id?: unknown }; activePermissionProfile?: unknown; modelProvider?: string; cwd?: string }>('thread/resume', {
           threadId: entry.threadId,
           // The history stays in the CLI; nothing here reads it back, and pulling it
           // over would be the same tokens again for no gain.
@@ -1996,6 +2017,7 @@ export class CodexChatAdapter extends LlmAdapter {
           throw new Error(`thread/resume returned ${id} for ${entry.threadId}`)
         }
         resumedId = id
+        entry.speedThread = { threadId: id, modelProvider: resumed.modelProvider, cwd: resumed.cwd }
       }
     } catch (error) {
       // An abort is the reader stopping, not a stale thread: it must not be turned
@@ -2060,8 +2082,13 @@ export class CodexChatAdapter extends LlmAdapter {
     markDirty()
     signal?.throwIfAborted()
     options.verifyDispatch()
+    // A missing/null override inherits the previous thread tier, even after
+    // an earlier explicit Standard turn. Never mutate the stored thread tier.
+    const override = this.profile.builtin && binding && options.sessionId && options.purpose === undefined
+    const tier = options.resolveTier?.() ?? 'default'
     const dispatched = this.dispatchTurnStart(server, {
       threadId,
+      ...override ? { serviceTierForTurn: tier } : {},
       input: [{ type: 'text', text, text_elements: [] }],
       // Both of these are per-turn as well as per-thread: the protocol documents
       // `turn/start.model` and `turn/start.cwd` as overriding "this turn and subsequent
@@ -2105,6 +2132,7 @@ export class CodexChatAdapter extends LlmAdapter {
       throw timeoutError
     }
     const terminal = waited.terminal
+    if (terminal.kind === 'server_error' && tier !== 'default' && options.intent) this.runtime.speed?.()?.notice(options.intent.key, 'rejected')
     if (terminal.kind === 'server_error' || terminal.kind === 'transport_error') throw terminal.error
     const result = terminal.value as { turn?: { id?: unknown } } | null | undefined
     // A valid ACK may be a final buffered frame delivered with transport closure; let executeTurn consume the correlated terminal instead of rejecting solely on running=false.

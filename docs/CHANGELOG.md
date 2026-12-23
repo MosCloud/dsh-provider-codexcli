@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.3.1 — Personal evaluation build
+
+**For one user switching versions with DSH stopped. This is not a public release.**
+
+- **Choose a [response speed](DETAIL.md#choosing-a-response-speed).** Start
+  on Standard or set a profile default in **Settings → Codex CLI**. A new
+  child follows that default, not the parent's override.
+- **Change just one session.** Click the lightning row in its model menu.
+  It toggles Fast or opens a list when Ultrafast is available. The curved
+  arrow restores the default. Changes apply to the next request. Faster
+  speeds may use more credits.
+- **Keep the same thread.** If the chosen speed is unavailable before
+  sending, the plugin requests Standard and tells you. A rejected request
+  isn't automatically resent.
+- **[Upgrading from 0.3.0](DETAIL.md#route-configuration-upgrade)?** Close old
+  pages and stop DSH before replacing the plugin. Keep the same route.
+  Version 0.3.0 ignores saved speeds if you roll back.
+
 ## 0.3.0 — Personal evaluation build
 
 **For one user switching versions with DSH stopped. This is not a public release.**

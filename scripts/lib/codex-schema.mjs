@@ -21,6 +21,9 @@ const Ajv = require('ajv')
 
 export const REQUEST_SCHEMAS = Object.freeze({
   initialize: 'InitializeParams',
+  'account/read': 'GetAccountParams',
+  'configRequirements/read': null, // optional literal null in ClientRequest, no named params
+  'experimentalFeature/list': 'ExperimentalFeatureListParams',
   'model/list': 'ModelListParams',
   'thread/start': 'ThreadStartParams',
   'thread/resume': 'ThreadResumeParams',
@@ -36,6 +39,8 @@ export const REQUEST_SCHEMAS = Object.freeze({
 })
 
 export const NOTIFICATION_SCHEMAS = Object.freeze({
+  'account/updated': 'AccountUpdatedNotification',
+  'account/login/completed': 'AccountLoginCompletedNotification',
   'item/agentMessage/delta': 'AgentMessageDeltaNotification',
   'item/started': 'ItemStartedNotification',
   'item/completed': 'ItemCompletedNotification',
@@ -45,6 +50,9 @@ export const NOTIFICATION_SCHEMAS = Object.freeze({
 })
 
 export const RESPONSE_SCHEMAS = Object.freeze({
+  'account/read': 'GetAccountResponse',
+  'configRequirements/read': 'ConfigRequirementsReadResponse',
+  'experimentalFeature/list': 'ExperimentalFeatureListResponse',
   'model/list': 'ModelListResponse',
   'thread/start': 'ThreadStartResponse',
   'thread/resume': 'ThreadResumeResponse',
@@ -116,6 +124,7 @@ export function createProtocolValidator(schema) {
   function validateRequest(method, params) {
     const name = REQUEST_SCHEMAS[method]
     if (name === undefined) return [`unknown request method "${method}"`]
+    if (name === null) return params === null || params === undefined ? [] : [method + ': expected null or absent params']
     const errors = validateNamed(name, params)
     if (params !== null && typeof params === 'object' && params.permissions !== null && params.permissions !== undefined
       && ((params.sandbox !== null && params.sandbox !== undefined)
@@ -178,7 +187,7 @@ export const REVERSE_METHODS = Object.freeze(Object.keys(REVERSE_RESPONSE_SCHEMA
 
 /**
  * Independent consumed-surface validator bound explicitly to candidate schema files.
- * It never falls back to repository baseline files and keeps the legacy 88-check
+ * It never falls back to repository baseline files and keeps the forward
  * protocol validator separate from reverse/initialization coverage.
  */
 export function createConsumedSurfaceValidator({ v2, full, v1Initialize, serverRequest, reverseResponses, jsonRpcError }) {

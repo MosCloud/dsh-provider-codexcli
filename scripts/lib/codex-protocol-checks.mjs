@@ -26,7 +26,7 @@ export function runProtocolChecks(validator, { codexVersion }) {
   const { hasSchemaDefinition } = validator
 
   for (const name of [
-    ...Object.values(REQUEST_SCHEMAS), ...Object.values(NOTIFICATION_SCHEMAS),
+    ...Object.values(REQUEST_SCHEMAS).filter(name => name !== null), ...Object.values(NOTIFICATION_SCHEMAS),
     ...Object.values(RESPONSE_SCHEMAS), 'SandboxPolicy',
   ]) {
     valid(`schema ${name} exists`, hasSchemaDefinition(name) ? [] : [`missing definition ${name}`])
@@ -37,6 +37,15 @@ export function runProtocolChecks(validator, { codexVersion }) {
     clientInfo: { name: 'codex_exec', title: 'codex', version: codexVersion },
     capabilities: { experimentalApi: true, requestAttestation: false },
   }))
+  valid('speed account', validator.validateRequest('account/read', { refreshToken: false }))
+  valid('speed policy', validator.validateRequest('configRequirements/read', null))
+  invalid('speed policy cannot carry an object', validator.validateRequest('configRequirements/read', {}))
+  valid('speed flags', validator.validateRequest('experimentalFeature/list', { threadId: 'thread-1', cursor: 'next' }))
+  for (const serviceTierForTurn of ['default', 'priority', 'ultrafast']) {
+    valid('one-turn speed ' + serviceTierForTurn, validator.validateRequest('turn/start', {
+      threadId: 'thread-1', input: [{ type: 'text', text: 'hi' }], serviceTierForTurn,
+    }))
+  }
   valid('model/list request', validator.validateRequest('model/list', {}))
   valid('thread/start request', validator.validateRequest('thread/start', {
     model: 'gpt-6.3-astra', cwd: '/work', ephemeral: false,
