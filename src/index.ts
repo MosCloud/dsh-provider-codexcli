@@ -42,6 +42,7 @@ import {
   type RouteSettingsLike,
 } from './route-migration.ts'
 import { SessionCoordinator } from './session-coordinator.ts'
+import { desiredThreadTitle, ThreadTitleSync } from './thread-title.ts'
 
 export {
   AGENT_ROUTE_ID,
@@ -599,6 +600,7 @@ export function apply(ctx: Context, config: Config): void {
   let sessionIdentity: ((sessionId: string) => unknown) | undefined
   let sessionRole: ((sessionId: string | undefined) => 'subagent' | 'ordinary' | 'side' | 'rewind' | undefined) | undefined
   let sessionTurn: ((sessionId: string | undefined) => number | undefined) | undefined
+  let sessionTitle: ((sessionId: string) => string | undefined) | undefined
   ctx.inject(['sessions', 'sandboxPolicy'], (scope) => {
     sessionIdentity = id => scope.sessions.get(id as never)
     sessionRole = (sessionId) => {
@@ -639,11 +641,36 @@ export function apply(ctx: Context, config: Config): void {
         return undefined
       }
     }
+    sessionTitle = (sessionId) => {
+      const session = scope.sessions.get(sessionId as never)
+      if (session === undefined) return undefined
+      const projections = scope.get('sessionProjections')
+      try {
+        return desiredThreadTitle(session, projections === undefined ? undefined : {
+          getProjections: keys => ({ values: projections.getProjections(session, keys as never).values }),
+        })
+      } catch {
+        return undefined
+      }
+    }
+    ctx.on('session/event', (session, event) => {
+      const titleEvent = event as { type?: string; data?: { title?: unknown; source?: { kind?: unknown } } }
+      if (titleEvent.type !== 'session/title' || (session.header.origin ?? 'ordinary') !== 'ordinary') return
+      const title = typeof titleEvent.data?.title === 'string' ? titleEvent.data.title.trim() : ''
+      const source = titleEvent.data?.source as { kind?: unknown } | undefined
+      if (title) titleSync.observeTitle(session.id, title, source?.kind === 'user')
+    }, { global: true })
+    ctx.on('session/disposed', (session) => { titleSync.forget(session.id) }, { global: true })
   })
   // One plugin-wide store and coordinator own every durable commit, the shared
   // session gate and cross-adapter attempted-dirty state.
   const bindingStore = new BindingStore()
   const sessionCoordinator = new SessionCoordinator(bindingStore)
+  const titleSync = new ThreadTitleSync(
+    () => server,
+    ctx.logger,
+    sessionId => adapters[profiles.findIndex(profile => profile.builtin)]?.committedThreadId(sessionId),
+  )
   // Step 20: one process-local epoch for effective threadSection changes only.
   const normalizeSection = (value: unknown): string => typeof value === 'string' ? value.trim() : ''
   let lastSectionName = ''
@@ -741,6 +768,8 @@ export function apply(ctx: Context, config: Config): void {
         sessionIdentity: id => sessionIdentity?.(id),
         sessionRole: (sessionId) => sessionRole?.(sessionId),
         sessionTurn: (sessionId) => sessionTurn?.(sessionId),
+        sessionTitle: (sessionId) => sessionTitle?.(sessionId),
+        ...profile.builtin ? { titleSync } : {},
         activity,
         ensureServer,
         pendingSettingsRefresh: () => settingsRefresh?.promise,

@@ -5,6 +5,7 @@ import { parse } from 'yaml'
 import { projectChatRequest } from '../../lib/request-projection.js'
 import { AgentActivityStore } from '../../lib/agent-activity-store.js'
 import { CodexChatAdapter } from '../../lib/adapter.js'
+import { desiredThreadTitle, ThreadTitleSync } from '../../lib/thread-title.js'
 import { applyRawRouteOps, planRawRouteMigration, ROUTE_DEFAULTS_VERSION } from '../../lib/route-migration.js'
 import { threadStartResponse } from '../../scripts/lib/codex-fixtures.mjs'
 
@@ -140,12 +141,24 @@ const model = 'fixture'
 function fixture({
   role = 'ordinary', status = 'ready', answer = 'final', mutate, store = true, builtin = true,
   readStates, readStateThreadId = 'thread', readStateAfterResponse = false, updateMode = 'ok',
-  placement, stopAfter,
+  placement, stopAfter, dshTitle = '主会话标题', label = '校对翻译', nameBehavior = 'ok',
+  projectionFailure = false,
 } = {}) {
   const calls = [], activity = [], commits = []
   const listeners = new Set()
   let reads = 0, session = {}, turn = 7, cwd = '/tmp', disabled = false
   let codexTurnId = 'turn', updateBehavior = updateMode
+  let currentTitle = dshTitle, currentLabel = label
+  const ownSeq = { own: true }
+  const dshSession = {
+    header: { origin: role === 'subagent' ? 'subagent' : ['side', 'rewind'].includes(role) ? role : 'ordinary' },
+    isOwnSeq: seq => seq === ownSeq,
+  }
+  const projections = {
+    getProjections: keys => ({ values: keys.includes('subagent')
+      ? { subagent: { mode: 'continuable', label: currentLabel, seq: ownSeq } }
+      : { title: currentTitle } }),
+  }
   const rawEmit = (method, params) => { for (const fn of [...listeners]) fn(method, params) }
   const catalog = {
     current: () => ['ready', 'stale'].includes(status) ? [{ info: { id: model } }] : [],
@@ -171,6 +184,10 @@ function fixture({
         if (updateBehavior === 'hang') return new Promise(() => {})
         throw new Error('unknown update mode')
       }
+      if (method === 'thread/name/set') {
+        if (nameBehavior === 'fail') throw new Error('thread naming failed')
+        return {}
+      }
       assert.equal(method, 'turn/start')
       if (mutate === 'replace-at-ack') session = {}
       if (mutate === 'advance-at-ack') turn++
@@ -194,6 +211,11 @@ function fixture({
     cwd: () => '/tmp', idleRecycleMs: () => 600000, maxThreads: () => 8, enabledModels: () => disabled ? ['another'] : [],
     sessionRole: () => { reads++; return role === 'missing' ? undefined : role }, sessionIdentity: () => session,
     sessionSurface: () => ({ mode: 'workspace-write', cwd }), sessionTurn: () => turn,
+    sessionTitle: () => {
+      if (projectionFailure) throw new Error('projection unavailable')
+      return desiredThreadTitle(dshSession, projections)
+    },
+    ...builtin ? { titleSync: new ThreadTitleSync(() => server, { debug: () => {} }) } : {},
     onBindingChanged: (_, binding) => commits.push(binding.lastTurnId),
     activity: !store ? undefined : { startTurn: x => activity.push(['start', x]), step: x => activity.push(['step', x]), finishTurn: x => activity.push(['finish', x]) },
     ensureServer: async () => server, serverStopNotice: () => undefined,
@@ -222,6 +244,10 @@ function fixture({
   return {
     adapter, run, calls, activity, commits, catalog, runtime,
     readStateUpdates: () => calls.filter(x => x.method === 'thread/readState/update'),
+    nameSets: () => calls.filter(x => x.method === 'thread/name/set'),
+    emitTitle: title => runtime.titleSync?.observeTitle('s', title),
+    setDshTitle: value => { currentTitle = value },
+    setLabel: value => { currentLabel = value },
     setTurnId: id => { codexTurnId = id },
     setUpdateMode: mode => { updateBehavior = mode },
   }
@@ -269,7 +295,8 @@ for (const role of ['ordinary', 'subagent']) for (const answer of ['final', 'del
     const r = await run()
     const ok = answer === 'final' || (role === 'subagent' ? answer === 'empty' : answer === 'delta')
     assert.equal(r.reads, 1)
-    assert.deepEqual(calls.map(x => x.method), ['thread/start', 'turn/start'])
+    assert.deepEqual(calls.map(x => x.method), ['thread/start', 'turn/start', ...ok ? ['thread/name/set'] : []])
+    if (ok) assert.deepEqual(calls.at(-1).p, { threadId: 'thread', name: role === 'subagent' ? '子任务 · 校对翻译' : '主会话标题' })
     assert.equal(calls[0].p.baseInstructions.includes('working on a delegated task'), role === 'subagent')
     assert.equal(calls[0].p.dynamicTools, undefined)
     assert(JSON.stringify(calls[1].p.input).includes('TASK'))
@@ -382,6 +409,7 @@ await test('committed snapshots: no missing steps, no duplicate or late start ca
 })
 
 const readStateReceipt = (turnId, revision) => ({ firstUnread: { type: 'turn', turnId }, revision })
+const drainNames = async () => { for (let i = 0; i < 5; i++) await new Promise(resolve => setTimeout(resolve, 0)) }
 const userMessage = text => ({ role: 'user', content: [{ type: 'text', text }] })
 const assistantMessage = text => ({ role: 'assistant', content: [{ type: 'text', text }] })
 function placementFor(commitTurn) {
@@ -419,6 +447,7 @@ function twoThreadReadState() {
         return { turn: { id: cfg.turnId, status: 'inProgress', items: [] } }
       }
       if (method === 'thread/readState/update') return { readState: { firstUnread: null, revision: `${p.expectedRevision}-next` } }
+      if (method === 'thread/name/set') return {}
       if (method === 'turn/interrupt') return {}
       throw new Error(`unexpected method ${method}`)
     },
@@ -428,6 +457,8 @@ function twoThreadReadState() {
     cwd: () => '/tmp', idleRecycleMs: () => 600000, maxThreads: () => 8, enabledModels: () => [],
     sessionRole: sid => configs.get(sid)?.role, sessionIdentity: sid => configs.get(sid)?.identity,
     sessionSurface: sid => ({ mode: 'workspace-write', cwd: configs.get(sid)?.cwd }), sessionTurn: sid => configs.get(sid)?.turn,
+    sessionTitle: sid => sid === 'sa' ? '主会话 A' : '子任务 · 校对翻译',
+    titleSync: new ThreadTitleSync(() => server, { debug: () => {} }),
     onBindingChanged: () => {}, ensureServer: async () => server, serverStopNotice: () => undefined, placementManager: placement,
   }
   const catalog = {
@@ -457,6 +488,7 @@ function twoThreadReadState() {
   return {
     run, calls, emitReadState, complete,
     readStateUpdates: () => calls.filter(x => x.method === 'thread/readState/update'),
+    nameSets: () => calls.filter(x => x.method === 'thread/name/set'),
     entered: sid => entered[sid].promise, turnStarted: sid => turnStarted[sid].promise, release: sid => gates[sid].resolve(),
   }
 }
@@ -469,6 +501,7 @@ await test('read state: main and subagent write once after binding commit for ea
     await gate.entered
     assert.equal(f.readStateUpdates().length, 0, `${role}/${after}: no write before binding commit`)
     assert(f.calls.some(x => x.method === 'turn/start'))
+    assert.equal(f.calls.filter(x => x.method === 'thread/name/set').length, 0, `${role}/${after}: no name before binding commit`)
     gate.release()
     const out = await running
     assert.ifError(out.error)
@@ -477,6 +510,8 @@ await test('read state: main and subagent write once after binding commit for ea
     assert.equal(updates.length, 1, `${role}/${after}: expected exactly one readState update`)
     assert.deepEqual(updates[0].p, { threadId: 'thread', expectedRevision: 'rev-1', operation: { type: 'read' } })
     assert(updates[0].timeoutMs > 0 && updates[0].timeoutMs <= 2000)
+    const names = f.calls.filter(x => x.method === 'thread/name/set')
+    assert.deepEqual(names.map(x => x.p), [{ threadId: 'thread', name: role === 'subagent' ? '子任务 · 校对翻译' : '主会话标题' }], `${role}/${after}: expected one thread name after binding commit`)
     assert.equal(gate.calls.length, 1)
   }
 })
@@ -517,6 +552,8 @@ await test('read state: interleaved threads commit and update independently', as
   const [a, b] = await Promise.all([runA, runB])
   assert.ifError(a.error); assert.ifError(b.error)
   assert.deepEqual([a.text, a.finish, b.text, b.finish], ['result', 1, 'result', 1])
+  await drainNames()
+  assert.deepEqual(f.nameSets().map(x => [x.p.threadId, x.p.name]), [['thread-b', '子任务 · 校对翻译'], ['thread-a', '主会话 A']])
   updates = f.readStateUpdates()
   assert.equal(updates.length, 2)
   assert.deepEqual(updates.map(x => [x.p.threadId, x.p.expectedRevision]), [['thread-b', 'rev-b'], ['thread-a', 'rev-a']])
@@ -597,5 +634,147 @@ await test('read state: update failures are bounded and non-retrying; receipts a
   assert.equal(updates.length, 2)
   assert.deepEqual(updates.map(x => x.p.expectedRevision), ['rev-1', 'rev-3'])
   assert.equal(f.calls.filter(x => x.method === 'thread/start').length, 1)
+})
+await test('thread naming: desiredThreadTitle only accepts own subagent label or ordinary title', () => {
+  const projections = {
+    getProjections: keys => ({ values: keys.includes('subagent')
+      ? { subagent: { mode: 'continuable', label: '校对翻译', seq: 1 } }
+      : { title: '主会话标题' } }),
+  }
+  assert.equal(desiredThreadTitle({ header: { origin: 'subagent' }, isOwnSeq: seq => seq === 1 }, projections), '子任务 · 校对翻译')
+  assert.equal(desiredThreadTitle({ header: { origin: 'subagent' }, isOwnSeq: () => false }, projections), undefined)
+  assert.equal(desiredThreadTitle({ header: { origin: 'side' }, isOwnSeq: () => true }, projections), undefined)
+  assert.equal(desiredThreadTitle({ header: { origin: 'ordinary' }, isOwnSeq: () => true }, projections), '主会话标题')
+  assert.equal(desiredThreadTitle({ header: {}, isOwnSeq: () => true }, { getProjections: () => ({ values: {} }) }), undefined)
+})
+await test('thread naming: late title, manual rename, dedup and busy-turn latest value', async () => {
+  const f = fixture({ dshTitle: '', readStates: [readStateReceipt('turn', 'rev-1')] })
+  const out = await f.run()
+  assert.ifError(out.error)
+  assert.deepEqual([out.text, out.finish], ['result', 1])
+  assert.equal(f.nameSets().length, 0, 'no title means no name')
+  f.emitTitle('首句摘录'); await drainNames()
+  assert.deepEqual(f.nameSets().map(x => x.p.name), ['首句摘录'])
+  f.emitTitle('正式标题'); await drainNames()
+  assert.deepEqual(f.nameSets().map(x => x.p.name), ['首句摘录', '正式标题'])
+  f.emitTitle('正式标题'); await drainNames()
+  assert.equal(f.nameSets().length, 2, 'same name is not written twice')
+  assert(f.nameSets().every(x => x.p.threadId === 'thread' && x.timeoutMs > 0 && x.timeoutMs <= 2000))
+  f.setDshTitle('旧标题')
+  f.runtime.titleSync.beginTurn('s')
+  f.emitTitle('续聊中改名')
+  assert.equal(f.nameSets().length, 2, 'no write while a turn may replace the thread')
+  f.runtime.titleSync.commit('s', 'thread', '旧标题'); await drainNames()
+  assert.deepEqual(f.nameSets().map(x => x.p.name), ['首句摘录', '正式标题', '续聊中改名'])
+})
+await test('thread naming: native named thread and explicit DSH rename', async () => {
+  const calls = []
+  const server = { async request(method, p) { calls.push({ method, p }); return {} } }
+  const sync = new ThreadTitleSync(() => server, { debug: () => {} })
+  sync.beginTurn('s')
+  sync.observeResume('s', 'thread', true)
+  sync.commit('s', 'thread', '主会话标题'); await drainNames()
+  assert.equal(calls.length, 0, 'native named thread is not overwritten on ordinary continuation')
+  sync.observeTitle('s', '手动改名'); await drainNames()
+  assert.deepEqual(calls.map(x => x.p), [{ threadId: 'thread', name: '手动改名' }], 'explicit DSH rename wins')
+  const missing = new ThreadTitleSync(() => server, { debug: () => {} })
+  missing.observeResume('s2', 'thread-2', undefined)
+  missing.commit('s2', 'thread-2', 'DSH 当前标题'); await drainNames()
+  assert.equal(calls.length, 1, 'absent resume name preserves an existing name')
+  missing.observeResume('s2', 'thread-2', false)
+  missing.beginTurn('s2')
+  missing.commit('s2', 'thread-2', 'DSH 当前标题'); await drainNames()
+  assert.deepEqual(calls.map(x => x.p), [
+    { threadId: 'thread', name: '手动改名' },
+    { threadId: 'thread-2', name: 'DSH 当前标题' },
+  ], 'explicitly null resume name allows backfill')
+  const child = new ThreadTitleSync(() => server, { debug: () => {} })
+  child.beginTurn('child'); child.commit('child', 'child-thread', '子任务 · 校对翻译'); await drainNames()
+  child.forget('child') // subagent idle unload
+  child.beginTurn('child'); child.commit('child', 'child-thread', '子任务 · 校对翻译'); await drainNames()
+  assert.equal(calls.length, 3, 'session disposal does not drop same-thread naming dedup')
+})
+await test('thread naming: unbound sessions and evicted bindings do not retain state', async () => {
+  const server = { async request() { return {} } }
+  const sync = new ThreadTitleSync(() => server, { debug: () => {} })
+  for (let i = 0; i < 100; i++) sync.observeTitle('unbound-' + i, '标题 ' + i)
+  assert.equal(sync.states.size, 0, 'unbound ordinary sessions keep no naming state')
+  sync.beginTurn('first'); sync.observeTitle('first', '晚到标题'); sync.endTurn('first')
+  assert.equal(sync.states.size, 0, 'a turn without a commit leaves no naming state')
+  sync.commit('evicted', 'thread-e', '子任务 · 校对翻译'); await drainNames()
+  assert.equal(sync.states.size, 1)
+  sync.evict('evicted')
+  assert.equal(sync.states.size, 0, 'adapter eviction drops naming state')
+})
+await test('thread naming: explicit user rename after restart finds the committed built-in binding', async () => {
+  const calls = []
+  const server = { async request(method, p) { calls.push({ method, p }); return {} } }
+  const bindings = new Map([['old', 'thread-old']])
+  const sync = new ThreadTitleSync(() => server, { debug: () => {} }, sid => bindings.get(sid))
+  // A fresh process where another session already brought up the connection.
+  sync.observeTitle('unrelated', 'S3_OTHER', false)
+  assert.equal(sync.states.size, 0, 'unrelated non-user event leaves no state')
+  sync.observeTitle('old', '整理旧会话 · 甲', true)
+  await drainNames()
+  assert.deepEqual(calls.map(c => [c.method, c.p]), [['thread/name/set', { threadId: 'thread-old', name: '整理旧会话 · 甲' }]])
+  sync.observeResume('old', 'thread-old', true) // native name shown on resume
+  sync.beginTurn('old')
+  sync.commit('old', 'thread-old', '整理旧会话 · 甲')
+  sync.endTurn('old'); await drainNames()
+  assert.equal(calls.length, 1, 'continuation respects the native name and does not rewrite')
+  // Explicit user rename of an unbound or custom-route session must not write or retain state.
+  sync.observeTitle('custom', '自定义标题', true)
+  assert.equal(sync.states.size, 1, 'no state for unbound/custom session')
+  assert.equal(calls.length, 1)
+  // Busy turn suppresses immediate writes and consumes the latest title at commit.
+  sync.beginTurn('old')
+  sync.observeTitle('old', '续聊中改名', true)
+  assert.equal(calls.length, 1, 'no write to the old thread while a turn may replace it')
+  sync.commit('old', 'thread-old', '整理旧会话 · 甲'); await drainNames()
+  assert.deepEqual(calls.map(c => c.p.name), ['整理旧会话 · 甲', '续聊中改名'])
+})
+await test('thread naming: adapter committedThreadId only reads committed built-in bindings', async () => {
+  const f = fixture({ readStates: [readStateReceipt('turn', 'rev-1')] })
+  assert.equal(f.adapter.committedThreadId('s'), undefined)
+  await f.run()
+  assert.equal(f.adapter.committedThreadId('s'), 'thread')
+  assert.equal(f.adapter.committedThreadId('other'), undefined)
+})
+await test('thread naming: subagent follow-up, non-eligible routes and naming failures', async () => {
+  const f = fixture({ role: 'subagent', readStates: [readStateReceipt('turn', 'rev-1')] })
+  let out = await f.run()
+  assert.ifError(out.error)
+  assert.deepEqual(f.nameSets().map(x => x.p), [{ threadId: 'thread', name: '子任务 · 校对翻译' }])
+  f.setDshTitle('只补充第二项')
+  out = await f.run({ messages: [userMessage('TASK'), assistantMessage('result'), userMessage('NEXT')] })
+  assert.ifError(out.error)
+  assert.equal(f.nameSets().length, 1, 'follow-up keeps original child label')
+  for (const [caseName, options, extra] of [
+    ['custom route', { builtin: false }, {}],
+    ['side', { role: 'side' }, {}],
+    ['rewind', { role: 'rewind' }, {}],
+    ['auxiliary', {}, { purpose: 'title' }],
+    ['sessionless', {}, { sessionId: undefined }],
+  ]) {
+    const g = fixture({ ...options, readStates: [readStateReceipt('turn', 'rev-1')] })
+    const r = await g.run(extra)
+    assert.ifError(r.error)
+    assert.deepEqual([r.text, r.finish], ['result', 1], caseName)
+    assert.equal(g.nameSets().length, 0, caseName)
+  }
+  const failed = fixture({ placement: placementFor(async () => ({ ok: false, detail: 'test' })) })
+  assert.ifError((await failed.run()).error)
+  assert.equal(failed.nameSets().length, 0, 'failed commit does not name')
+  for (const [caseName, options] of [
+    ['projection failure', { projectionFailure: true }],
+    ['name RPC failure', { nameBehavior: 'fail' }],
+  ]) {
+    const g = fixture({ ...options, readStates: [readStateReceipt('turn', 'rev-1')] })
+    const r = await g.run()
+    assert.ifError(r.error)
+    assert.deepEqual([r.text, r.finish], ['result', 1], caseName)
+    assert.equal(g.readStateUpdates().length, 1, caseName + ' still updates read state')
+  }
+  await drainNames()
 })
 if (failed) process.exitCode = 1

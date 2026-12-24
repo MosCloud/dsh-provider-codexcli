@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.6 — Personal evaluation build
+
+**For one user switching versions with DSH stopped. This is not a public release.**
+
+- Main sessions show the DSH title in the ChatGPT / Codex desktop app; a late formal title or a rename in DSH syncs to the matching thread without another message. Child tasks show `子任务 · <task label>`, and follow-ups keep that name. Existing names are kept on restart and ordinary follow-ups. If you don't see a new title, switch back to the desktop window; renames made while offline may not be sent later.
+
 ## 0.3.5 — Personal evaluation build
 
 **For one user switching versions with DSH stopped. This is not a public release.**

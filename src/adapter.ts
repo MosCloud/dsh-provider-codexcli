@@ -11,6 +11,7 @@
  */
 
 import type { Speed, SpeedThread } from './speed.ts'
+import type { ThreadTitleSync } from './thread-title.ts'
 import {
   EMPTY_RESPONSE_CODE, LlmAdapter, LlmError, offloadedImageText, resolveRetryPolicy,
 } from '@deepseek-ai/dsh-llm'
@@ -269,6 +270,10 @@ export interface RouteRuntime {
    * failure of their own request.
    */
   readonly serverStopNotice?: (server?: CodexAppServer) => string | undefined
+  /** Current DSH thread name for a built-in ordinary/subagent session, if any. */
+  readonly sessionTitle?: (sessionId: string) => string | undefined
+  /** One-way, in-memory thread naming synced after durable binding commits. */
+  readonly titleSync?: ThreadTitleSync
 }
 
 interface ThreadState {
@@ -341,7 +346,7 @@ interface TurnExecution {
   readonly bindingKey?: string
   readonly frontier?: { readonly messageCount: number; readonly digest: string }
   readonly sectionGuard?: SectionGuard
-  readonly readStateEligible?: boolean
+  readonly syncEligible?: boolean
 }
 
 interface BoundThread {
@@ -1121,7 +1126,7 @@ export class CodexChatAdapter extends LlmAdapter {
       throw new LlmError('codex-cli: session identity is unavailable', 'INVALID_REQUEST')
     }
     const delegated = sessionRole === 'subagent'
-    const readStateEligible = this.profile.builtin && sessionId !== undefined
+    const syncEligible = this.profile.builtin && sessionId !== undefined
       && (sessionRole === 'ordinary' || sessionRole === 'subagent')
     if (this.profile.mode === 'agent' && !delegated) {
       throw new LlmError(
@@ -1148,6 +1153,7 @@ export class CodexChatAdapter extends LlmAdapter {
         }
       }
       this.running.add(sessionId)
+      if (syncEligible) this.runtime.titleSync?.beginTurn(sessionId)
     }
     try {
       if (options.signal?.aborted) throw streamAbort()
@@ -1208,12 +1214,13 @@ export class CodexChatAdapter extends LlmAdapter {
           if (executionRelease === undefined) throw new LlmError('codex-cli: the selected app-server is isolated and cannot accept this turn', 'TRANSPORT')
         }
       }
-      try { yield* this.runTurn(server, dispatch, surface, projected, delegated, sectionGuard, readStateEligible) }
+      try { yield* this.runTurn(server, dispatch, surface, projected, delegated, sectionGuard, syncEligible) }
       finally {
         executionRelease?.()
         if (this.runtime.placementManager !== undefined && sessionId !== undefined && sectionGuard !== undefined) this.runtime.placementManager.releaseAuthority?.(sessionId, sectionGuard)
       }
     } finally {
+      if (syncEligible && sessionId !== undefined) this.runtime.titleSync?.endTurn(sessionId)
       if (sessionId !== undefined) this.running.delete(sessionId)
       if (lease !== undefined) coordinator?.leave(lease)
     }
@@ -1277,7 +1284,7 @@ export class CodexChatAdapter extends LlmAdapter {
     projected: ProjectedChatRequest,
     delegated: boolean,
     sectionGuard?: SectionGuard,
-    readStateEligible = false,
+    syncEligible = false,
   ): AsyncIterable<StreamChunk> {
     const signal = options.signal
     signal?.throwIfAborted()
@@ -1296,7 +1303,7 @@ export class CodexChatAdapter extends LlmAdapter {
     // afterwards is how a session ends up appending an increment to a thread that has
     // no history.
     options.verifyDispatch()
-    const bound = await this.bindThread(server, options, signal, surface, projected.history.baseInstructions, sectionGuard)
+    const bound = await this.bindThread(server, options, signal, surface, projected.history.baseInstructions, sectionGuard, undefined, syncEligible)
     const state = bound.state
     const pending = this.turnPlan(projected, state, surface, options.messages)
     const input = await this.prepareTurnInput(pending, options, signal)
@@ -1328,7 +1335,7 @@ export class CodexChatAdapter extends LlmAdapter {
         ...binding === undefined ? {} : { binding, bindingKey: options.sessionId },
         frontier: projected.frontier,
         ...sectionGuard === undefined ? {} : { sectionGuard },
-        readStateEligible,
+        syncEligible,
       })
       turnReturned = true
     } finally {
@@ -1426,7 +1433,7 @@ export class CodexChatAdapter extends LlmAdapter {
      * turn. It is never reused by a later turn and is only consumed after the
      * matching binding commit succeeds.
      */
-    const trackReadState = execution.readStateEligible === true
+    const trackReadState = execution.syncEligible === true
     let readStateReceipt: { readonly turnId: string; readonly revision: string } | undefined
     /**
      * Set once this turn's outcome is decided. Everything that can arrive afterwards — a
@@ -1835,6 +1842,11 @@ export class CodexChatAdapter extends LlmAdapter {
       current.dirty = false
       current.committed = committed
       this.runtime.sessionCoordinator?.markCommitSucceeded(bindingKey, current.threadId)
+      if (execution.syncEligible === true && this.runtime.titleSync !== undefined && bindingKey !== undefined) {
+        let title: string | undefined
+        try { title = this.runtime.sessionTitle?.(bindingKey) } catch { /* naming never affects an answered turn */ }
+        this.runtime.titleSync.commit(bindingKey, threadId, title)
+      }
       if (trackReadState && readStateReceipt !== undefined
         && current.threadId === threadId && readStateReceipt.turnId === turnId) {
         const receipt = readStateReceipt
@@ -1964,6 +1976,12 @@ export class CodexChatAdapter extends LlmAdapter {
     const sessionId = options.sessionId
     if (sessionId === undefined) return undefined
     return this.threads.get(sessionId)
+  }
+
+  /** One committed thread lookup for a built-in session; never touches other routes. */
+  committedThreadId(sessionId: string): string | undefined {
+    const state = this.threads.get(sessionId)
+    return state === undefined || state.dirty ? undefined : state.threadId
   }
 
   /**
@@ -2366,6 +2384,7 @@ export class CodexChatAdapter extends LlmAdapter {
     baseInstructions: string,
     sectionGuard?: SectionGuard,
     sectionState?: () => { name: string; epoch: number; usable?: boolean },
+    syncEligible = false,
   ): Promise<BoundThread> {
     await this.runtime.bindingsReady?.()
     const sessionId = options.sessionId
@@ -2393,7 +2412,7 @@ export class CodexChatAdapter extends LlmAdapter {
     let resumedId: string | undefined
     try {
       const resumed = await this.withDeadline(
-        server.request<{ thread?: { id?: unknown }; activePermissionProfile?: unknown; modelProvider?: string; cwd?: string }>('thread/resume', {
+        server.request<{ thread?: { id?: unknown; name?: unknown }; activePermissionProfile?: unknown; modelProvider?: string; cwd?: string }>('thread/resume', {
           threadId: entry.threadId,
           // The history stays in the CLI; nothing here reads it back, and pulling it
           // over would be the same tokens again for no gain.
@@ -2414,6 +2433,11 @@ export class CodexChatAdapter extends LlmAdapter {
         }
         resumedId = id
         entry.speedThread = { threadId: id, modelProvider: resumed.modelProvider, cwd: resumed.cwd }
+        if (syncEligible && sessionId !== undefined) {
+          const name = resumed.thread?.name
+          this.runtime.titleSync?.observeResume(sessionId, id,
+            typeof name === 'string' && name.trim().length > 0 ? true : name === null ? false : undefined)
+        }
       }
     } catch (error) {
       // An abort is the reader stopping, not a stale thread: it must not be turned
@@ -2813,6 +2837,7 @@ export class CodexChatAdapter extends LlmAdapter {
       }
       if (victim === undefined) break
       this.threads.delete(victim)
+      this.runtime.titleSync?.evict(victim)
     }
   }
 
