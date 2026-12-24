@@ -24,14 +24,14 @@ import { appendFileSync } from 'node:fs'
 import readline from 'node:readline'
 const log = phase => { if (process.env.V024_WIRE_LOG) appendFileSync(process.env.V024_WIRE_LOG, JSON.stringify({ variant: ${JSON.stringify(variant)}, phase, args: process.argv.slice(2) }) + '\\n') }
 log('invoke')
-if (process.argv.includes('--version')) { console.log('codex-cli 0.179.0'); process.exit(0) }
+if (process.argv.includes('--version')) { console.log('codex-cli 0.180.0'); process.exit(0) }
 log('app-server')
 const send = v => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...v }) + '\\n')
 readline.createInterface({ input: process.stdin }).on('line', line => {
   let m; try { m = JSON.parse(line) } catch { return }
   if (m.id === undefined || typeof m.method !== 'string') return
   const { id, method } = m
-  if (method === 'initialize') { send({ id, result: { userAgent: 'codex-cli/0.179.0' } }); return }
+  if (method === 'initialize') { send({ id, result: { userAgent: 'codex-cli/0.180.0' } }); return }
   if (method === 'model/list') { log('model-list'); const model = ${JSON.stringify(model)}; send({ id, result: { data: [{ id: model, model, displayName: model, hidden: false, supportedReasoningEfforts: [{ reasoningEffort: 'low', description: 'low' }], defaultReasoningEffort: 'low' }], nextCursor: null } }); return }
   send({ id, error: { code: -32601, message: 'unsupported ' + method } })
 })

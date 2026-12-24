@@ -90,7 +90,7 @@ codex app-server generate-json-schema --experimental --out probe/codex-schema
 
 These directories are tracked because the protocol reports cite them by line, and a line
 number only means something for the version it came from. They were generated against
-`codex-cli 0.179.0`, the current verified baseline. TypeScript bindings use
+`codex-cli 0.180.0`, the current verified baseline. TypeScript bindings use
 the default (non-experimental) surface; the JSON wire authority includes experimental
 methods because the route carries an explicit sandbox policy.
 

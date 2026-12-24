@@ -1095,7 +1095,7 @@ await test('8R-B production descriptor mount, RemoteResult unwrap and legacy cac
   try {
     const desc = m.mountedCatalog.find(d => d.descriptors?.some(x => x.service === 'codexCliCatalog'))
     check(desc !== undefined && desc.descriptors[0].parameters.length === 0 && desc.descriptors[0].cancellation?.parameter === 'signal',
-      'production client mounts rc.4 contribution with zero-parameter codexCliCatalog descriptor', { mounted: m.mountedCatalog })
+      'production client mounts rc.5 contribution with zero-parameter codexCliCatalog descriptor', { mounted: m.mountedCatalog })
     check(reads >= 1 && m.byLabel('启用模型 a')?.disabled === false && m.byLabel('启用模型 b')?.disabled === false,
       'RemoteResult ok/value is unwrapped into live trusted React view', { reads })
     check(modelsFace.calls === 0 && m.byLabel('启用模型 cached-ghost') === null,
@@ -1811,7 +1811,7 @@ await test('B5 CLI restore separates inherited vs base-value and never reports a
     const settings = new FakeSettings({ routes, models: ['a'], cli: '/base', base: { codexBin: '/base' }, user: { models: ['a'], codexBin: '/base' } })
     settings.hook = { mutate: async (self, ns, ops, expected) => {
       if (ops[0]?.op !== 'unset' || ops[0]?.path?.[0] !== 'codexBin') return self.doMutate(ns, ops, expected)
-      // rc.4 with a sibling models override keeps an explicit base-valued codexBin.
+      // rc.5 with a sibling models override keeps an explicit base-valued codexBin.
       self.value.codexBin = '/base'; self.user = { ...self.user, codexBin: '/base' }; self.revision += 1
       return { ok: true, value: self.entry() }
     } }
@@ -1855,7 +1855,7 @@ await test('B5 CLI restore separates inherited vs base-value and never reports a
       await m.click(m.query('[data-dsh-cx-cli-restore]')); await m.tick(70)
       check(settings.ops.length === 1 && settings.value.codexBin === baseBin && m.query('[data-dsh-cx-alert]')?.textContent === ''
         && m.query('[data-dsh-cx-cli-status]')?.getAttribute('data-dsh-cx-cli-status') === 'base-value',
-        `B5 rc.4 unset resolving to explicit base (${baseBin === null ? 'null' : baseBin}) settles as base-value without unexpected-response`, { alert: m.query('[data-dsh-cx-alert]')?.textContent, status: m.query('[data-dsh-cx-cli-status]')?.getAttribute('data-dsh-cx-cli-status') })
+        `B5 rc.5 unset resolving to explicit base (${baseBin === null ? 'null' : baseBin}) settles as base-value without unexpected-response`, { alert: m.query('[data-dsh-cx-alert]')?.textContent, status: m.query('[data-dsh-cx-cli-status]')?.getAttribute('data-dsh-cx-cli-status') })
     } finally { await m.cleanup() }
   }
   {

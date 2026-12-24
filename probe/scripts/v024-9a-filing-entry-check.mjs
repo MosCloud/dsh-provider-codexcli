@@ -42,7 +42,7 @@ try {
   const metas = rows.filter(r => r.kind === 'initialize-meta'); const thRows = rows.filter(r => r.kind === 'thread-start')
   const pids = [...new Set(thRows.map(r => r.pid))]
   const selectionFirst = pids.every(pid => { const seq = rows.filter(r => r.pid === pid); const firstThread = seq.findIndex(r => r.kind === 'thread-start'); const firstTurn = seq.findIndex(r => r.kind === 'turn-start'); const modelPages = seq.map((r, i) => r.method === 'model/list' ? i : -1).filter(i => i >= 0); return firstThread > 0 && firstTurn > firstThread && modelPages.some(i => i < firstThread) })
-  const metadataOk = metas.length >= pids.length && pids.every(pid => metas.some(r => r.pid === pid && r.clientVersion === '0.179.0')) && thRows.every(r => r.model === 'approved-model') && turnRows.every(r => r.model === 'approved-model' && r.effort === 'low')
+  const metadataOk = metas.length >= pids.length && pids.every(pid => metas.some(r => r.pid === pid && r.clientVersion === '0.180.0')) && thRows.every(r => r.model === 'approved-model') && turnRows.every(r => r.model === 'approved-model' && r.effort === 'low')
   const expectedHash = createHash('sha256').update('{"synthetic":"normal"}\n').digest('hex'); const iso = rows.filter(r => r.kind === 'isolated-auth')
   check(selectionFirst && metadataOk && iso.length === pids.length && iso.every(r => r.authHash === expectedHash), 'each instance completed catalogue selection before thread/turn; initialize version, thread/turn model and effort exact; isolated auth copy hash matches approved source without printing content', JSON.stringify({ pids, metas, iso: iso.map(r => r.authHash), expectedHash }))
   // Incomplete/hidden selection: zero thread/start and zero turn/start.

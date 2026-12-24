@@ -20,8 +20,7 @@ and stop DSH first. Don't run two versions together.
   without the preset registry. Don't combine the bundle with a manual link
   and patch.
 
-The compatibility baseline is DSH 0.3.0-rc.4; isolated checks for this build
-also covered DSH 0.3.0-rc.5. To install the bundle from a terminal, you need
+The compatibility baseline is DSH 0.3.0-rc.5. To install the bundle from a terminal, you need
 the `dsh` command and the package dependencies available locally. Open the
 directory containing the package. Replace `web` with your DSH profile name and run
 `dsh plugin --profile web add "$PWD/dsh-provider-codexcli-0.3.4.tgz" --offline`.
@@ -83,7 +82,7 @@ available before retrying. DSH's own downscaling and image limits still apply.
 ## Changing a session's model
 
 Pick a model in the menu, then choose a reasoning effort if the model offers
-one. The `/model` popup selects only the model. In DSH 0.3.0-rc.4 the menu
+one. The `/model` popup selects only the model. In DSH 0.3.0-rc.5 the menu
 leaves the effort unset when you switch models, while `/model` can save the
 new model's default explicitly. Both may show the same level.
 
@@ -230,7 +229,7 @@ You need permission to run commands in that session. Tool access, approvals,
 model policy, depth and concurrency limits still apply. A command records the
 parent's provider and model when dispatch starts and checks both again before
 creating the child. If the session is offline or either has changed, the
-command is rejected without creating a child. On the DSH 0.3.0-rc.4
+command is rejected without creating a child. On the DSH 0.3.0-rc.5
 compatibility baseline, an approval needs an open turn, so a command that
 needs approval is rejected while idle. The plugin won't substitute a missing
 tool or take over another plugin's command name.
@@ -317,7 +316,7 @@ last steps.
 
 ## The model list
 
-Open **Settings → Codex CLI**, not **Settings → Models**. In DSH 0.3.0-rc.4
+Open **Settings → Codex CLI**, not **Settings → Models**. In DSH 0.3.0-rc.5
 the latter can list this provider but has no editor for it. In the plugin
 panel, switches save on click. Only the dedicated pair needs **Save pair**.
 Model switches show the saved state and pause while saving. If there are more
@@ -716,7 +715,7 @@ changed. In that case edit again before submitting.
 
 Read the note below the field after restoring. An **inherited** path follows
 later changes to the base. A **base value** can match the base today but
-remain explicit. DSH 0.3.0-rc.4 can keep that override, even an explicit
+remain explicit. DSH 0.3.0-rc.5 can keep that override, even an explicit
 `null`, if another setting such as `models` differs. A custom path is
 explicit. An unknown source doesn't confirm inheritance.
 

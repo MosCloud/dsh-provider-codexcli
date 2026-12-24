@@ -304,7 +304,7 @@ const proofValidator = (snapshot, target, baseline, proof, state) => {
   controller.dispose()
 }
 {
-  // B5: cli restore distinguishes genuine unset inheritance from rc.4 value-level restoration.
+  // B5: cli restore distinguishes genuine unset inheritance from rc.5 value-level restoration.
   const cliHost = (initial, response) => {
     let rev = initial.revision ?? 1
     let state = structuredClone(initial.state)
@@ -337,7 +337,7 @@ const proofValidator = (snapshot, target, baseline, proof, state) => {
     await ctl.start(); ctl.restoreCliInherited(); await ctl.whenIdle(); await new Promise(r => setTimeout(r, 10))
     check(host.calls.length === 1 && ctl.getState().errors.cli === undefined && ctl.getState().snapshot?.value?.codexBin === '/base'
       && cliRestoreKind(ctl.getState().snapshot) === 'base-value',
-      'B5 explicit base-valued rc.4 unset settles as base-value without unexpected-response', { err: ctl.getState().errors, snap: ctl.getState().snapshot })
+      'B5 explicit base-valued rc.5 unset settles as base-value without unexpected-response', { err: ctl.getState().errors, snap: ctl.getState().snapshot })
     ctl.restoreCliInherited(); await ctl.whenIdle(); await new Promise(r => setTimeout(r, 10))
     check(host.calls.length === 2 && host.calls[1].ops[0].op === 'unset' && ctl.getState().errors.cli === undefined && ctl.getState().snapshot?.value?.codexBin === '/base'
       && cliRestoreKind(ctl.getState().snapshot) === 'base-value',
@@ -388,7 +388,7 @@ const proofValidator = (snapshot, target, baseline, proof, state) => {
     await ctl.start(); ctl.restoreCliInherited(); await ctl.whenIdle(); await new Promise(r => setTimeout(r, 10))
     check(host.calls.length === 1 && ctl.getState().errors.cli === undefined && ctl.getState().snapshot?.value?.codexBin === null
       && cliRestoreKind(ctl.getState().snapshot) === 'base-value',
-      'B5 null base explicit-null rc.4 unset settles as base-value, not unexpected-response', { err: ctl.getState().errors, snap: ctl.getState().snapshot })
+      'B5 null base explicit-null rc.5 unset settles as base-value, not unexpected-response', { err: ctl.getState().errors, snap: ctl.getState().snapshot })
     ctl.dispose()
   }
   {

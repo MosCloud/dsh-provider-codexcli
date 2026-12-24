@@ -5,7 +5,7 @@ import readline from 'node:readline'
 const mode = process.env.V024_CROSS_MODE
 const logFile = process.env.V024_CROSS_LOG
 const log = row => { if (logFile) appendFileSync(logFile, JSON.stringify({ mode, pid: process.pid, ...row }) + '\n') }
-if (process.argv.includes('--version')) { console.log('codex-cli 0.179.0'); process.exit(0) }
+if (process.argv.includes('--version')) { console.log('codex-cli 0.180.0'); process.exit(0) }
 log({ kind: 'invoke' })
 const send = v => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...v }) + '\n')
 const waits = new Map(); let turnCount = 0; let threadCount = 0
@@ -22,7 +22,7 @@ const rl = readline.createInterface({ input: process.stdin })
 rl.on('line', async line => {
   let m; try { m = JSON.parse(line) } catch { return }
   if (m.id !== undefined && (m.result !== undefined || m.error !== undefined)) { log({ kind: 'reverse-response', id: m.id, result: m.result, error: m.error }); waits.get(m.id)?.(m); return }
-  if (m.method === 'initialize') { send({ id: m.id, result: { userAgent: 'codex-cli/0.179.0' } }); return }
+  if (m.method === 'initialize') { send({ id: m.id, result: { userAgent: 'codex-cli/0.180.0' } }); return }
   if (m.method === 'model/list') { send({ id: m.id, result: { data: [{ id: 'approved-model', model: 'approved-model', displayName: 'Approved', hidden: false, defaultReasoningEffort: 'low', supportedReasoningEfforts: [{ reasoningEffort: 'low' }] }], nextCursor: null } }); return }
   if (m.method === 'thread/start') { threadCount += 1; const threadId = 't' + threadCount; log({ kind: 'thread-start', threadId }); send({ id: m.id, result: { thread: { id: threadId }, activePermissionProfile: null } }); return }
   if (m.method === 'thread/resume') { send({ id: m.id, result: { thread: { id: m.params?.threadId ?? 't1' }, activePermissionProfile: null } }); return }

@@ -9,7 +9,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms)); const ajv = new Ajv({ s
 const T = mkdtempSync(join(tmpdir(), 'v024-reverse-')); const fake = join(process.cwd(), 'probe/scripts/lib/reverse-request-fake-cli.mjs')
 async function run(omitLogger) {
   const log = join(T, omitLogger ? 'nolog.log' : 'log.log'); process.env.V024_REVERSE_LOG = log; const warnings = []
-  const server = new CodexAppServer({ bin: fake, cwd: T, clientVersion: '0.179.0', ...(omitLogger ? {} : { logger: { debug() {}, warn: m => warnings.push(m) } }) })
+  const server = new CodexAppServer({ bin: fake, cwd: T, clientVersion: '0.180.0', ...(omitLogger ? {} : { logger: { debug() {}, warn: m => warnings.push(m) } }) })
   await server.start(); const models = await server.request('model/list', {}); await sleep(80); const raw = existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : []; await server.stop(); return { models, raw, warnings }
 }
 try {
@@ -27,9 +27,9 @@ try {
   const expectedMessages = [106, 107, 108, 109].every((id, i) => { const method = ['item/tool/requestUserInput', 'item/permissions/requestApproval', 'account/chatgptAuthTokens/refresh', 'attestation/generate'][i]; return res.get(id)?.error?.message === `unsupported by dsh-provider-codexcli: ${method}` })
   const unknownOk = [110, 111, 112].every(id => res.get(id)?.error?.message === 'unsupported reverse request method')
   const serialized = JSON.stringify(responses)
-  check(requestsLegal, 'all 10 known fake child requests validate against rc.4 ServerRequest schema; 3 unknown methods are deliberately outside schema', JSON.stringify(requests.map(r => [r.id, r.method, validateRequest({ id: r.id, method: r.method, params: r.params }), validateRequest.errors?.map(e => e.instancePath + ':' + e.message)])))
+  check(requestsLegal, 'all 10 known fake child requests validate against rc.5 ServerRequest schema; 3 unknown methods are deliberately outside schema', JSON.stringify(requests.map(r => [r.id, r.method, validateRequest({ id: r.id, method: r.method, params: r.params }), validateRequest.errors?.map(e => e.instancePath + ':' + e.message)])))
   check(exactlyOnce && disjoint && responses.length === 13, 'each reverse request yields exactly one response with correct ID and mutually exclusive result/error', JSON.stringify({ count: responses.length, ids: responses.map(r => r.id) }))
-  check(valid, 'four current valid result schemas and two legacy denied result schemas pass rc.4 response schema validation')
+  check(valid, 'four current valid result schemas and two legacy denied result schemas pass rc.5 response schema validation')
   check(errors && expectedMessages && unknownOk, 'four known unsupported methods and unknown/constructor/__proto__ return legal JSONRPCError top-level errors (no fabricated success)', JSON.stringify([106, 107, 108, 109, 110, 111, 112].map(id => res.get(id)?.error)))
   check(!/TOKEN_SENTINEL|ACCOUNT_SENTINEL|NONCE_SENTINEL/.test(serialized) && main.warnings.length === 7 && main.warnings.every(w => !/TOKEN_SENTINEL|ACCOUNT_SENTINEL|NONCE_SENTINEL/.test(w)), 'responses and warnings never echo planted token/account/nonce material; logger warnings cover only refused methods', JSON.stringify({ warnings: main.warnings }))
   check(main.models?.data?.[0]?.id === 'm' && main.models?.nextCursor === null, 'subsequent model/list request succeeds normally after reverse responses')

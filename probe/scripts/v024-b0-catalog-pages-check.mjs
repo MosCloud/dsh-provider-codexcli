@@ -7,7 +7,7 @@ import { resolvedMatchesExpected } from './lib/b0-projection.mjs'
 let failed = 0; const check = (ok, label, detail = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}${detail === '' ? '' : `  ${detail}`}`); if (!ok) failed += 1 }
 const T = mkdtempSync(join(tmpdir(), 'v024-b0-pages-')); const fake = join(process.cwd(), 'probe/scripts/lib/handshake-fake-cli.mjs'); const schema = join(process.cwd(), 'probe/codex-schema')
 const row = (model, extra = {}) => ({ id: model, model, displayName: `Name ${model}`, hidden: false, defaultReasoningEffort: 'low', supportedReasoningEfforts: [{ reasoningEffort: 'low' }], ...extra })
-const init = join(T, 'init.json'); writeFileSync(init, JSON.stringify({ userAgent: 'codex_cli_rs/0.179.0 (Mac)', codexHome: '/tmp/isolated', platformFamily: 'unix', platformOs: 'macos' }))
+const init = join(T, 'init.json'); writeFileSync(init, JSON.stringify({ userAgent: 'codex_cli_rs/0.180.0 (Mac)', codexHome: '/tmp/isolated', platformFamily: 'unix', platformOs: 'macos' }))
 function run(name, pages) { const pf = join(T, name + '.json'); writeFileSync(pf, JSON.stringify(pages)); const r = spawnSync(process.execPath, [join(process.cwd(), 'probe/scripts/b0-smoke-m0.mjs')], { cwd: process.cwd(), encoding: 'utf8', env: { ...process.env, CODEX_BIN: fake, V024_HANDSHAKE_JSON: init, DSH_UPGRADE_CANDIDATE_SCHEMA_DIR: schema, V024_CATALOG_PAGES: pf, DSH_UPGRADE_FIXTURE: '1' }, timeout: 30_000 }); return r }
 try {
   const noEffortsRow = { ...row('noeffort'), defaultReasoningEffort: undefined, supportedReasoningEfforts: [] }; delete noEffortsRow.defaultReasoningEffort

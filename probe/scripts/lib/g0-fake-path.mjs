@@ -24,11 +24,11 @@ import { appendFileSync } from 'node:fs'; import readline from 'node:readline'
 const log = (phase, extra = {}) => { if (process.env.V024_G0_LOG) appendFileSync(process.env.V024_G0_LOG, JSON.stringify({ variant: ${JSON.stringify(variant)}, phase, argv: process.argv.slice(2), ...extra }) + '\\n') }
 const variant = ${JSON.stringify(variant)}
 process.on('exit', () => log('exit')); log('invoke')
-if (process.argv.includes('--version')) { ${slowVersion ? 'setTimeout(() => { console.log("codex-cli 0.179.0"); process.exit(0) }, 300); await new Promise(() => {})' : 'console.log("codex-cli 0.179.0"); process.exit(0)'} }
+if (process.argv.includes('--version')) { ${slowVersion ? 'setTimeout(() => { console.log("codex-cli 0.180.0"); process.exit(0) }, 300); await new Promise(() => {})' : 'console.log("codex-cli 0.180.0"); process.exit(0)'} }
 log('app-server'); const send = v => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...v }) + '\\n')
 readline.createInterface({ input: process.stdin }).on('line', line => { let m; try { m = JSON.parse(line) } catch { return } if (m.id === undefined || typeof m.method !== 'string') return
   log('method', { method: m.method })
-  if (m.method === 'initialize') { send({ id: m.id, result: { userAgent: 'codex-cli/0.179.0' } }); return }
+  if (m.method === 'initialize') { send({ id: m.id, result: { userAgent: 'codex-cli/0.180.0' } }); return }
   if (m.method === 'model/list') { const model = variant.toLowerCase() + '-model'; send({ id: m.id, result: { data: [{ id: model, model, displayName: 'Model ' + variant, hidden: false, supportedReasoningEfforts: [{ reasoningEffort: 'low', description: 'low' }], defaultReasoningEffort: 'low' }], nextCursor: null } }); return }
   if (m.method === 'thread/start') { send({ id: m.id, result: { thread: { id: 'g0-thread' } } }); return }
   if (m.method === 'turn/start') { send({ id: m.id, result: { turn: { id: 'g0-turn', status: 'inProgress', items: [] } } }); return }

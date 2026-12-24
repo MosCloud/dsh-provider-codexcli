@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Step 3 B5 real rc.4 settings service + temporary synthetic profile: CLI draft/conflict,
+// Step 3 B5 real rc.5 settings service + temporary synthetic profile: CLI draft/conflict,
 // stale ACK and revert-collapse matrix. No real model calls or user profile writes.
 import { Context } from '/Applications/DeepSeek Harness.app/Contents/Resources/app/dsh/node_modules/@deepseek-ai/cordis/lib/index.js'
 import Loader from '/Applications/DeepSeek Harness.app/Contents/Resources/app/dsh/node_modules/@deepseek-ai/cordis-plugin-loader/lib/index.js'
@@ -20,7 +20,7 @@ const source=root
 const T = mkdtempSync(join(tmpdir(), 'v024-cli-path-'))
 const id = 'llm-codex-cli'
 const bin = join(T, 'fake-codex.mjs')
-writeFileSync(bin, `#!/usr/bin/env node\nif (process.argv.includes('--version')){console.log('codex-cli 0.179.0');process.exit(0)}\nprocess.exit(0)\n`); chmodSync(bin, 0o755)
+writeFileSync(bin, `#!/usr/bin/env node\nif (process.argv.includes('--version')){console.log('codex-cli 0.180.0');process.exit(0)}\nprocess.exit(0)\n`); chmodSync(bin, 0o755)
 const dir = join(T, 'profiles/synthetic')
 mkdirSync(join(dir, 'node_modules'), { recursive: true })
 symlinkSync(root, join(dir, 'node_modules/dsh-provider-codexcli'))
@@ -117,7 +117,7 @@ if(ok) passed+=1; else { failed+=1; process.exitCode=1 }
 console.log(`${ok?'PASS':'FAIL'}  R6 real ${mode}  ${JSON.stringify({operations,actual:pathName(final.value.codexBin),expectedOps:expected,sibling:final.user?.models,err:state.errors.cli?.code})}`)
 off();ctl.dispose()
 }
-// R7 real rc.4 matrix: same-value source change, third-value stale receipt, unrelated predecessor.
+// R7 real rc.5 matrix: same-value source change, third-value stale receipt, unrelated predecessor.
 {
   const pathX = join(T, 'X.mjs'); writeFileSync(pathX, readFileSync(bin)); chmodSync(pathX, 0o755)
   const pathC = join(T, 'C.mjs'); writeFileSync(pathC, readFileSync(bin)); chmodSync(pathC, 0o755)

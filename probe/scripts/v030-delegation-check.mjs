@@ -76,7 +76,7 @@ try {
     const path = join(dir, 'node_modules', name)
     mkdirSync(path, { recursive: true })
     writeFileSync(join(path, 'package.json'), JSON.stringify({
-      name, version: '1.0.0', engines: { dsh: '^0.3.0-rc.4' }, dsh: { bundle: { patch: './cordis.patch.yml' } },
+      name, version: '1.0.0', engines: { dsh: '^0.3.0-rc.5' }, dsh: { bundle: { patch: './cordis.patch.yml' } },
     }))
     writeFileSync(join(path, 'cordis.patch.yml'), JSON.stringify(patches))
   }

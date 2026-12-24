@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { defaultPolicyMatches } from './lib/e0-policy-comparator.mjs'
 let failed = 0; const check = (ok, label, detail = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}${detail === '' ? '' : `  ${detail}`}`); if (!ok) failed += 1 }
 const T = mkdtempSync(join(tmpdir(), 'v024-e0-')); const fake = join(process.cwd(), 'probe/scripts/lib/handshake-fake-cli.mjs')
-const init = join(T, 'init.json'); writeFileSync(init, JSON.stringify({ userAgent: 'codex_cli_rs/0.179.0 (Mac)', codexHome: '/tmp/isolated', platformFamily: 'unix', platformOs: 'macos' }))
+const init = join(T, 'init.json'); writeFileSync(init, JSON.stringify({ userAgent: 'codex_cli_rs/0.180.0 (Mac)', codexHome: '/tmp/isolated', platformFamily: 'unix', platformOs: 'macos' }))
 const row = (model, extra = {}) => ({ id: model, model, displayName: `Display ${model}`, hidden: false, defaultReasoningEffort: 'high', supportedReasoningEfforts: [{ reasoningEffort: 'high' }, { reasoningEffort: 'low' }], ...extra })
 function runE0(name, pages) { const pf = join(T, name + '.json'); writeFileSync(pf, JSON.stringify(pages)); return spawnSync(process.execPath, [join(process.cwd(), 'probe/scripts/e0-model-policy-check.mjs')], { cwd: process.cwd(), encoding: 'utf8', env: { ...process.env, CODEX_BIN: fake, V024_HANDSHAKE_JSON: init, V024_CATALOG_PAGES: pf }, timeout: 30_000 }) }
 try {

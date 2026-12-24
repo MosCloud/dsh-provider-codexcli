@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url'
 import { resolveDshRuntimeSource, DshSourceError } from '../../scripts/lib/dsh-runtime-source.mjs'
 import { readAsarFile } from '../../scripts/lib/asar.mjs'
 let failed = 0; const check = (ok, label, detail = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}${detail === '' ? '' : `  ${detail}`}`); if (!ok) failed += 1 }
-const T = mkdtempSync(join(tmpdir(), 'v024-dsh-source-')); const ver = '0.3.0-rc.4'
+const T = mkdtempSync(join(tmpdir(), 'v024-dsh-source-')); const ver = '0.3.0-rc.5'
 const HOST_ENTRY = { dsh: 'lib/bin.js', 'dsh-llm': 'lib/index.js', 'dsh-agent-preset': 'lib/index.js', 'dsh-base': 'lib/index.js', 'dsh-headless': 'lib/index.js', 'dsh-sdk-protocol': 'lib/index.js' }
 const seedEntries = (aiDir, content) => { for (const [pkg, rel] of Object.entries(HOST_ENTRY)) { const file = join(aiDir, pkg, rel); mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, content ?? `// runtime ${pkg}\n`) } }
 function fixture(name, version = ver) { const root = join(T, name); mkdirSync(join(root, 'bin'), { recursive: true }); const bin = join(root, 'bin/dsh'); writeFileSync(bin, `#!/usr/bin/env node\nif (process.argv.includes('--version')) console.log('${version}')\n`); chmodSync(bin, 0o755); for (const pkg of ['dsh', 'dsh-llm', 'dsh-agent-preset', 'dsh-base', 'dsh-headless', 'dsh-sdk-protocol']) { const dir = join(root, 'node_modules/@deepseek-ai', pkg); mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: `@deepseek-ai/${pkg}`, version: pkg === 'dsh-llm' || pkg === 'dsh' ? version : '1.0.0' })) } seedEntries(join(root, 'node_modules/@deepseek-ai')); return { root, bin } }
@@ -28,7 +28,7 @@ try {
   check(rejectionReasonOk(syntheticStrict('DSH runtime source: layout=installation root=/A\n', validStrictFailure), 'mixed-source', []) === false, 'R8 strict assertion rejects success identity output DSH runtime source')
   check(rejectionReasonOk(syntheticStrict('CANDIDATE DSH runtime source (evaluation only; not formal compatibility approval): layout=installation root=/A\n', validStrictFailure), 'mixed-source', []) === false, 'R8 strict assertion rejects candidate success identity output regardless of suffix')
   check(rejectionReasonOk(syntheticStrict('', validStrictFailure.replace('mixed-source', 'mixed-version')), 'mixed-source', []) === false, 'R8 strict assertion rejects wrong reason even with DSH_SOURCE exit1')
-  const A = fixture('A'); const B = fixture('B'); const C = fixture('C', '0.3.0-rc.5'); const D = { bin: join(T, 'D-bin') }; writeFileSync(D.bin, `#!/bin/sh\necho ${ver}\n`); chmodSync(D.bin, 0o755)
+  const A = fixture('A'); const B = fixture('B'); const C = fixture('C', '0.3.0-rc.6'); const D = { bin: join(T, 'D-bin') }; writeFileSync(D.bin, `#!/bin/sh\necho ${ver}\n`); chmodSync(D.bin, 0o755)
   const a = resolveDshRuntimeSource({ bin: A.bin, installDir: A.root, expectedVersion: ver }); check(a.layout === 'installation' && a.installRoot === realpathSync(A.root) && a.modulesRoot.startsWith(realpathSync(A.root)) && a.pairingEvidence.actualEntry === realpathSync(A.bin) && a.pairingEvidence.dshHostVersion === ver, 'A+A explicit pair passes and reports same source identity', JSON.stringify(a))
   const abin = resolveDshRuntimeSource({ bin: A.bin, expectedVersion: ver }); check(abin.installRoot === a.installRoot && abin.modulesRoot === a.modulesRoot, 'A bin alone derives its own paired root/modules')
   const spaced = join(T, '随 便 link'); symlinkSync(A.root, spaced); const linked = resolveDshRuntimeSource({ bin: join(spaced, 'bin/dsh'), expectedVersion: ver }); check(linked.binRealpath === a.binRealpath && linked.installRoot === a.installRoot, 'symlink path with spaces/Chinese resolves to same real launcher/root')
@@ -36,7 +36,7 @@ try {
   const Boroot = join(T, 'B-no-launcher'); mkdirSync(join(Boroot, 'node_modules/@deepseek-ai'), { recursive: true }); for (const pkg of ['dsh', 'dsh-llm', 'dsh-agent-preset', 'dsh-base', 'dsh-headless', 'dsh-sdk-protocol']) { const d = join(Boroot, 'node_modules/@deepseek-ai', pkg); mkdirSync(d, { recursive: true }); writeFileSync(join(d, 'package.json'), JSON.stringify({ version: ver })) }
   check(errReason(() => resolveDshRuntimeSource({ installDir: Boroot, expectedVersion: ver })) === 'missing-launcher', 'install-only B root with no owned launcher refuses instead of borrowing PATH/Desktop')
   check(['missing-modules','unprovable-entry'].includes(errReason(() => resolveDshRuntimeSource({ bin: D.bin, expectedVersion: ver }))), 'isolated D bin refuses rather than falling back to Desktop when explicit bin cannot pair')
-  check(errReason(() => resolveDshRuntimeSource({ bin: A.bin, expectedVersion: '0.3.0-rc.5' })) === 'version-mismatch', 'wrong explicit expected version refuses before pairing success')
+  check(errReason(() => resolveDshRuntimeSource({ bin: A.bin, expectedVersion: '0.3.0-rc.6' })) === 'version-mismatch', 'wrong explicit expected version refuses before pairing success')
   check(errReason(() => resolveDshRuntimeSource({ bin: join(T, 'missing-bin'), expectedVersion: ver })) === 'missing-entry', 'missing/corrupt launcher entry refuses')
   check(errReason(() => resolveDshRuntimeSource({ bin: A.bin, expectedVersion: 'not-semver' })) === 'version-mismatch' && errReason(() => resolveDshRuntimeSource({ bin: C.bin, expectedVersion: ver })) === 'version-mismatch', 'invalid/mismatched candidate version refuses')
   { const outer = fixture('nested-outer'); const inner = fixture('nested-inner'); cpSync(inner.root, join(outer.root, 'nested-install'), { recursive: true }); const nestedBin = join(outer.root, 'nested-install/bin/dsh'); const err = errReason(() => resolveDshRuntimeSource({ bin: nestedBin, installDir: outer.root, expectedVersion: ver })); check(err === 'mixed-source', 'truly embedded inner complete install inside declared outer root is rejected (derived root must equal declared root)', err) }
@@ -158,7 +158,7 @@ ELECTRON_RUN_AS_NODE=1 exec "$executable" --expose-internals "$entry" "$@"
     const directHost = 'executable="$resources/../MacOS/DeepSeek Harness"'
     const realResourcesOnly = realTemplate.replace(/case "\$\(uname -s\)" in[^]*?esac/, directHost)
     const realPlatformOnly = realTemplate.replace(/^resources=.*$/m, simpleResources)
-    checkRealOk('real rc.4 canonical template resolves A entry/root and executes only A', realTemplate)
+    checkRealOk('real rc.5 canonical template resolves A entry/root and executes only A', realTemplate)
     checkRealOk('real resources command + direct host executable variant resolves only A', realResourcesOnly)
     checkRealOk('simplified resources + real platform selection variant resolves only A', realPlatformOnly)
     checkReal('real template launcher redirected to B is refused before executing B', realTemplate.replace('launcher=$0', `launcher="${rb.bin}"`))

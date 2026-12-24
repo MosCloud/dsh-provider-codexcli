@@ -45,7 +45,7 @@ CODEX_BIN=/path/to/codex npm run upgrade:check -- --live  # currently refused be
 |---|---|---|---|
 | L0 静态协议 | `npm run upgrade:audit` | 生成候选 schema 到临时目录；对比文件集/definitions；共享的协议正负控和候选方法存在性；实际消费的定义传递变化 | 否 |
 | L1 真实握手 | `npm run upgrade:check` | 真实候选二进制可执行、启动参数与 initialize 可用、`model/list` 非空、catalog 投影与解析正常 | 否 |
-| L2 核心真实回合 | `node probe/scripts/9b-upgrade-compat-check.mjs --live --authorized-by ID --budget-turns 1`（需显式 DSH_CODEXCLI_PROBE_SOURCE_HOME 与绝对 CODEX_BIN；升级编排 `upgrade:check -- --live` 当前启动前拒绝） | 临时 home 内真实流式回答、正常终态、线程落盘、归入 DSH 组、rollout 存在 | 是，1 个小回合 |
+| L2 核心真实回合 | `node probe/scripts/9b-upgrade-compat-check.mjs --live --authorized-by ID --budget-turns 1 [--model MODEL --effort EFFORT]`（需显式 DSH_CODEXCLI_PROBE_SOURCE_HOME 与绝对 CODEX_BIN；升级编排 `upgrade:check -- --live` 当前启动前拒绝） | 临时 home 内真实流式回答、正常终态、线程落盘、归入 DSH 组、rollout 存在 | 是，1 个小回合 |
 | L3 针对性真实行为 | 下表手工调用 | 按变化面验证恢复、沙箱、取消、设置、持久化等语义 | 视探针而定 |
 
 没有运行的层级在报告里写 `NOT RUN`，不能计作 PASS。`upgrade:audit` 不覆盖运行语义；
@@ -71,7 +71,7 @@ CODEX_BIN=/path/to/codex npm run upgrade:check -- --live  # currently refused be
 | 变化面 | 优先验证 | 说明 |
 |---|---|---|
 | 启动参数、initialize、模型目录 | `npm run smoke`、e0 | b0 现在是带真实成功断言的 L1；失败先查启动参数和 catalog |
-| thread/start、线程落盘、分组 | `node probe/scripts/9b-upgrade-compat-check.mjs --live --authorized-by ID --budget-turns 1` | 只需 1 个真实回合；只有设置分组后才验证分组 |
+| thread/start、线程落盘、分组 | `node probe/scripts/9b-upgrade-compat-check.mjs --live --authorized-by ID --budget-turns 1 [--model MODEL --effort EFFORT]` | 只需 1 个真实回合；只有设置分组后才验证分组；显式模型/档位会先按完整目录核验 |
 | thread/resume、turns/list、恢复协议 | `node probe/scripts/i7-idle-resume-check.mjs --live --authorized-by ID --budget-turns 2` | 2 个真实回合（硬上限2）；校验真实 idle 恢复路径，不依赖 stub |
 | SandboxPolicy、cwd、runtime roots | `node probe/scripts/i2-policy-matrix-check.mjs --json`、`node probe/scripts/i5-adapter-switch-check.mjs --json` | i2 是真实 CLI 命令执行/策略矩阵，不调用模型；i5 覆盖真实 adapter 的 A→B 工作目录切换与旧根拒绝 |
 | interrupt、取消、终帧 | p0、h0、必要时 i1 | p0/h0 是确定性门禁；i1 是真实取消清理探针 |
@@ -212,7 +212,7 @@ Residual / untested: <environment or budget limits>
 - `scripts/lib/codex-schema.mjs` — `createProtocolValidator(schema)` 可绑定任意 schema；默认导出仍绑定已提交基线。
 - `scripts/lib/codex-protocol-checks.mjs` — adapter 实际样例与负控的单一真源，供日常门禁与候选审计共用。
 - `scripts/lib/codex-bin.mjs` — `codexBin()` 与 `codexCliVersion()`；探针报告的是实际运行二进制的版本。
-- `probe/scripts/9b-upgrade-compat-check.mjs` — 受维护的真实流式回合/落盘/归组探针；`--self-test` 无副作用，`--live --authorized-by ID --budget-turns N` 才进入显式授权/来源/隔离预检并在通过后调用模型。
+- `probe/scripts/9b-upgrade-compat-check.mjs` — 受维护的真实流式回合/落盘/归组探针；`--self-test` 无副作用，`--live --authorized-by ID --budget-turns N [--model MODEL --effort EFFORT]` 才进入显式授权/来源/隔离预检并在通过后调用模型；显式模型/档位缺失或不在完整目录中会被拒绝。
 - `probe/scripts/i7-idle-resume-check.mjs` — 受维护的真实 idle 恢复探针；只接受显式授权 `--live --authorized-by ID --budget-turns N`，预算≥2且硬上限2个小回合。
 - `scripts/check-upgrade-tools.mjs` — `verify` 中的无推理维护检查：检查 smoke 语法、导入帮助入口并跑 9b self-test，防止脚本再次悄悄失效。
 - `scripts/candidate-evidence.mjs` — `candidate:check` 前检与收尾都拒绝 `skip-worktree`/`assume-unchanged` 等隐藏索引状态，逐字节对照工作树所有跟踪文件与 `HEAD` blob，并核对 tgz 内跟踪文件与 `HEAD`；未跟踪文件仍由 `git status` 拒绝。 仓库以 `.gitattributes` 的 `* text=auto eol=lf`（以及 `*.tgz -text`）固定跟踪文本为 LF，故 `core.autocrlf=true/core.eol=crlf` 的干净检出与 LF 检出逐字节一致、候选 tgz 相同（对已有克隆需重新检出或按新属性取得 LF 文件）。

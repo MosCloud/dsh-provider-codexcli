@@ -9,7 +9,7 @@ let failed = 0; const check = (ok, label, detail = '') => { console.log(`${ok ? 
 const sleep = ms => new Promise(r => setTimeout(r, ms)); const fake = join(process.cwd(), 'probe/scripts/lib/reverse-cross-fake-cli.mjs'); const T = mkdtempSync(join(tmpdir(), 'v024-cross-')); const releaseB = join(T, 'release-b')
 async function make(mode, id) {
   const log = join(T, `${mode}.log`); process.env.V024_CROSS_MODE = mode; process.env.V024_CROSS_LOG = log; process.env.V024_CROSS_RELEASE_B = releaseB; try { rmSync(releaseB, { force: true }) } catch {}; const isolated = []
-  const server = new CodexAppServer({ bin: fake, cwd: T, clientVersion: '0.179.0', logger: { debug() {}, warn() {} }, isolationTimings: { drainGraceMs: 80, hardLimitMs: 700 }, onIsolated: r => isolated.push(r) })
+  const server = new CodexAppServer({ bin: fake, cwd: T, clientVersion: '0.180.0', logger: { debug() {}, warn() {} }, isolationTimings: { drainGraceMs: 80, hardLimitMs: 700 }, onIsolated: r => isolated.push(r) })
   const catalog = new ModelCatalog(() => ({ instanceId: id, configuredBin: fake, sourceEpoch: 1, server, routes: [{ provider: 'codex-cli-work', mode: 'chat' }] }), () => 60_000, { sharedBudgetMs: () => 1500, defaultWaitMs: () => 500 })
   const runtime = { cwd: () => T, idleRecycleMs: () => 600_000, maxThreads: () => 8, enabledModels: () => ['approved-model'], ensureServer: async () => server, serverStopNotice: () => undefined, sessionRole: () => 'ordinary', sessionSurface: () => ({ mode: 'read-only', cwd: T }) }
   const adapter = new CodexChatAdapter({ provider: 'codex-cli-work', displayName: 'chat', serviceTier: 'default', mode: 'chat' }, () => server, catalog, runtime, 180, { warn() {}, debug() {} })

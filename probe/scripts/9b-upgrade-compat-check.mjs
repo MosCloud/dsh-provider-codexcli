@@ -18,14 +18,14 @@ import { PlacementManager } from '../../lib/placement-manager.js'
 import { SessionCoordinator } from '../../lib/session-coordinator.js'
 import { codexBin, codexCliVersion } from '../../scripts/lib/codex-bin.mjs'
 import { createIsolatedCodexHome } from '../../scripts/lib/codex-probe-home.mjs'
-import { readCatalogPages, selectFirstVisibleModel, TurnBudget, guardTurnRequests } from './lib/live-model-selection.mjs'
+import { readCatalogPages, selectFirstVisibleModel, selectApprovedModel, TurnBudget, guardTurnRequests } from './lib/live-model-selection.mjs'
 import { preflightLiveStart, PreflightError } from './lib/live-probe-contract.mjs'
 
 const CWD = resolve(import.meta.dirname, '..', '..')
 const SECTION = 'DSH'
 const USAGE = `Usage:
   node probe/scripts/9b-upgrade-compat-check.mjs --self-test   no model call, no CLI start
-  node probe/scripts/9b-upgrade-compat-check.mjs --live --authorized-by ID --budget-turns N  one explicit-source turn (requires DSH_CODEXCLI_PROBE_SOURCE_HOME and absolute CODEX_BIN)`
+  node probe/scripts/9b-upgrade-compat-check.mjs --live --authorized-by ID --budget-turns N [--model MODEL --effort EFFORT]  one explicit-source turn (requires DSH_CODEXCLI_PROBE_SOURCE_HOME and absolute CODEX_BIN)`
 
 function makeRuntime(server, {
   cwd = CWD, idleRecycleMs = 600_000, threadSection = SECTION,
@@ -195,7 +195,8 @@ function quoteSql(value) {
 }
 
 async function live(args) {
-  const preflight = preflightLiveStart(args, { requireAuth: true, tools: ['sqlite3'] })
+  const explicitModel = args.includes('--model') || args.includes('--effort')
+  const preflight = preflightLiveStart(args, { requireAuth: true, tools: ['sqlite3'], ...(explicitModel ? { allowModel: true } : {}) })
   const probeHome = createIsolatedCodexHome('codex-cli-9b-', preflight.sourceHome)
   const originalEnv = { ...process.env }
   const allowEnv = /^(PATH|HOME|USER|LOGNAME|SHELL|LANG|LC_[A-Z_]+|TMPDIR|TEMP|TMP|V024_[A-Z0-9_]+)$/
@@ -237,10 +238,19 @@ async function live(args) {
       label: 'app-server started',
       detail: 'fields=userAgent,codexHome,platformFamily,platformOs',
     }])
-    const paged = await readCatalogPages(async (cursor, info) => await server.request('model/list', cursor === undefined ? {} : { cursor }, undefined, info.remainingMs), { maxPages: 20, budgetMs: 6000 })
-    const chosen = selectFirstVisibleModel(paged.rows)
-    const model = chosen.model
-    console.log(`model: ${model}`)
+    let model
+    let reasoningEffort
+    if (explicitModel) {
+      const selected = await selectApprovedModel(async (cursor, info) => await server.request('model/list', cursor === undefined ? {} : { cursor }, undefined, info.remainingMs), { model: preflight.model, effort: preflight.effort })
+      model = selected.model
+      reasoningEffort = selected.effort
+      console.log(`model: ${model} effort: ${reasoningEffort}`)
+    } else {
+      const paged = await readCatalogPages(async (cursor, info) => await server.request('model/list', cursor === undefined ? {} : { cursor }, undefined, info.remainingMs), { maxPages: 20, budgetMs: 6000 })
+      const chosen = selectFirstVisibleModel(paged.rows)
+      model = chosen.model
+      console.log(`model: ${model}`)
+    }
     const turnBudget = new TurnBudget(Math.min(preflight.budgetTurns, 1))
     guardTurnRequests(server, turnBudget)
 
@@ -258,6 +268,7 @@ async function live(args) {
     let finished
     for await (const chunk of adapter.stream({
       model,
+      ...reasoningEffort === undefined ? {} : { reasoningEffort },
       messages: [{ role: 'user', content: [{ type: 'text', text: 'Reply with exactly: COMPAT_OK' }] }],
       sessionId,
     })) {

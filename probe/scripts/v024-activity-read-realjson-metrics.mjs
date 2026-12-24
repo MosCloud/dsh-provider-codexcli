@@ -25,4 +25,4 @@ for (const history of [0, 200]) {
     await ctx.fiber.dispose()
   } finally { rmSync(dir, { recursive: true, force: true }) }
 }
-console.log(JSON.stringify({ domain: 'real rc.4 JSON storageDomain (isolated tmpdir) + Remote internal direct; Gateway covered separately', node: process.version, rows }, null, 2))
+console.log(JSON.stringify({ domain: 'real rc.5 JSON storageDomain (isolated tmpdir) + Remote internal direct; Gateway covered separately', node: process.version, rows }, null, 2))
