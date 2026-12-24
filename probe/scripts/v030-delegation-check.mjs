@@ -159,6 +159,7 @@ try {
   source.models = []
   let atHandoff = false
   const prior = calls.length
+  const handoffs = []
   services.codexCliBuiltin.commandChecks.set(exec, () => {
     atHandoff = true
     throw new Error('parent changed')
@@ -169,18 +170,29 @@ try {
   services.codexCliBuiltin.commandChecks.delete(exec)
   pass('command parent rechecked at the actual handoff; revoked command never reaches manager')
 
+  // v0.3.7: the actual handoff returns the resolved model/effort for the receipt.
+  routes = rows.map(r => ({ provider, model: r.id }))
+  services.codexCliBuiltin.commandChecks.set(exec, selection => { handoffs.push(selection) })
+  await check({ model: B, reasoning_effort: 'medium' }, B, 'medium')
+  assert.deepEqual(handoffs.at(-1), { model: B, effort: 'medium' })
+  await check({ model: A }, A)
+  assert.deepEqual(handoffs.at(-1), { model: A, effort: undefined })
+  services.codexCliBuiltin.commandChecks.delete(exec)
+  routes = [{ provider, model: B }]
+  pass('handoff reports the final model and effort actually resolved for the child')
+
   const good = readFileSync(file, 'utf8')
   for (const bad of ['{', '{"schema":2}', good.replace('"auto"', '"unknown"')]) {
     writeFileSync(file, bad)
-    await assert.rejects(invoke({ model: B }), /unreadable/)
-    assert.equal(readFileSync(file, 'utf8'), bad)
-  }
-  writeFileSync(file, good)
-  const old = tool
-  for (const fn of dispose.reverse()) fn()
-  await assert.rejects(invoke({}, old), /changed/)
-  assert.equal(calls.length, 9)
-  pass('unreadable does not mean factory, old registrations cannot dispatch')
+  await assert.rejects(invoke({ model: B }), /unreadable/)
+  assert.equal(readFileSync(file, 'utf8'), bad)
+}
+writeFileSync(file, good)
+const old = tool
+for (const fn of dispose.reverse()) fn()
+await assert.rejects(invoke({}, old), /changed/)
+assert.equal(calls.length, 11)
+pass('unreadable does not mean factory, old registrations cannot dispatch')
 
   // Exercise the Remote actually mounted by apply(), not a separately constructed writer.
   const host = new Context()

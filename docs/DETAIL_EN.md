@@ -48,31 +48,22 @@ Anyone with session access can see file and directory names in the summaries. Pa
 | `/codex-cli` | Any provider, including DeepSeek | OpenAI |
 | `/delegate` | OpenAI (Codex CLI) | Another permitted provider |
 
-**Use the Codex defaults**
+**Short forms read the selection at the start; every example includes a task**
 
 ```text
-/codex-cli Review this branch
+/codex-cli Terra low Review this branch
+/delegate HuoShan DeepSeek V4.1 Flash Review the proposed design
+/codex-cli -- Terra 评审代码
 ```
 
-**Override the model and effort for one task.** This example uses Terra at low effort. Choose an ID from your enabled models.
+- `/codex-cli` sends `Terra 评审代码` to Terra and `Terra low Review this branch` to Terra at low effort; `派发一个Terra low，让他直接回复“Ready”。` follows the same start-of-line selection. Naming only the model uses that model's default effort, shown as Auto in the receipt; with neither, dedicated defaults apply. Terra, Sol and Astra ignore case and match whole series names, not version guesses. Chinese efforts use `低/中/高推理强度`.
+- By contrast, `Terra 和 Astra 有什么区别` is a question about models and goes to the default model unchanged. A bare name with an unclear task such as `Terra 代码评审` asks you to rewrite it without creating a task.
+- `/delegate` resolves the provider by exact ID or unique display name, then finds the model boundary in that provider's catalogue. Full names keep base models separate from channel variants; a short name with several candidates lists the IDs instead of switching targets.
+- The acceptance receipt shows the selection before the task number, for example `已受理 · Terra · low · <number> · Review this branch`; cross-provider receipts also show the provider and channel.
 
-```text
-/codex-cli --model gpt-6.1-terra --effort low -- Review this branch
-```
+**Flag forms and literal text**
 
-The same command also accepts Chinese option names.
-
-```text
-/codex-cli 使用模型 gpt-6.1-terra、推理强度 low -- Review this branch
-```
-
-**To use another provider**, replace both placeholders with the provider and model IDs.
-
-```text
-/delegate --provider PROVIDER_ID --model MODEL_ID -- Review the design independently
-```
-
-Use `--` between options and task text. If the task starts with flags or `使用模型`, use `/codex-cli -- task text` to send it literally. Commands accept text only.
+`--model`, `--effort`, `--label`, the Chinese `使用模型 …、推理强度 …` form and `/delegate --provider … --model … -- …` still work. Multi-word model names can be quoted or end at `--`. Commands accept text only, with `--` between options and task text. If the task starts with `--`, `使用模型` or flags, use `/codex-cli -- Terra 评审代码` to send it literally.
 
 Set a title with `--label "Code review"` or let the plugin use the first nonblank line. Keep sensitive details out of the title since it can enter the main session's context.
 
@@ -160,6 +151,6 @@ After DSH receives the complete answer from an OpenAI main session or child agen
 
 ### Upgrade or roll back
 
-Version 0.3.6 is a personal evaluation build for one user switching versions with DSH stopped. Let tasks finish, close old pages and quit all DSH instances sharing the profile. Back up the plugin and configuration together. Don't mix versions.
+Version 0.3.7 is a personal evaluation build for one user switching versions with DSH stopped. Let tasks finish, close old pages and quit all DSH instances sharing the profile. Back up the plugin and configuration together. Don't mix versions.
 
 Keep your settings when upgrading from 0.3.5, 0.3.4 or 0.3.3. For earlier versions, check custom routes, disabled entries and tool overrides. Rename any custom route using the built-in ID. After restarting, check registration, enabled models and delegation defaults. To roll back, restore the old plugin and its matching settings together.
