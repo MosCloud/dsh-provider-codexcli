@@ -141,6 +141,13 @@ In the Codex app, saved threads usually appear under **DSH**. Replaced threads m
 
 After DSH receives the complete answer from an OpenAI main session or child agent, the plugin tries to mark the matching Codex thread as read while keeping DSH's completion notice. Earlier unread messages or messages you marked unread manually stay unread. Blue dots and badges in the ChatGPT / Codex desktop app may take a while to refresh.
 
+### Thread title sync
+
+- After a main session's first successful reply, the Codex desktop app shows the title DSH has at that time. When a formal title arrives later or you rename in DSH, the new title syncs one way to the matching thread without another message.
+- A child task appears as `子任务 · 校对翻译`, and follow-ups keep that name. If DSH has no title yet (for example, an image-only message), nothing is written until DSH gives one.
+- Ordinary follow-ups, restarts and moves to history keep existing names; no bulk renaming. A rename made in ChatGPT isn't written back to DSH.
+- Writes reuse the existing connection and don't affect the reply or read state if they fail. If you don't see the new title, switch back to the desktop window; renames made while offline may not be sent later.
+
 ## Troubleshooting
 
 **No models or disabled switches?** If the terminal finds Codex but DSH doesn't, enter the full path from `which codex` under **codex executable**. Reload DSH for **Pending reload**. For **Not registered**, check the reason shown. Fetch the list again if it's incomplete or stale.
@@ -153,6 +160,6 @@ After DSH receives the complete answer from an OpenAI main session or child agen
 
 ### Upgrade or roll back
 
-Version 0.3.5 is a personal evaluation build for one user switching versions with DSH stopped. Let tasks finish, close old pages and quit all DSH instances sharing the profile. Back up the plugin and configuration together. Don't mix versions.
+Version 0.3.6 is a personal evaluation build for one user switching versions with DSH stopped. Let tasks finish, close old pages and quit all DSH instances sharing the profile. Back up the plugin and configuration together. Don't mix versions.
 
-Keep your settings when upgrading from 0.3.4 or 0.3.3. For earlier versions, check custom routes, disabled entries and tool overrides. Rename any custom route using the built-in ID. After restarting, check registration, enabled models and delegation defaults. To roll back, restore the old plugin and its matching settings together.
+Keep your settings when upgrading from 0.3.5, 0.3.4 or 0.3.3. For earlier versions, check custom routes, disabled entries and tool overrides. Rename any custom route using the built-in ID. After restarting, check registration, enabled models and delegation defaults. To roll back, restore the old plugin and its matching settings together.

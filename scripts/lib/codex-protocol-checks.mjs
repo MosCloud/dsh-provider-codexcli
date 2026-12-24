@@ -68,6 +68,9 @@ export function runProtocolChecks(validator, { codexVersion }) {
   valid('thread/readState/update request', validator.validateRequest('thread/readState/update', {
     threadId: 'thread-1', expectedRevision: 'rev-1', operation: { type: 'read' },
   }))
+  valid('thread/name/set request', validator.validateRequest('thread/name/set', {
+    threadId: 'thread-1', name: '主会话标题',
+  }))
   valid('thread/turns/list request', validator.validateRequest('thread/turns/list', {
     threadId: 'thread-1', limit: 1, sortDirection: 'desc',
   }))
@@ -126,6 +129,7 @@ export function runProtocolChecks(validator, { codexVersion }) {
   valid('thread/readState/update response', validator.validateResponse('thread/readState/update', {
     readState: { firstUnread: null, revision: 'rev-2' },
   }))
+  valid('thread/name/set response', validator.validateResponse('thread/name/set', {}))
   valid('turn/start response', validator.validateResponse('turn/start', {
     turn: { id: 'turn-1', status: 'inProgress', items: [] },
   }))

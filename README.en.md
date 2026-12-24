@@ -4,7 +4,7 @@
 
 Choose **OpenAI (Codex CLI)** in a main or child session. The plugin uses the account already signed in to the Codex CLI on your computer and draws on the same quota. You don't need another API key.
 
-**0.3.5 is a personal evaluation build, not a public release.** It's for one user with DSH stopped during the switch. Already using an older version? Read [Upgrade and rollback](#upgrade-and-rollback) before replacing it. Don't run old and new clients together.
+**0.3.6 is a personal evaluation build, not a public release.** It's for one user with DSH stopped during the switch. Already using an older version? Read [Upgrade and rollback](#upgrade-and-rollback) before replacing it. Don't run old and new clients together.
 
 ## Install
 
@@ -12,8 +12,8 @@ Install DeepSeek Harness (DSH) and Codex CLI first. Run `codex login status` in 
 
 **We recommend the full bundle.** It includes the model provider, child preset and dedicated tool for chat and `/codex-cli` tasks. If you only have the source, [build the package first](#build-from-source).
 
-1. Open a terminal in the directory containing `dsh-provider-codexcli-0.3.5.tgz`. Installation updates the dependencies of the selected DSH profile. Replace `web` in the example with the profile you actually use.
-2. Run `dsh plugin --profile web add "$PWD/dsh-provider-codexcli-0.3.5.tgz" --offline`. Offline installation requires the dependencies to be available locally. Keep the package. Don't add a separate symlink or patch.
+1. Open a terminal in the directory containing `dsh-provider-codexcli-0.3.6.tgz`. Installation updates the dependencies of the selected DSH profile. Replace `web` in the example with the profile you actually use.
+2. Run `dsh plugin --profile web add "$PWD/dsh-provider-codexcli-0.3.6.tgz" --offline`. Offline installation requires the dependencies to be available locally. Keep the package. Don't add a separate symlink or patch.
 3. Start DSH and check that the bundle is enabled in the plugin manager. Open **Settings → Codex CLI** and check the plugin client version, the registration status of `codex-cli` and the available models. A route listed as configured isn't necessarily running.
 
 If you only want chat and don't need dedicated delegation, you can [install the provider manually](#install-the-provider-manually) instead. Choose one installation method.
@@ -39,6 +39,10 @@ If an image won't send, check that the model supports images and the attachment 
 ## Read-state sync after delivery
 
 After DSH receives the complete answer from an OpenAI main session or child agent, the plugin tries to mark the matching Codex thread as read while keeping DSH's completion notice. Earlier unread messages or messages you marked unread manually stay unread. Blue dots and badges in the ChatGPT / Codex desktop app may take a while to refresh.
+
+## Thread title sync
+
+After a main session's first successful reply, the Codex desktop app shows the title DSH has at that time; renaming in DSH later syncs the new title without another message. A child task appears as `子任务 · 校对翻译` for example, and follow-ups keep that name. If you don't see the new title, switch back to the desktop window; renames made while offline may not be sent later.
 
 ## Choose a model and reasoning effort
 
@@ -114,7 +118,7 @@ Each session reuses its own Codex thread. After a restart, the plugin checks the
 ## Upgrade and rollback
 
 1. **Stop DSH first.** Let tasks finish, close all old pages and quit every DSH instance sharing the profile. Back up the old plugin and matching configuration together, including custom routes, tool overrides and any `codex-cli-delegation.json` or `codex-cli-speed.json` files.
-2. **Review the old settings before replacing the plugin.** From 0.3.4 or 0.3.3, keep your routes, speed settings and dedicated defaults. From 0.3.1, keep your routes and speed settings. Existing step records stay as they are. From 0.3.0, keep your routes. Speed starts on Standard unless already set. For earlier versions, recognized factory routes merge into `codex-cli`. Give any custom route using that ID a different name. The plugin won't take over a disabled or customized tool, or one with a conflicting name. [Review settings that need manual changes](docs/DETAIL_EN.md#route-configuration-upgrade), then [install the new version](#install).
+2. **Review the old settings before replacing the plugin.** From 0.3.5, 0.3.4 or 0.3.3, keep your routes, speed settings and dedicated defaults. From 0.3.1, keep your routes and speed settings. Existing step records stay as they are. From 0.3.0, keep your routes. Speed starts on Standard unless already set. For earlier versions, recognized factory routes merge into `codex-cli`. Give any custom route using that ID a different name. The plugin won't take over a disabled or customized tool, or one with a conflicting name. [Review settings that need manual changes](docs/DETAIL_EN.md#route-configuration-upgrade), then [install the new version](#install).
 3. **Check before delegating.** Restart DSH and verify registration, enabled models, dedicated defaults and the delegation allowlist. Migration doesn't rewrite old sessions or global defaults. If an old chat prompts you to select a model, choose the model and effort again in the bottom-right menu.
 
 **To roll back**, stop DSH again, restore both the old plugin and its matching configuration, then restart and check your selections. Version 0.3.1 may show newer reads, directory listings and searches as generic commands. Version 0.3.0 ignores speed preferences. Earlier versions don't convert v4 settings back automatically. Keep sessions, threads and the records that link them. Check accepted tasks before resubmitting.
