@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Step 10 05c: real rc.4 settings service + temporary synthetic profile, CLI empty override vs unset.
+// Step 10 05c: real rc.5 settings service + temporary synthetic profile, CLI empty override vs unset.
 import { Context } from '/Applications/DeepSeek Harness.app/Contents/Resources/app/dsh/node_modules/@deepseek-ai/cordis/lib/index.js'
 import Loader from '/Applications/DeepSeek Harness.app/Contents/Resources/app/dsh/node_modules/@deepseek-ai/cordis-plugin-loader/lib/index.js'
 import { mountRootInclude, readProfilePatches } from '/Applications/DeepSeek Harness.app/Contents/Resources/app/dsh/node_modules/@deepseek-ai/dsh-app-boot/lib/index.js'
@@ -18,7 +18,7 @@ const root = resolve(fileURLToPath(new URL('../..', import.meta.url)))
 const T = mkdtempSync(join(tmpdir(), 'v024-cli-path-'))
 const id = 'llm-codex-cli'
 const bin = join(T, 'fake-codex.mjs')
-writeFileSync(bin, `#!/usr/bin/env node\nif (process.argv.includes('--version')){console.log('codex-cli 0.179.0');process.exit(0)}\nprocess.exit(0)\n`); chmodSync(bin, 0o755)
+writeFileSync(bin, `#!/usr/bin/env node\nif (process.argv.includes('--version')){console.log('codex-cli 0.180.0');process.exit(0)}\nprocess.exit(0)\n`); chmodSync(bin, 0o755)
 const dir = join(T, 'profiles/synthetic')
 mkdirSync(join(dir, 'node_modules'), { recursive: true })
 symlinkSync(root, join(dir, 'node_modules/dsh-provider-codexcli'))
@@ -43,7 +43,7 @@ try {
   const reader = Object.create(HostSettingsController.prototype, { ctx: { value: ctx } })
   const row = async () => { const d = await reader.describe(); const arr = Array.isArray(d) ? d : (d?.namespaces ?? d?.value?.namespaces ?? []); return arr.find(r => r.ns === id) }
   let r = await row()
-  check(r !== undefined, 'real rc.4 settings namespace available')
+  check(r !== undefined, 'real rc.5 settings namespace available')
   console.log('ROW0', JSON.stringify({ revision: r.revision, valueBin: r.value?.codexBin, user: r.user, base: r.base, baseBin: r.base?.codexBin }))
   // B5 primary regression: unique explicit codexBin equal to the base must still send unset
   // and settle as genuine inheritance (not skip as an already-settled base-value).
@@ -81,7 +81,7 @@ try {
   r = await row()
   console.log('UNSET', JSON.stringify({ ok: res.ok, revision: r.revision, valueBin: r.value?.codexBin, user: r.user, baseBin: r.base?.codexBin }))
   check((r.user === undefined || !Object.hasOwn(r.user, 'codexBin')) && r.value?.codexBin === bin, 'unset codexBin removes override and restores inherited base bin path')
-  // Candidate plugin controller + bridge over the real rc.4 host: no false unexpected-response/uncertain.
+  // Candidate plugin controller + bridge over the real rc.5 host: no false unexpected-response/uncertain.
   const { createSettingsHost } = await import('../../lib/settings-client-bridge.js')
   const { SettingsController, cliRestoreKind } = await import('../../lib/settings-controller.js')
   let faceMutates = 0
@@ -99,7 +99,7 @@ try {
   ctl.restoreCliInherited(); await ctl.whenIdle()
   check(ctl.getState().errors.cli === undefined && ctl.getState().snapshot?.value?.codexBin === bin && ctl.getState().snapshot?.cliOrigin === 'unset',
     'bridge+controller restore inherited reaches base value with no unexpected-response/uncertain', JSON.stringify({ err: ctl.getState().errors.cli, val: ctl.getState().snapshot?.value?.codexBin, origin: ctl.getState().snapshot?.cliOrigin }))
-  // B5: with a sibling override (models) rc.4 unset resolves to an explicit base value.
+  // B5: with a sibling override (models) rc.5 unset resolves to an explicit base value.
   r = await row()
   await reader.mutate(id, [{ op: 'set', path: ['models'], value: ['a'] }], r.revision)
   ctl.acceptExternal((await host.describe()).value)

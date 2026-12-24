@@ -8,7 +8,7 @@ import { runFilingLive } from './lib/9a-filing-live-run.mjs'
 let failed = 0; const check = (ok, label, detail = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}${detail === '' ? '' : `  ${detail}`}`); if (!ok) failed += 1 }
 const T = mkdtempSync(join(tmpdir(), 'v024-9a-iso-')); const log = join(T, 'fake.log')
 const writeFake = (name, body) => { const f = join(T, name); writeFileSync(f, `#!/usr/bin/env node\nimport { appendFileSync } from 'node:fs'\nappendFileSync(${JSON.stringify(log)}, JSON.stringify({argv: process.argv.slice(2), home: process.env.HOME, key: process.env.FAKE_API_KEY ?? null, codexHome: process.env.CODEX_HOME}) + '\\n')\n${body}\n`); chmodSync(f, 0o755); return f }
-const good = writeFake('fake-good.mjs', `if (process.argv.includes('--version')) { console.log('codex-cli 0.179.0'); process.exit(0) }\nprocess.exit(1)`)
+const good = writeFake('fake-good.mjs', `if (process.argv.includes('--version')) { console.log('codex-cli 0.180.0'); process.exit(0) }\nprocess.exit(1)`)
 const badVersion = writeFake('fake-bad-version.mjs', `process.exit(1)`)
 const roots = () => new Set(readdirSync(tmpdir()).filter(n => n.startsWith('v024-9a-filing-')))
 const makePreflight = (sourceHome, codexBin, authMaterial = join(sourceHome, 'auth.json')) => ({ sourceHome, authMaterial, codexBin, tools: { sqlite3: '/usr/bin/sqlite3', zstd: '/usr/bin/zstd' }, model: 'approved-model', effort: 'low', budgetTurns: 3 })
@@ -40,12 +40,12 @@ try {
 import { appendFileSync } from 'node:fs'
 import readline from 'node:readline'
 const log = phase => appendFileSync(${JSON.stringify(holdLog)}, phase + '\\n')
-if (process.argv.includes('--version')) { console.log('codex-cli 0.179.0'); process.exit(0) }
+if (process.argv.includes('--version')) { console.log('codex-cli 0.180.0'); process.exit(0) }
 log('app-server')
 const send = v => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...v }) + '\\n')
 readline.createInterface({ input: process.stdin }).on('line', line => {
   let m; try { m = JSON.parse(line) } catch { return }
-  if (m.method === 'initialize') { send({ id: m.id, result: { userAgent: 'codex-cli/0.179.0' } }); return }
+  if (m.method === 'initialize') { send({ id: m.id, result: { userAgent: 'codex-cli/0.180.0' } }); return }
   if (m.method === 'model/list') { log('model-list') }
 }).on('close', () => { log('stdinClosed'); setTimeout(() => { log('preExit'); process.exit(0) }, 450) })
 `); chmodSync(holder, 0o755)

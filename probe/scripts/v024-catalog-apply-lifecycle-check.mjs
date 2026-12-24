@@ -20,7 +20,7 @@ const variant = ${JSON.stringify(variant)}
 ${extra}
 process.on('exit', () => log('exit'))
 log('invoke')
-if (process.argv.includes('--version')) { ${variant === 'c' ? 'setTimeout(() => { console.log("codex-cli 0.179.0"); process.exit(0) }, 300); await new Promise(() => {})' : 'console.log("codex-cli 0.179.0"); process.exit(0)'} }
+if (process.argv.includes('--version')) { ${variant === 'c' ? 'setTimeout(() => { console.log("codex-cli 0.180.0"); process.exit(0) }, 300); await new Promise(() => {})' : 'console.log("codex-cli 0.180.0"); process.exit(0)'} }
 log('app-server')
 let n = 0
 let initialized = false
@@ -29,7 +29,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   let m; try { m = JSON.parse(line) } catch { return }
   if (m.id === undefined || typeof m.method !== 'string') return
   const { id, method } = m
-  if (method === 'initialize') { if (variant === 'i') { log('initialize-hang'); setInterval(() => {}, 1000); process.stdin.on('close', () => setTimeout(() => process.exit(0), 20)); return } initialized = true; send({ id, result: { userAgent: 'codex-cli/0.179.0' } }); if (variant === 'h') { process.stdout.end(); setInterval(() => {}, 1000); process.stdin.on('close', () => setTimeout(() => process.exit(0), 20)) } return }
+  if (method === 'initialize') { if (variant === 'i') { log('initialize-hang'); setInterval(() => {}, 1000); process.stdin.on('close', () => setTimeout(() => process.exit(0), 20)); return } initialized = true; send({ id, result: { userAgent: 'codex-cli/0.180.0' } }); if (variant === 'h') { process.stdout.end(); setInterval(() => {}, 1000); process.stdin.on('close', () => setTimeout(() => process.exit(0), 20)) } return }
   if (method === 'thread/start') { send({ id, result: { thread: { id: 'prod-thread-' + Math.random() } } }); return }
   if (method === 'turn/start') {
     if (variant === 'j') { setTimeout(() => { process.stdout.end(); setInterval(() => {}, 1000); process.stdin.on('close', () => setTimeout(() => process.exit(0), 20)) }, 10300); return }

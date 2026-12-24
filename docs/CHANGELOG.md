@@ -4,6 +4,11 @@
 
 **For one user switching versions with DSH stopped. This is not a public release.**
 
+- **Verified against DSH 0.3.0-rc.5 and Codex CLI 0.180.0.** Direct DSH devDependencies,
+  `engines.dsh`, lockfile, reviewed tarballs and `verified-compat.json` are re-anchored to
+  rc.5; Codex protocol evidence and the schema anchor are promoted to 0.180.0. Upstream
+  declarations/runtime code for the covered packages are unchanged, no runtime source code
+  changes were needed, and the isolated L2 real turn passed with `gpt-6.1-terra` / `low`.
 - **Use `/codex-cli` from a non-OpenAI main session.** A DeepSeek or other
   online main model can start a Codex child task with the existing command and
   dedicated defaults. The main model stays selected.

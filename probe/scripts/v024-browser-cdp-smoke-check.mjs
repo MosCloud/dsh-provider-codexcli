@@ -21,14 +21,14 @@ const { appendFileSync } = require('node:fs')
 const readline = require('node:readline')
 const log = p => appendFileSync(${JSON.stringify(join(T,'fake.log'))}, JSON.stringify({p}) + '\\n')
 log('invoke')
-if (process.argv.includes('--version')) { console.log('codex-cli 0.179.0'); process.exit(0) }
+if (process.argv.includes('--version')) { console.log('codex-cli 0.180.0'); process.exit(0) }
 log('app-server')
 const row = id => ({ id, model: id, displayName: id.toUpperCase(), hidden: false, supportedReasoningEfforts: [{ reasoningEffort: 'low', description: 'low' }], defaultReasoningEffort: 'low' })
 const send = v => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...v }) + '\\n')
 readline.createInterface({ input: process.stdin }).on('line', line => {
   let m; try { m = JSON.parse(line) } catch { return }
   if (m.id === undefined || typeof m.method !== 'string') return
-  if (m.method === 'initialize') { send({ id: m.id, result: { userAgent: 'codex-cli/0.179.0' } }); return }
+  if (m.method === 'initialize') { send({ id: m.id, result: { userAgent: 'codex-cli/0.180.0' } }); return }
   if (m.method === 'model/list') { log('model-list'); send({ id: m.id, result: { data: [row('a'), row('b')], nextCursor: null } }); return }
   send({ id: m.id, error: { code: -32601, message: 'unsupported ' + m.method } })
 })

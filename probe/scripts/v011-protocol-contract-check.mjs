@@ -50,7 +50,7 @@ class FakeProtocolServer {
       internalSection: section,
       public: {
         id,
-        cliVersion: '0.179.0',
+        cliVersion: '0.180.0',
         createdAt,
         updatedAt: createdAt,
         cwd: '/tmp/v011-contract',

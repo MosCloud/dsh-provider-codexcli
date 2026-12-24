@@ -7,7 +7,7 @@ if (process.argv.includes('--version')) {
     const v1 = JSON.parse(readFileSync(v1path, 'utf8')); v1.required = (v1.required ?? []).filter(x => x !== 'strictFixtureField'); writeFileSync(v1path, JSON.stringify(v1))
     const full = JSON.parse(readFileSync(fullpath, 'utf8')); full.definitions.InitializeResponse.required = (full.definitions.InitializeResponse.required ?? []).filter(x => x !== 'strictFixtureField'); writeFileSync(fullpath, JSON.stringify(full))
   }
-  console.log(process.env.V024_HANDSHAKE_VERSION ?? 'codex-cli 0.179.0'); process.exit(0)
+  console.log(process.env.V024_HANDSHAKE_VERSION ?? 'codex-cli 0.180.0'); process.exit(0)
 }
 if (process.env.V024_HANDSHAKE_RESTORE_V1 && process.env.V024_HANDSHAKE_RESTORE_FULL) { writeFileSync(process.env.V024_HANDSHAKE_WIDEN_V1, readFileSync(process.env.V024_HANDSHAKE_RESTORE_V1)); writeFileSync(process.env.V024_HANDSHAKE_WIDEN_FULL, readFileSync(process.env.V024_HANDSHAKE_RESTORE_FULL)) }
 const response = JSON.parse(readFileSync(process.env.V024_HANDSHAKE_JSON, 'utf8'))

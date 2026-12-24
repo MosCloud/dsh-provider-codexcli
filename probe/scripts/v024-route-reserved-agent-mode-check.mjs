@@ -4,7 +4,7 @@
 // or the root config, while an omitted mode still registers as Agent. Checks the
 // actual adapter/provider registration, the owner Remote routeState the settings
 // page reads, the page settings snapshot, raw-expression preservation and zero
-// migration writes. Offline rc.4 + synthetic profile + fake CLI only.
+// migration writes. Offline rc.5 + synthetic profile + fake CLI only.
 import { Context } from '/Applications/DeepSeek Harness.app/Contents/Resources/app/dsh/node_modules/@deepseek-ai/cordis/lib/index.js'
 import Loader from '/Applications/DeepSeek Harness.app/Contents/Resources/app/dsh/node_modules/@deepseek-ai/cordis-plugin-loader/lib/index.js'
 import { mountRootInclude, readProfilePatches } from '/Applications/DeepSeek Harness.app/Contents/Resources/app/dsh/node_modules/@deepseek-ai/dsh-app-boot/lib/index.js'
@@ -25,11 +25,11 @@ const id = 'llm-codex-cli'
 const AGENT = 'codex-cli-agent'
 let failed = 0
 const check = (ok, label, detail = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}${detail === '' ? '' : `  ${detail}`}`); if (!ok) failed += 1 }
-if (process.env.V024_RAW_LAYER_PROBE !== '1') { console.log('NOT RUN: set V024_RAW_LAYER_PROBE=1 for isolated rc.4 reserved-agent mode probe'); process.exit(0) }
+if (process.env.V024_RAW_LAYER_PROBE !== '1') { console.log('NOT RUN: set V024_RAW_LAYER_PROBE=1 for isolated rc.5 reserved-agent mode probe'); process.exit(0) }
 
 const T = mkdtempSync(join(tmpdir(), 'v024-reserved-agent-mode-'))
 const bin = join(T, 'fake-codex.mjs')
-writeFileSync(bin, `#!/usr/bin/env node\nif (process.argv.includes('--version')) { console.log('codex-cli 0.179.0'); process.exit(0) }\nprocess.exit(0)\n`)
+writeFileSync(bin, `#!/usr/bin/env node\nif (process.argv.includes('--version')) { console.log('codex-cli 0.180.0'); process.exit(0) }\nprocess.exit(0)\n`)
 chmodSync(bin, 0o755)
 const mk = (name, config) => {
   const dir = join(T, name, 'profiles/synthetic'); mkdirSync(join(dir, 'node_modules'), { recursive: true })

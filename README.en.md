@@ -8,7 +8,7 @@ Choose **OpenAI (Codex CLI)** in a main or child session. The plugin uses the ac
 
 ## Install
 
-Install DeepSeek Harness (DSH) and Codex CLI first. Run `codex login status` in a terminal to check that you're signed in. The plugin won't sign in for you. The compatibility baseline is DSH 0.3.0-rc.4; isolated checks for this build also covered DSH 0.3.0-rc.5. The commands below require `dsh` in your terminal.
+Install DeepSeek Harness (DSH) and Codex CLI first. Run `codex login status` in a terminal to check that you're signed in. The plugin won't sign in for you. The compatibility baseline is DSH 0.3.0-rc.5. The commands below require `dsh` in your terminal.
 
 **We recommend the full bundle.** It includes the model provider, child preset and dedicated tool for chat and `/codex-cli` tasks. If you only have the source, [build the package first](#build-from-source).
 
@@ -80,7 +80,7 @@ Enter these commands in the composer. You submit each one, and it asks DSH to st
 
 The Codex model itself can't call DSH tools. If you specify a model or effort for one task, the target model must be on the DSH allowlist. When model selection is off, an explicit choice for a dedicated task must match the parent's model and provider.
 
-Session permissions, tool approvals, depth and concurrency limits still apply. On the DSH 0.3.0-rc.4 compatibility baseline, the host rejects commands that require approval while the session is idle.
+Session permissions, tool approvals, depth and concurrency limits still apply. On the DSH 0.3.0-rc.5 compatibility baseline, the host rejects commands that require approval while the session is idle.
 
 **Accepted doesn't mean completed.** Open the child session to check progress or follow up. When the child finishes, DSH sends the result and completion notice to the original online parent, so the parent model's next request receives the child's result without changing the main model. The task title defaults to the first nonblank line of the task and may enter the main session context. Keep sensitive information out of it. If you disconnect, check the child before resubmitting. Delivery to an offline parent isn't guaranteed. See [commands and approvals](docs/DETAIL.md#dispatching-from-a-main-session).
 

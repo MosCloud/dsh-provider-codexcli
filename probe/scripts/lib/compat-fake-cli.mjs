@@ -20,7 +20,7 @@ const record = (row) => { if (control.trace) appendFileSync(control.trace, JSON.
 record({ kind: 'invoke', argv: args, envKeys: Object.keys(process.env).sort() })
 if (versionMode) {
   if (control.versionFail) { record({ kind: 'version-fail' }); process.exit(1) }
-  console.log(control.versionOutput ?? 'codex-cli 0.179.0'); process.exit(0)
+  console.log(control.versionOutput ?? 'codex-cli 0.180.0'); process.exit(0)
 }
 if (typeof process.env.CODEX_HOME !== 'string' || process.env.CODEX_HOME.length === 0) { console.error('fake compat CLI refused: CODEX_HOME missing'); process.exit(2) }
 const codexHome = process.env.CODEX_HOME; if (!codexHome.startsWith(resolve(allowedRoot) + sep)) { console.error('fake compat CLI refused: CODEX_HOME outside test root'); process.exit(2) } mkdirSync(codexHome, { recursive: true }); const authBytes = readFileSync(join(codexHome, 'auth.json')); const authHash = createHash('sha256').update(authBytes).digest('hex'); record({ kind: 'isolated-auth', authHash, bytes: authBytes.length })
@@ -38,7 +38,7 @@ rl.on('line', line => {
   if (m.id === undefined || typeof m.method !== 'string') return
   const { id, method, params = {} } = m
   record({ kind: 'rpc', method })
-  if (method === 'initialize') { record({ kind: 'initialize-meta', clientVersion: params.clientInfo?.version ?? null }); send({ id, result: { userAgent: 'codex-cli/0.179.0' } }); return }
+  if (method === 'initialize') { record({ kind: 'initialize-meta', clientVersion: params.clientInfo?.version ?? null }); send({ id, result: { userAgent: 'codex-cli/0.180.0' } }); return }
   if (method === 'model/list') {
     if (control.holdModelList) { record({ kind: 'hold-model-list' }); return }
     if (control.modelMode === 'error') { send({ id, error: { code: -32000, message: 'model list unavailable' } }); return }

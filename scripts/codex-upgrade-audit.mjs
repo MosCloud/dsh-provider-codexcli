@@ -377,7 +377,7 @@ try {
       if (response.error !== undefined) for (const error of consumedValidator.validateFullNamed('JSONRPCError', response)) consumedValidationErrors.push(`full sample error ${request.id}: ${error}`)
       else for (const error of consumedValidator.validateFullNamed(REVERSE_RESPONSE_SCHEMAS[request.method], response.result)) consumedValidationErrors.push(`full sample result ${request.id}: ${error}`)
     }
-    const initializeSample = { userAgent: 'codex-cli/0.179.0', codexHome: '/tmp/isolated-codex-home', platformFamily: 'unix', platformOs: 'macos' }
+    const initializeSample = { userAgent: 'codex-cli/0.180.0', codexHome: '/tmp/isolated-codex-home', platformFamily: 'unix', platformOs: 'macos' }
     for (const error of consumedValidator.validateInitializeResponse(initializeSample)) consumedValidationErrors.push(`initialize response sample: ${error}`)
     for (const error of consumedValidator.validateFullNamed('InitializeResponse', initializeSample)) consumedValidationErrors.push(`full aggregate initialize sample: ${error}`)
     const staticFailures = failedChecks.length + missingRequests.length + missingNotifications.length + consumedSurface.failures.length + consumedValidationErrors.length + artifactProblems.length
