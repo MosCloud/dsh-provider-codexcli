@@ -23,7 +23,7 @@ interface Policy { allowedRoutes(): readonly Route[] | undefined }
 interface Presets { resolve(id: string): Promise<{ id: string; broken?: unknown } | undefined> }
 interface Editor { entries(): { options: { id: string; config?: { toolName?: string }; disabled?: boolean } }[] }
 export interface DelegationSource {
-  readonly commandChecks: WeakMap<object, () => void>
+  readonly commandChecks: WeakMap<object, (selection?: { model: string; effort?: string }) => void>
   snapshot(): { catalog: CatalogSnapshot; models: readonly string[]; scopeEpoch: number }
 }
 export const inject = ['tools', 'subagents', 'configEditor', 'profileContext', 'llm', 'agentPresets', 'codexCliBuiltin']
@@ -151,7 +151,7 @@ export function apply(ctx: Context) {
       if (!maxDepth) throw new Error('Codex delegation disabled by depth limit.')
       state.check()
       if (store.read().revision !== state.saved.revision) throw changed()
-      source.commandChecks.get(exec)?.()
+      source.commandChecks.get(exec)?.({ model: target.model, effort: reasoningEffort })
       const started = await ctx.subagents.startActivation({
         provider: 'spawn', parent, agentPreset: PRESET, delivery: 'parent', maxDepth, signal: exec.signal,
         label: args.description, name: args.name, prompt: [{ type: 'text', text: args.prompt }],

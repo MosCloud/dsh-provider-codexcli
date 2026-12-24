@@ -6,12 +6,25 @@ import { delegationDepthOf } from '@deepseek-ai/dsh-subagent'
 import type { ReasoningEffortId, ToolCallId } from '@deepseek-ai/dsh-llm'
 import type { ToolDefinition, ToolExecution } from '@deepseek-ai/dsh-tools'
 import type { DelegationSource } from './delegation.ts'
-import { exactModel, example, parseTask, readTasks } from './delegation-task.ts'
+import { exactModel, hint, parseTask, readTasks } from './delegation-task.ts'
+import {
+  canonicalProvider, describeCodexModel, describeDelegateModel, describeProvider, parseCodexShortcut,
+  parseDelegateModel, resolveDelegateModel, resolveDelegateProvider, type ModelRow, type ProviderRow,
+} from './delegation-shortcut.ts'
 
 const ACTIVE = 2 // Cordis FiberState.ACTIVE (ambient const enum)
 type Parent = CommandInvocation['agent']
 interface Dedicated { owns(tool: ToolDefinition): boolean }
 interface Policy { allowedRoutes(): readonly { provider: string; model: string }[] | undefined }
+interface Task {
+  provider?: string
+  model?: string
+  effort?: string
+  label: string
+  prompt: string
+  display?: { provider?: string; model?: string }
+  models?: readonly ModelRow[]
+}
 
 function requireParent(ctx: Context, agent: Parent, command: 'codex-cli' | 'delegate', started: { provider: string; model: string }) {
   const current = agent.model.current()
@@ -68,6 +81,46 @@ export function registerCommands(ctx: Context, source: DelegationSource) {
     return next()
   })
 
+  const policy = () => (ctx.get('subagentModelSelection') as Policy | undefined)?.allowedRoutes()
+  const providers = () => {
+    const rows: ProviderRow[] = [...(ctx.llm.listProviders?.() ?? [])]
+    const known = new Set(rows.map(row => row.id))
+    for (const route of policy() ?? []) if (!known.has(route.provider)) {
+      known.add(route.provider)
+      rows.push({ id: route.provider, name: route.provider })
+    }
+    return rows
+  }
+
+  async function resolveShortcut(command: 'codex-cli' | 'delegate', raw: string): Promise<Task | null> {
+    const head = raw.trimStart()
+    if (command === 'codex-cli') {
+      const { catalog, models } = source.snapshot()
+      const visible = catalog.visibleRows.filter(row => !models.length || models.includes(row.id))
+      const short = parseCodexShortcut(head, visible, catalog.visibleRows)
+      if (!short) return null
+      return {
+        model: short.model, effort: short.effort, prompt: short.prompt,
+        label: short.label, display: short.display,
+      }
+    }
+    const found = resolveDelegateProvider(head, providers())
+    if (!found) return null
+    if (found.provider === 'codex-cli') throw new Error('/delegate 仅用于其他提供方；OpenAI 模型请使用 /codex-cli。')
+    requireAllowed(ctx, found.provider)
+    const catalog = await ctx.llm.listModels(found.provider)
+    const allowed = policy()
+    const visible = allowed
+      ? catalog.filter(row => allowed.some(r => r.provider === found.provider && r.model === row.id))
+      : catalog
+    if (!visible.length) throw new Error('宿主未授权该子任务模型，或该提供方暂无可用模型。')
+    const short = parseDelegateModel(found.rest, found.provider, found.display, catalog, visible)
+    return {
+      provider: short.provider, model: short.model, prompt: short.prompt, label: short.label,
+      display: short.display, models: catalog,
+    }
+  }
+
   for (const command of ['codex-cli', 'delegate'] as const) {
     const dedicated = command === 'codex-cli'
     const name = dedicated ? 'subagent_codex_local' : 'subagent'
@@ -76,8 +129,9 @@ export function registerCommands(ctx: Context, source: DelegationSource) {
       const callId = ('codex-command:' + commandId) as ToolCallId
       let dispatched = false
       let submitted = false
+      let handoff: { model: string; effort?: string } | undefined
+      let nativeSelection: { provider?: string; model?: string; effort?: string } | undefined
       try {
-        const task = parseTask(command, rawInput)
         const starting = agent.model.current()
         if (!starting?.provider || !starting.model) throw new Error('请先选择主会话模型。')
         const started = { provider: starting.provider, model: starting.model }
@@ -88,13 +142,29 @@ export function registerCommands(ctx: Context, source: DelegationSource) {
           return source.snapshot() // current built-in route, not just its activation-time id
         }
         parent()
+        let task: Task
+        const head = rawInput.trimStart()
+        const short = /^使用模型/u.test(head) || /^\s*--/u.test(rawInput)
+          ? null : await resolveShortcut(command, rawInput)
+        task = short && (short.model || short.provider) ? short : parseTask(command, rawInput)
         if (!(await readTasks(agent.session)).accepts(commandId, command)) throw new Error('任务名称冲突或命令记录不可用。')
         const tool = ctx.tools.get(name, agent)
         if (!tool) throw new Error('当前会话未启用 ' + name + '。')
         const execute = tool.execute
-        const provider = task.provider ?? 'codex-cli'
+        const provider = task.provider ? canonicalProvider(task.provider, providers()).id : 'codex-cli'
+        if (!dedicated && provider === 'codex-cli') {
+          throw new Error('/delegate 仅支持派发其他提供方模型；OpenAI 模型请使用 /codex-cli。')
+        }
         if (!dedicated) requireAllowed(ctx, provider)
-        const model = task.model ? exactModel(task.model, await ctx.llm.listModels(provider)) : undefined
+        const catalogModels = task.models ?? (task.model ? await ctx.llm.listModels(provider) : undefined)
+        const routePolicy = policy()
+        const allowedModels = routePolicy
+          ? catalogModels?.filter(row => routePolicy.some(r => r.provider === provider && r.model === row.id))
+          : catalogModels
+        const model = task.model
+          ? dedicated ? exactModel(task.model, catalogModels ?? [])
+            : task.models ? task.model : resolveDelegateModel(task.model, catalogModels ?? [], allowedModels ?? [])
+          : undefined
         const verify = () => {
           const { catalog } = parent()
           if (ctx.tools.get(name, agent) !== tool || tool.execute !== execute) throw new Error('委派工具已变更。')
@@ -133,8 +203,17 @@ export function registerCommands(ctx: Context, source: DelegationSource) {
           // The dedicated tool has its own async preflight. Only its final
           // handoff can make acceptance uncertain; a bad preset/level cannot.
           if (dedicated) {
-            source.commandChecks.set(exec, () => { parent(); submitted = true })
+            source.commandChecks.set(exec, selection => {
+              parent()
+              submitted = true
+              handoff = selection
+            })
           } else {
+            if (model && catalogModels) {
+              const received = typeof exec.arguments === 'string'
+                ? JSON.parse(exec.arguments) as { reasoning_effort?: string } : args
+              nativeSelection = { provider, model, effort: received.reasoning_effort }
+            }
             submitted = true
           }
           dispatched = true
@@ -152,7 +231,14 @@ export function registerCommands(ctx: Context, source: DelegationSource) {
           || value?.kind !== 'activation' || value.name !== commandId) throw new Error('工具未返回可确认的任务。')
         const child = await ctx.subagents.resolveName(agent, commandId, signal)
         if (!(await readTasks(agent.session)).matches(commandId, child, task.label)) throw new Error('子任务目录尚未确认。')
-        return { kind: 'success' as const, text: '已受理 ' + commandId + ' · ' + task.label }
+        const effortText = (value?: string) => !value || value === 'auto' ? 'Auto' : value
+        const selection = dedicated
+          ? describeCodexModel(handoff?.model ?? model ?? '', source.snapshot().catalog.visibleRows, task.display?.model)
+            + ' · ' + effortText(handoff?.effort ?? task.effort)
+          : describeProvider(nativeSelection?.provider ?? provider, providers()) + ' · '
+            + (nativeSelection?.model ? task.display?.model ?? describeDelegateModel(nativeSelection.model, catalogModels ?? []) : '默认')
+            + ' · ' + effortText(nativeSelection?.effort)
+        return { kind: 'success' as const, text: '已受理 · ' + selection + ' · ' + commandId + ' · ' + task.label }
       } catch (error) {
         const prefix = submitted ? '受理待核对，请先查看子任务目录，勿重复提交。' : '未受理。'
         return { kind: 'error' as const, text: prefix + message(error) }
@@ -162,7 +248,7 @@ export function registerCommands(ctx: Context, source: DelegationSource) {
     }
     try {
       ctx.commands.register({
-        name: command, recordInput: false, input: { hint: example[command] },
+        name: command, recordInput: false, input: { hint: hint[command] },
         description: (dedicated ? '派发 Codex 子任务' : '派发其他已授权模型的子任务')
           + '；短标题（默认正文首行）可能进入主会话上下文。',
         handler,

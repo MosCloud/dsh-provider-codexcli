@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.7 — Personal evaluation build
+
+**For one user switching versions with DSH stopped. This is not a public release.**
+
+- Both commands now accept short forms at the start of the line, such as `/codex-cli Terra low Review this branch` and `/delegate HuoShan DeepSeek V4.1 Flash Review the design`. Questions about models and model names in the task text no longer change the target; ambiguous bare names ask you to rewrite the command instead of creating a task.
+- Naming only a model uses that model's default effort (shown as Auto in the receipt). The acceptance receipt shows the selected model and effort before the task number, including the provider and channel for cross-provider tasks. Existing flag forms and the `--` literal-text escape stay unchanged.
+
 ## 0.3.6 — Personal evaluation build
 
 **For one user switching versions with DSH stopped. This is not a public release.**

@@ -4,7 +4,7 @@
 
 Choose **OpenAI (Codex CLI)** in a main or child session. The plugin uses the account already signed in to the Codex CLI on your computer and draws on the same quota. You don't need another API key.
 
-**0.3.6 is a personal evaluation build, not a public release.** It's for one user with DSH stopped during the switch. Already using an older version? Read [Upgrade and rollback](#upgrade-and-rollback) before replacing it. Don't run old and new clients together.
+**0.3.7 is a personal evaluation build, not a public release.** It's for one user with DSH stopped during the switch. Already using an older version? Read [Upgrade and rollback](#upgrade-and-rollback) before replacing it. Don't run old and new clients together.
 
 ## Install
 
@@ -12,8 +12,8 @@ Install DeepSeek Harness (DSH) and Codex CLI first. Run `codex login status` in 
 
 **We recommend the full bundle.** It includes the model provider, child preset and dedicated tool for chat and `/codex-cli` tasks. If you only have the source, [build the package first](#build-from-source).
 
-1. Open a terminal in the directory containing `dsh-provider-codexcli-0.3.6.tgz`. Installation updates the dependencies of the selected DSH profile. Replace `web` in the example with the profile you actually use.
-2. Run `dsh plugin --profile web add "$PWD/dsh-provider-codexcli-0.3.6.tgz" --offline`. Offline installation requires the dependencies to be available locally. Keep the package. Don't add a separate symlink or patch.
+1. Open a terminal in the directory containing `dsh-provider-codexcli-0.3.7.tgz`. Installation updates the dependencies of the selected DSH profile. Replace `web` in the example with the profile you actually use.
+2. Run `dsh plugin --profile web add "$PWD/dsh-provider-codexcli-0.3.7.tgz" --offline`. Offline installation requires the dependencies to be available locally. Keep the package. Don't add a separate symlink or patch.
 3. Start DSH and check that the bundle is enabled in the plugin manager. Open **Settings → Codex CLI** and check the plugin client version, the registration status of `codex-cli` and the available models. A route listed as configured isn't necessarily running.
 
 If you only want chat and don't need dedicated delegation, you can [install the provider manually](#install-the-provider-manually) instead. Choose one installation method.
@@ -77,13 +77,18 @@ As the DSH Owner, open **Settings → Codex CLI → Codex delegation**. Pick an 
 Enter these commands in the composer. You submit each one, and it asks DSH to start a new child. `/codex-cli` works in any online main session, including DeepSeek and other non-OpenAI models, without switching the main model. `/delegate` is only for an OpenAI (Codex CLI) main session and delegates to another permitted provider.
 
 ```text
-/codex-cli Review the current branch
+/codex-cli Terra low Review the current branch
+/delegate HuoShan DeepSeek V4.1 Flash Review the proposed design
+/codex-cli -- Terra 评审代码
 /codex-cli --effort auto --label "Test review" -- Check coverage of failure paths
 /delegate --provider PROVIDER_ID --model MODEL_ID -- Review the proposed design
 ```
 
-- `/codex-cli` uses the built-in `codex-cli` provider and the dedicated defaults. The second example sets Auto and a title for this task only. Use `--model` to pick a model. Specifying just the model also selects Auto.
-- `/delegate` uses ordinary DSH delegation. Replace both placeholders with another permitted provider's ID and a model ID. The main session needs native local delegation and model selection enabled.
+- `/codex-cli` only reads the selection at the start: `Terra 评审代码` delegates to Terra (with only a model named, that model's default effort applies and the receipt shows Auto), while `Terra low Review the current branch` sets both. With neither, dedicated defaults apply. `Terra 和 Astra 有什么区别` is a question about models and goes to the default model unchanged. A bare name with an unclear task such as `Terra 代码评审` asks you to rewrite it and creates nothing. Chinese efforts use `低/中/高推理强度`.
+- `/delegate` resolves provider and model names, keeping base models separate from channel variants. A short name with several candidates lists the IDs instead of choosing one.
+- Use `/codex-cli -- Terra 评审代码` to send text starting with `--`, `使用模型` or flags literally. The flag forms `--model`, `--effort`, `--label`, the Chinese `使用模型 …、推理强度 …` form and exact IDs still work.
+- The acceptance receipt shows the selection before the task number, for example `已受理 · Terra · low · <number> · Review the current branch`; cross-provider receipts also include the provider and channel.
+- `/delegate` uses ordinary DSH delegation. Replace both placeholders in the flag form with another permitted provider's ID and a model ID. The main session needs native local delegation and model selection enabled.
 - A parent model with access to DSH tools can also call `subagent_codex_local`. It shares the dedicated defaults and `codex-agent` preset with `/codex-cli`. The tool's `model` and `reasoning_effort` arguments apply to that task only.
 
 The Codex model itself can't call DSH tools. If you specify a model or effort for one task, the target model must be on the DSH allowlist. When model selection is off, an explicit choice for a dedicated task must match the parent's model and provider.

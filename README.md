@@ -4,7 +4,7 @@
 
 主会话和子会话都可以选 **OpenAI (Codex CLI)**。插件使用本机 Codex CLI 已登录的账号，消耗同一份额度，无需另填 API key。
 
-**0.3.6 是个人体验版，未公开发布。** 只支持单人停机换版。已经装过旧版？先看[升级与回退](#升级与回退)，不要直接覆盖或混用新旧页面。
+**0.3.7 是个人体验版，未公开发布。** 只支持单人停机换版。已经装过旧版？先看[升级与回退](#升级与回退)，不要直接覆盖或混用新旧页面。
 
 ## 安装
 
@@ -12,8 +12,8 @@
 
 **推荐安装完整插件（Bundle）。** 它包含模型路由、子会话预设和专用工具，装好后既能对话，也能用 `/codex-cli` 派发任务。只有源码时，先[构建并打包](#从源码构建)。
 
-1. 在 `dsh-provider-codexcli-0.3.6.tgz` 所在目录打开终端。安装会更新目标 DSH 配置（profile）的依赖。请把示例中的 `web` 换成你实际使用的 profile 名称。
-2. 运行 `dsh plugin --profile web add "$PWD/dsh-provider-codexcli-0.3.6.tgz" --offline`。这条命令要求本机已有安装所需的依赖。保留安装包，不要再加手工链接或补丁。
+1. 在 `dsh-provider-codexcli-0.3.7.tgz` 所在目录打开终端。安装会更新目标 DSH 配置（profile）的依赖。请把示例中的 `web` 换成你实际使用的 profile 名称。
+2. 运行 `dsh plugin --profile web add "$PWD/dsh-provider-codexcli-0.3.7.tgz" --offline`。这条命令要求本机已有安装所需的依赖。保留安装包，不要再加手工链接或补丁。
 3. 启动 DSH，确认插件管理器已启用这个 Bundle。打开 **设置 → Codex CLI**，检查页头的客户端版本、`codex-cli` 的注册状态和可用模型。仅看到「配置中」不表示模型能用。
 
 如果只需要对话，也可以[手工安装模型路由](#手工安装模型路由)。两种方式选一种。
@@ -77,13 +77,18 @@ DSH 收到 OpenAI 主会话或子 Agent 的完整答复后，插件会尝试将�
 下面的命令由你在输入框提交，每条都会请求新建一个子任务。`/codex-cli` 可在任何在线主会话中使用，包括 DeepSeek 等非 OpenAI 模型，无需切换主模型；`/delegate` 仅限 OpenAI (Codex CLI) 主会话，用于委派给其他获准提供方。
 
 ```text
-/codex-cli 评审当前分支
+/codex-cli Terra low 评审当前分支
+/delegate HuoShan DeepSeek V4.1 Flash 独立复核方案
+/codex-cli -- Terra 评审代码
 /codex-cli --effort auto --label "复核测试" -- 检查测试是否覆盖了错误分支
 /delegate --provider PROVIDER_ID --model MODEL_ID -- 独立复核方案
 ```
 
-- `/codex-cli` 使用内置 `codex-cli` 和专用默认值。第二例只对这次任务使用自动档位，并指定任务标题。也可用 `--model` 指定模型；只指定模型时，推理强度按自动处理。
-- `/delegate` 用 DSH 的普通委派。把两个占位符换成获准的其他提供方 ID 和模型 ID；主会话需启用原生本地委派和模型选择。
+- `/codex-cli` 只认开头的选型：`Terra 评审代码` 派给 Terra（只写模型名时按该模型默认档位，回执显示 Auto），`Terra low 评审当前分支` 同时指定档位；都没指定时用专用默认值。`Terra 和 Astra 有什么区别` 是讨论句，原样交给默认模型。分不清交办还是讨论时（如 `Terra 代码评审`）提示改写，不创建任务。中文档位写作「低/中/高推理强度」。
+- `/delegate` 按提供方和模型名称解析，区分基础模型和指定渠道；简称有多个候选时只列出可选 ID，不自动选。
+- 想原样发送以 `--`、`使用模型` 或参数开头的正文，用 `/codex-cli -- Terra 评审代码` 隔开。旧写法 `--model`、`--effort`、`--label`、`使用模型 …、推理强度 …` 和精确参数仍可用。
+- 受理回执在任务编号前显示本次选型，如 `已受理 · Terra · low · <编号> · 评审当前分支`；跨提供方还显示提供方和渠道。
+- `/delegate` 用 DSH 的普通委派。精确参数中的两个占位符换成获准的其他提供方 ID 和模型 ID；主会话需启用原生本地委派和模型选择。
 - 支持 DSH 工具的父模型还可以调用 `subagent_codex_local`。它和 `/codex-cli` 共用专用设置和 `codex-agent` 预设；工具参数 `model`、`reasoning_effort` 也只覆盖这一次。
 
 Codex 模型不会自主调用 DSH 工具。为单个任务指定模型或档位时，目标模型须在 DSH 允许列表中。如果 DSH 关闭了选模，专用委派的单次选择必须与父会话当前的提供方和模型一致。
