@@ -5,7 +5,7 @@ Harness (DSH) or delegate work to a child session. Both use **OpenAI (Codex CLI)
 The CLI handles sign-in and uses your existing quota. The plugin doesn't open
 another OAuth window, store credentials, refresh them or check your balance.
 
-**0.3.3 is a personal evaluation build, not a public release.** If you're
+**0.3.4 is a personal evaluation build, not a public release.** If you're
 [upgrading or rolling back](#route-configuration-upgrade), close the old pages
 and stop DSH first. Don't run two versions together.
 
@@ -20,10 +20,11 @@ and stop DSH first. Don't run two versions together.
   without the preset registry. Don't combine the bundle with a manual link
   and patch.
 
-To install the bundle from a terminal, you need the `dsh` command and the
-package dependencies available locally. Open the directory containing the
-package. Replace `web` with your DSH profile name and run
-`dsh plugin --profile web add "$PWD/dsh-provider-codexcli-0.3.3.tgz" --offline`.
+The compatibility baseline is DSH 0.3.0-rc.4; isolated checks for this build
+also covered DSH 0.3.0-rc.5. To install the bundle from a terminal, you need
+the `dsh` command and the package dependencies available locally. Open the
+directory containing the package. Replace `web` with your DSH profile name and run
+`dsh plugin --profile web add "$PWD/dsh-provider-codexcli-0.3.4.tgz" --offline`.
 Start DSH and check that the bundle is enabled in the plugin manager. See
 [installation instructions](../README.en.md#install) or [中文安装说明](../README.md#安装)
 for building from source and installing the provider alone.
@@ -165,7 +166,7 @@ If the previous effort isn't available on the new model, select one explicitly.
   check again.
 
 A parent with access to `subagent_codex_local` can call it with a short
-`description` and a self-contained `prompt`. A Codex CLI parent can't. Use the [commands below](#dispatching-from-a-codex-main-session)
+`description` and a self-contained `prompt`. A Codex CLI parent can't. Use the [commands below](#dispatching-from-a-main-session)
 instead. Both ways of starting a dedicated task use the same rules:
 
 | For this task only | Command option | Tool argument | Result |
@@ -185,11 +186,17 @@ can't be read or the list can't be verified, the plugin stops before starting
 the task. Re-enable the model, refresh the list or save a valid pair. The
 plugin never silently changes the model or lowers the effort.
 
-## Dispatching from a Codex main session
+<a id="dispatching-from-a-codex-main-session"></a>
 
-Use the input box in an online main session with the built-in `codex-cli`
-provider selected. Each command asks DSH to start one new child. The plugin
-doesn't turn chat text, attachments or model replies into commands.
+## Dispatching from a main session
+
+You submit these commands in the input box of an online main session.
+`/codex-cli` works whether the main session uses OpenAI or another model: it
+starts a Codex child under the built-in `codex-cli` provider without changing
+the main model. `/delegate` requires an OpenAI (Codex CLI) main session and
+starts a child under another permitted provider. Each accepted command starts
+one new child. The plugin doesn't turn chat text, attachments or model replies
+into commands.
 
 ```text
 /codex-cli Review this branch
@@ -198,14 +205,16 @@ doesn't turn chat text, attachments or model replies into commands.
 /delegate --provider PROVIDER_ID --model MODEL_ID -- Review the design independently
 ```
 
-- `/codex-cli` uses the dedicated tool. In the Chinese form, `使用模型` needs
-  a nonblank model name or ID. The `、推理强度` clause is optional. If the task
-  itself starts with `使用模型` or flags, put `/codex-cli -- ` before it.
+- `/codex-cli` uses the dedicated tool and the built-in `codex-cli` provider
+  for the child. In the Chinese form, `使用模型` needs a nonblank model name or
+  ID. The `、推理强度` clause is optional. If the task itself starts with
+  `使用模型` or flags, put `/codex-cli -- ` before it.
 - `/delegate` uses the parent's ordinary DSH `subagent` tool, not the Codex
-  preset or defaults. Replace both placeholders with a different provider's
-  ID and an allowed model ID. The parent needs native local delegation
-  (`spawn`) and model selection. Optional `--effort` accepts a supported ID or
-  `auto` for the target model's default.
+  preset or defaults. It is available only in an OpenAI (Codex CLI) main
+  session. Replace both placeholders with a different provider's ID and an
+  allowed model ID. The parent needs native local delegation (`spawn`) and
+  model selection. Optional `--effort` accepts a supported ID or `auto` for
+  the target model's default.
 - `/codex-cli` checks for an exact model ID first. If that model is disabled,
   the command stops instead of sending the task to another model with that
   display name. If no ID matches, you can use a full display name that's
@@ -213,26 +222,33 @@ doesn't turn chat text, attachments or model replies into commands.
 - Quote flag values with spaces. Put `--` between options and the task.
   Everything after the separator and one whitespace character is task text,
   including line breaks. Commands don't accept attachments.
-- `--label` sets the title shared with the parent. Otherwise the plugin uses the first
-  nonblank line of the task. Titles are limited to 64 Unicode characters.
-  Keep sensitive information out of them.
+- `--label` sets the task title. Otherwise it defaults to the first nonblank
+  line of the task. Titles are limited to 64 Unicode characters and may enter
+  the main session context. Keep sensitive information out of them.
 
 You need permission to run commands in that session. Tool access, approvals,
-model policy, depth and concurrency limits still apply. In DSH 0.3.0-rc.4
-an approval needs an open turn, so a command that needs approval is rejected
-while idle. The plugin won't substitute a missing tool or take over another
-plugin's command name.
+model policy, depth and concurrency limits still apply. A command records the
+parent's provider and model when dispatch starts and checks both again before
+creating the child. If the session is offline or either has changed, the
+command is rejected without creating a child. On the DSH 0.3.0-rc.4
+compatibility baseline, an approval needs an open turn, so a command that
+needs approval is rejected while idle. The plugin won't substitute a missing
+tool or take over another plugin's command name.
 
 **Accepted doesn't mean completed.** If the receipt is lost, the child may
 already be running. Check the child list before resubmitting. The plugin
 doesn't resend automatically.
 
-DSH sends the child's messages and completion notices to its parent. The
-plugin includes the original title and task name when it can match the notice,
-including on follow-ups. A message isn't a completion notice. Sending a message
-before finishing can trigger two parent turns, and DSH may omit the closing
-answer. A busy parent may get several notices at once. If the parent was
-offline, check the saved child session. Delivery isn't guaranteed.
+When the child finishes, DSH sends its result and completion notice to the
+original online parent, so the parent model's next request receives the
+child's result even when that model uses another provider. For an OpenAI
+(Codex CLI) parent, this plugin adds the original title and task name to
+matched notices, including on follow-ups. Other parent sessions receive the
+host's notice without this plugin's title annotation. A message isn't a
+completion notice. Sending a message before finishing can trigger two parent
+turns, and DSH may omit the closing answer. A busy parent may get several
+notices at once. If the parent was offline, check the saved child session.
+Delivery isn't guaranteed.
 
 ## Session roles and native activity
 
@@ -575,7 +591,7 @@ to stop grouping without affecting conversation recovery.
 
 ## Route configuration upgrade
 
-**0.3.3 supports one user switching versions with DSH stopped.** An older Owner
+**0.3.4 supports one user switching versions with DSH stopped.** An older Owner
 page can reconnect and change shared settings, including the enabled model list.
 Refreshing one tab doesn't rule this out. Mixing versions is unsupported and
 still blocks public release (33B / 8R-C2).
@@ -597,6 +613,9 @@ records need no migration. To roll back, stop DSH and restore the old plugin
 and its matching configuration together. Version 0.3.1 may show newer read,
 directory and search steps as generic commands. Keep the sessions, threads
 and bindings.
+
+**Coming from 0.3.3?** Keep your routes, speed settings and dedicated
+defaults. No configuration rewrite is needed.
 
 **Coming from 0.3.0?** Keep the same route. The first upgrade starts on
 Standard if you have no saved speed preference. Version 0.3.0 ignores

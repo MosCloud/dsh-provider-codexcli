@@ -13,12 +13,16 @@ type Parent = CommandInvocation['agent']
 interface Dedicated { owns(tool: ToolDefinition): boolean }
 interface Policy { allowedRoutes(): readonly { provider: string; model: string }[] | undefined }
 
-function requireParent(ctx: Context, agent: Parent, model: string) {
+function requireParent(ctx: Context, agent: Parent, command: 'codex-cli' | 'delegate', started: { provider: string; model: string }) {
+  const current = agent.model.current()
   if (ctx.agents.get(agent.id) !== agent || ctx.sessions.get(agent.id) !== agent.session
     || (agent.session.header.origin ?? 'ordinary') !== 'ordinary'
     || delegationDepthOf(agent) !== 0 || ctx.subagents.rootOf(agent) !== agent
-    || agent.model.current()?.provider !== 'codex-cli' || agent.model.current()?.model !== model) {
-    throw new Error('仅支持当前在线的 OpenAI (Codex CLI) 主会话。')
+    || current?.provider !== started.provider || current?.model !== started.model) {
+    throw new Error('仅支持当前在线且模型未切换的主会话。')
+  }
+  if (command === 'delegate' && started.provider !== 'codex-cli') {
+    throw new Error('/delegate 仅支持 OpenAI (Codex CLI) 主会话。')
   }
   if (!ctx.subagents.resolveMaxDepth()) throw new Error('宿主已禁止子任务。')
 }
@@ -74,11 +78,12 @@ export function registerCommands(ctx: Context, source: DelegationSource) {
       let submitted = false
       try {
         const task = parseTask(command, rawInput)
-        const parentModel = agent.model.current()?.model
-        if (!parentModel) throw new Error('请先选择主会话模型。')
+        const starting = agent.model.current()
+        if (!starting?.provider || !starting.model) throw new Error('请先选择主会话模型。')
+        const started = { provider: starting.provider, model: starting.model }
         const parent = () => {
           signal.throwIfAborted()
-          requireParent(ctx, agent, parentModel)
+          requireParent(ctx, agent, command, started)
           if (ctx.commands.find(agent, command)?.handler !== handler) throw new Error('命令已变更。')
           return source.snapshot() // current built-in route, not just its activation-time id
         }
@@ -159,7 +164,7 @@ export function registerCommands(ctx: Context, source: DelegationSource) {
       ctx.commands.register({
         name: command, recordInput: false, input: { hint: example[command] },
         description: (dedicated ? '派发 Codex 子任务' : '派发其他已授权模型的子任务')
-          + '；短标题（默认正文首行）会进入主会话上下文。',
+          + '；短标题（默认正文首行）可能进入主会话上下文。',
         handler,
       })
     } catch (error) {
