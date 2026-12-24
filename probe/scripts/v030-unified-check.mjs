@@ -137,9 +137,16 @@ await test('v4 explicit disable never revives even a contradictory declaration',
 })
 
 const model = 'fixture'
-function fixture({ role = 'ordinary', status = 'ready', answer = 'final', mutate, store = true, builtin = true } = {}) {
-  const calls = [], activity = [], chunks = [], commits = []
-  let listener, reads = 0, session = {}, turn = 7, cwd = '/tmp', disabled = false
+function fixture({
+  role = 'ordinary', status = 'ready', answer = 'final', mutate, store = true, builtin = true,
+  readStates, readStateThreadId = 'thread', readStateAfterResponse = false, updateMode = 'ok',
+  placement, stopAfter,
+} = {}) {
+  const calls = [], activity = [], commits = []
+  const listeners = new Set()
+  let reads = 0, session = {}, turn = 7, cwd = '/tmp', disabled = false
+  let codexTurnId = 'turn', updateBehavior = updateMode
+  const rawEmit = (method, params) => { for (const fn of [...listeners]) fn(method, params) }
   const catalog = {
     current: () => ['ready', 'stale'].includes(status) ? [{ info: { id: model } }] : [],
     snapshot: () => ({ status, fresh: ['ready', 'empty', 'all-hidden'].includes(status), complete: ['ready', 'empty', 'all-hidden'].includes(status) }),
@@ -147,9 +154,9 @@ function fixture({ role = 'ordinary', status = 'ready', answer = 'final', mutate
     ensureFilled: async () => false, refresh: async () => { if (status === 'stale') status = 'ready' },
   }
   const server = {
-    running: true, onNotification: fn => { listener = fn; return () => { } },
-    async request(method, p) {
-      calls.push({ method, p })
+    running: true, onNotification: fn => { listeners.add(fn); return () => { listeners.delete(fn) } },
+    async request(method, p, _signal, timeoutMs) {
+      calls.push({ method, p, timeoutMs })
       if (method === 'thread/start') {
         if (mutate === 'session') session = {}
         if (mutate === 'surface') cwd = '/other'
@@ -157,18 +164,30 @@ function fixture({ role = 'ordinary', status = 'ready', answer = 'final', mutate
         if (mutate === 'catalog') status = 'partial'
         return threadStartResponse('thread', { ephemeral: p.ephemeral === true })
       }
+      if (method === 'thread/readState/update') {
+        if (updateBehavior === 'ok') return { readState: { firstUnread: null, revision: `${p.expectedRevision}-next` } }
+        if (updateBehavior === 'conflict') throw new Error('thread read state revision conflict')
+        if (updateBehavior === 'unsupported') throw new Error('unsupported request method thread/readState/update')
+        if (updateBehavior === 'hang') return new Promise(() => {})
+        throw new Error('unknown update mode')
+      }
       assert.equal(method, 'turn/start')
       if (mutate === 'replace-at-ack') session = {}
       if (mutate === 'advance-at-ack') turn++
-      const frame = { threadId: 'thread', turnId: 'turn' }
-      const emit = (kind, data) => listener(kind, { ...frame, ...data })
-      const cmd = { type: 'commandExecution', id: 'step', command: 'echo ok', status: 'inProgress' }
-      emit('item/started', { item: cmd })
-      emit('item/completed', { item: { ...cmd, status: 'completed', exitCode: 0 } })
-      emit('item/agentMessage/delta', { itemId: 'm', delta: 'result' })
-      if (answer !== 'delta') emit('item/completed', { item: { type: 'agentMessage', id: 'm', text: answer === 'empty' ? '' : 'result', phase: 'final_answer' } })
-      emit('turn/completed', { turn: { id: 'turn', status: 'completed', items: [] } })
-      return { turn: { id: 'turn', status: 'inProgress', items: [] } }
+      const frame = { threadId: 'thread', turnId: codexTurnId }
+      const emit = (kind, data) => rawEmit(kind, { ...frame, ...data })
+      const emitEvents = () => {
+        const cmd = { type: 'commandExecution', id: 'step', command: 'echo ok', status: 'inProgress' }
+        emit('item/started', { item: cmd })
+        emit('item/completed', { item: { ...cmd, status: 'completed', exitCode: 0 } })
+        emit('item/agentMessage/delta', { itemId: 'm', delta: 'result' })
+        if (answer !== 'delta') emit('item/completed', { item: { type: 'agentMessage', id: 'm', text: answer === 'empty' ? '' : 'result', phase: 'final_answer' } })
+        for (const readState of readStates ?? []) rawEmit('thread/readState/changed', { threadId: readStateThreadId, readState })
+        emit('turn/completed', { turn: { id: codexTurnId, status: 'completed', items: [] } })
+      }
+      if (readStateAfterResponse) setTimeout(emitEvents, 0)
+      else emitEvents()
+      return { turn: { id: codexTurnId, status: 'inProgress', items: [] } }
     }
   }
   const runtime = {
@@ -177,10 +196,12 @@ function fixture({ role = 'ordinary', status = 'ready', answer = 'final', mutate
     sessionSurface: () => ({ mode: 'workspace-write', cwd }), sessionTurn: () => turn,
     onBindingChanged: (_, binding) => commits.push(binding.lastTurnId),
     activity: !store ? undefined : { startTurn: x => activity.push(['start', x]), step: x => activity.push(['step', x]), finishTurn: x => activity.push(['finish', x]) },
-    ensureServer: async () => server, serverStopNotice: () => undefined
+    ensureServer: async () => server, serverStopNotice: () => undefined,
+    ...placement === undefined ? {} : { placementManager: placement },
   }
   const adapter = new CodexChatAdapter({ provider: U, mode: 'chat', displayName: label, serviceTier: 'default', builtin }, () => server, catalog, runtime, 2000, { warn: () => { } })
   const run = async (extra = {}) => {
+    const chunks = []
     let error
     try {
       const request = {
@@ -193,11 +214,17 @@ function fixture({ role = 'ordinary', status = 'ready', answer = 'final', mutate
       for await (const chunk of adapter.stream(request)) {
         chunks.push(chunk)
         if (mutate === 'advance-after-finish' && chunk.type === 'finish') turn++
+        if (stopAfter !== undefined && chunk.type === stopAfter) break
       }
     } catch (e) { error = e }
     return { error, text: chunks.filter(x => x.type === 'text-delta').map(x => x.text).join(''), finish: chunks.filter(x => x.type === 'finish').length, reads }
   }
-  return { adapter, run, calls, activity, commits, catalog, runtime }
+  return {
+    adapter, run, calls, activity, commits, catalog, runtime,
+    readStateUpdates: () => calls.filter(x => x.method === 'thread/readState/update'),
+    setTurnId: id => { codexTurnId = id },
+    setUpdateMode: mode => { updateBehavior = mode },
+  }
 }
 await test('only ordinary built-in session executions explicitly override the thread tier', async () => {
   for (const [opts,extra,expected] of [
@@ -352,5 +379,223 @@ await test('committed snapshots: no missing steps, no duplicate or late start ca
   assert.equal(writes.at(-1).completedAt, 40)
   assert.deepEqual(writes.map(x => [x.state, x.steps.length, x.steps[0]?.state]), [
     ['running', 0, undefined], ['running', 1, 'running'], ['running', 1, 'completed'], ['completed', 1, 'completed']])
+})
+
+const readStateReceipt = (turnId, revision) => ({ firstUnread: { type: 'turn', turnId }, revision })
+const userMessage = text => ({ role: 'user', content: [{ type: 'text', text }] })
+const assistantMessage = text => ({ role: 'assistant', content: [{ type: 'text', text }] })
+function placementFor(commitTurn) {
+  return { beforeTurn: async () => {}, captureManagedTarget: () => undefined, stageCandidate: async () => {}, commitTurn }
+}
+function deferredPlacement() {
+  let release, enteredResolve
+  const entered = new Promise(resolve => { enteredResolve = resolve })
+  const gate = new Promise(resolve => { release = resolve })
+  const calls = []
+  const placement = placementFor(async input => { calls.push(input); enteredResolve(); await gate; return { ok: true } })
+  return { placement, entered, release, calls }
+}
+
+function twoThreadReadState() {
+  const calls = [], listeners = new Set()
+  const configs = new Map([
+    ['sa', { id: 'sa', role: 'ordinary', threadId: 'thread-a', turnId: 'turn-a', turn: 1, cwd: '/tmp/a', identity: {} }],
+    ['sb', { id: 'sb', role: 'subagent', threadId: 'thread-b', turnId: 'turn-b', turn: 2, cwd: '/tmp/b', identity: {} }],
+  ])
+  const byThread = new Map([...configs.values()].map(c => [c.threadId, c]))
+  const byCwd = new Map([...configs.values()].map(c => [c.cwd, c]))
+  const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done }); return { promise, resolve } }
+  const gates = { sa: deferred(), sb: deferred() }, entered = { sa: deferred(), sb: deferred() }, turnStarted = { sa: deferred(), sb: deferred() }
+  const emit = (method, params) => { for (const fn of [...listeners]) fn(method, params) }
+  const server = {
+    running: true,
+    onNotification(fn) { listeners.add(fn); return () => { listeners.delete(fn) } },
+    async request(method, p) {
+      calls.push({ method, p })
+      if (method === 'thread/start') return threadStartResponse(byCwd.get(p.cwd).threadId, { ephemeral: false })
+      if (method === 'turn/start') {
+        const cfg = byThread.get(p.threadId)
+        turnStarted[cfg.id].resolve()
+        return { turn: { id: cfg.turnId, status: 'inProgress', items: [] } }
+      }
+      if (method === 'thread/readState/update') return { readState: { firstUnread: null, revision: `${p.expectedRevision}-next` } }
+      if (method === 'turn/interrupt') return {}
+      throw new Error(`unexpected method ${method}`)
+    },
+  }
+  const placement = placementFor(async input => { entered[input.sessionId].resolve(); await gates[input.sessionId].promise; return { ok: true } })
+  const runtime = {
+    cwd: () => '/tmp', idleRecycleMs: () => 600000, maxThreads: () => 8, enabledModels: () => [],
+    sessionRole: sid => configs.get(sid)?.role, sessionIdentity: sid => configs.get(sid)?.identity,
+    sessionSurface: sid => ({ mode: 'workspace-write', cwd: configs.get(sid)?.cwd }), sessionTurn: sid => configs.get(sid)?.turn,
+    onBindingChanged: () => {}, ensureServer: async () => server, serverStopNotice: () => undefined, placementManager: placement,
+  }
+  const catalog = {
+    current: () => [{ info: { id: model } }], snapshot: () => ({ status: 'ready', fresh: true, complete: true }),
+    resolve: (provider, id) => id === model ? { provider, id, name: id, reasoning: { efforts: [{ id: 'low', name: 'low' }], defaultEffort: 'low' } } : undefined,
+    ensureFilled: async () => false, refresh: async () => {},
+  }
+  const adapter = new CodexChatAdapter({ provider: U, mode: 'chat', displayName: label, serviceTier: 'default', builtin: true }, () => server, catalog, runtime, 2000, { warn: () => { } })
+  const run = async sessionId => {
+    const local = []
+    let error
+    try {
+      for await (const chunk of adapter.stream({ sessionId, model, reasoningEffort: 'low', messages: [{ role: 'user', content: [{ type: 'text', text: 'TASK' }] }] })) local.push(chunk)
+    } catch (caught) { error = caught }
+    return { error, text: local.filter(x => x.type === 'text-delta').map(x => x.text).join(''), finish: local.filter(x => x.type === 'finish').length }
+  }
+  const emitReadState = (threadId, readState) => emit('thread/readState/changed', { threadId, readState })
+  const complete = sessionId => {
+    const cfg = configs.get(sessionId), frame = { threadId: cfg.threadId, turnId: cfg.turnId }
+    const cmd = { type: 'commandExecution', id: 'step', command: 'echo ok', status: 'inProgress' }
+    emit('item/started', { ...frame, item: cmd })
+    emit('item/completed', { ...frame, item: { ...cmd, status: 'completed', exitCode: 0 } })
+    emit('item/agentMessage/delta', { ...frame, itemId: 'm', delta: 'result' })
+    emit('item/completed', { ...frame, item: { type: 'agentMessage', id: 'm', text: 'result', phase: 'final_answer' } })
+    emit('turn/completed', { threadId: cfg.threadId, turn: { id: cfg.turnId, status: 'completed', items: [] } })
+  }
+  return {
+    run, calls, emitReadState, complete,
+    readStateUpdates: () => calls.filter(x => x.method === 'thread/readState/update'),
+    entered: sid => entered[sid].promise, turnStarted: sid => turnStarted[sid].promise, release: sid => gates[sid].resolve(),
+  }
+}
+
+await test('read state: main and subagent write once after binding commit for early and late receipts', async () => {
+  for (const role of ['ordinary', 'subagent']) for (const after of [false, true]) {
+    const gate = deferredPlacement()
+    const f = fixture({ role, placement: gate.placement, readStateAfterResponse: after, readStates: [readStateReceipt('turn', 'rev-1')] })
+    const running = f.run()
+    await gate.entered
+    assert.equal(f.readStateUpdates().length, 0, `${role}/${after}: no write before binding commit`)
+    assert(f.calls.some(x => x.method === 'turn/start'))
+    gate.release()
+    const out = await running
+    assert.ifError(out.error)
+    assert.deepEqual([out.text, out.finish], ['result', 1], `${role}/${after}`)
+    const updates = f.readStateUpdates()
+    assert.equal(updates.length, 1, `${role}/${after}: expected exactly one readState update`)
+    assert.deepEqual(updates[0].p, { threadId: 'thread', expectedRevision: 'rev-1', operation: { type: 'read' } })
+    assert(updates[0].timeoutMs > 0 && updates[0].timeoutMs <= 2000)
+    assert.equal(gate.calls.length, 1)
+  }
+})
+
+await test('read state: earlier, manual and cleared unread plus foreign thread receipts are ignored', async () => {
+  const cases = [
+    ['older turn', { readStates: [{ firstUnread: { type: 'turn', turnId: 'older' }, revision: 'rev-old' }] }],
+    ['manual unread', { readStates: [{ firstUnread: { type: 'threadStart' }, revision: 'rev-manual' }] }],
+    ['manual after current', { readStates: [readStateReceipt('turn', 'rev-1'), { firstUnread: { type: 'threadStart' }, revision: 'rev-later' }] }],
+    ['cleared', { readStates: [{ firstUnread: null, revision: 'rev-clear' }] }],
+    ['foreign thread', { readStates: [readStateReceipt('turn', 'rev-foreign')], readStateThreadId: 'other-thread' }],
+  ]
+  for (const [label, options] of cases) {
+    const f = fixture(options)
+    const out = await f.run()
+    assert.ifError(out.error)
+    assert.deepEqual([out.text, out.finish], ['result', 1], label)
+    assert.equal(f.readStateUpdates().length, 0, label)
+  }
+})
+
+await test('read state: interleaved threads commit and update independently', async () => {
+  const f = twoThreadReadState()
+  const runA = f.run('sa'), runB = f.run('sb')
+  await Promise.all([f.turnStarted('sa'), f.turnStarted('sb')])
+  await new Promise(resolve => setTimeout(resolve, 0))
+  f.emitReadState('thread-a', readStateReceipt('turn-a', 'rev-a'))
+  f.emitReadState('thread-b', readStateReceipt('turn-b', 'rev-b'))
+  f.complete('sa'); f.complete('sb')
+  await Promise.all([f.entered('sa'), f.entered('sb')])
+  assert.equal(f.readStateUpdates().length, 0)
+  f.release('sb')
+  await new Promise(resolve => setTimeout(resolve, 0))
+  let updates = f.readStateUpdates()
+  assert.equal(updates.length, 1)
+  assert.deepEqual(updates[0].p, { threadId: 'thread-b', expectedRevision: 'rev-b', operation: { type: 'read' } })
+  f.release('sa')
+  const [a, b] = await Promise.all([runA, runB])
+  assert.ifError(a.error); assert.ifError(b.error)
+  assert.deepEqual([a.text, a.finish, b.text, b.finish], ['result', 1, 'result', 1])
+  updates = f.readStateUpdates()
+  assert.equal(updates.length, 2)
+  assert.deepEqual(updates.map(x => [x.p.threadId, x.p.expectedRevision]), [['thread-b', 'rev-b'], ['thread-a', 'rev-a']])
+})
+
+await test('read state: interrupted, failed, lost-ownership and non-eligible executions do not write', async () => {
+  for (const stopAfter of ['text-delta', 'finish']) {
+    const f = fixture({ readStates: [readStateReceipt('turn', 'rev-1')], stopAfter })
+    await f.run()
+    assert.equal(f.readStateUpdates().length, 0, 'interrupted ' + stopAfter)
+  }
+  for (const [label, commitTurn] of [
+    ['failed commit', async () => ({ ok: false, detail: 'test' })],
+    ['throwing commit', async () => { throw new Error('commit failed') }],
+  ]) {
+    const f = fixture({ readStates: [readStateReceipt('turn', 'rev-1')], placement: placementFor(commitTurn) })
+    const out = await f.run()
+    assert.ifError(out.error)
+    assert.deepEqual([out.text, out.finish], ['result', 1], label)
+    assert.equal(f.readStateUpdates().length, 0, label)
+  }
+  const lost = fixture({ role: 'subagent', mutate: 'advance-after-finish', readStates: [readStateReceipt('turn', 'rev-1')] })
+  const lostOut = await lost.run()
+  assert.ifError(lostOut.error)
+  assert.deepEqual([lostOut.text, lostOut.finish], ['result', 1])
+  assert.equal(lost.readStateUpdates().length, 0, 'lost ownership')
+  for (const [label, options, extra] of [
+    ['side', { role: 'side' }, {}], ['rewind', { role: 'rewind' }, {}], ['custom', { builtin: false }, {}],
+    ['auxiliary', {}, { purpose: 'title' }], ['sessionless', {}, { sessionId: undefined }],
+  ]) {
+    const f = fixture({ ...options, readStates: [readStateReceipt('turn', 'rev-1')] })
+    const out = await f.run(extra)
+    assert.ifError(out.error)
+    assert.deepEqual([out.text, out.finish], ['result', 1], label)
+    assert.equal(f.readStateUpdates().length, 0, label)
+  }
+})
+
+await test('read state: update failures are bounded and non-retrying; receipts are per turn', async () => {
+  for (const mode of ['conflict', 'unsupported', 'hang']) {
+    const frames = [readStateReceipt('turn', 'rev-1')]
+    const f = fixture({ updateMode: mode, readStates: frames })
+    const out = await f.run()
+    assert.ifError(out.error)
+    assert.deepEqual([out.text, out.finish], ['result', 1], mode)
+    const updates = f.readStateUpdates()
+    assert.equal(updates.length, 1, mode)
+    assert(updates[0].timeoutMs > 0 && updates[0].timeoutMs <= 2000)
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(f.readStateUpdates().length, 1, mode + ' retried')
+    f.setUpdateMode('ok'); f.setTurnId('turn-2'); frames.length = 0
+    const next = await f.run({ messages: [userMessage('TASK'), assistantMessage('result'), userMessage('NEXT')] })
+    assert.ifError(next.error)
+    assert.deepEqual([next.text, next.finish], ['result', 1], mode + ' next turn')
+    assert.equal(f.readStateUpdates().length, 1, mode + ' next turn')
+    assert.equal(f.calls.filter(x => x.method === 'thread/start').length, 1, mode + ' same thread')
+  }
+  const frames = [readStateReceipt('turn-1', 'rev-1')]
+  const f = fixture({ readStates: frames })
+  f.setTurnId('turn-1')
+  let messages = [userMessage('TASK')]
+  let out = await f.run({ messages })
+  assert.ifError(out.error)
+  assert.deepEqual([out.text, out.finish], ['result', 1])
+  assert.equal(f.readStateUpdates().length, 1)
+  frames.length = 0; f.setTurnId('turn-2')
+  messages = [...messages, assistantMessage('result'), userMessage('NEXT-1')]
+  out = await f.run({ messages })
+  assert.ifError(out.error)
+  assert.deepEqual([out.text, out.finish], ['result', 1])
+  assert.equal(f.readStateUpdates().length, 1, 'a new turn must not reuse the previous revision')
+  frames.push(readStateReceipt('turn-3', 'rev-3')); f.setTurnId('turn-3')
+  messages = [...messages, assistantMessage('result'), userMessage('NEXT-2')]
+  out = await f.run({ messages })
+  assert.ifError(out.error)
+  assert.deepEqual([out.text, out.finish], ['result', 1])
+  const updates = f.readStateUpdates()
+  assert.equal(updates.length, 2)
+  assert.deepEqual(updates.map(x => x.p.expectedRevision), ['rev-1', 'rev-3'])
+  assert.equal(f.calls.filter(x => x.method === 'thread/start').length, 1)
 })
 if (failed) process.exitCode = 1

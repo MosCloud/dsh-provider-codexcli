@@ -127,6 +127,8 @@ import type { CatalogSnapshot, ModelCatalog } from './catalog.ts'
  * frame. Releasing the stream is bounded by the idle budget as well.
  */
 const ABORT_GRACE_MS = 1_000
+/** Bound the optional post-delivery read receipt write; it never retries or delays DSH. */
+const READ_STATE_UPDATE_TIMEOUT_MS = 2_000
 
 /**
  * Default budget between observable Codex events while a turn is open.
@@ -339,6 +341,7 @@ interface TurnExecution {
   readonly bindingKey?: string
   readonly frontier?: { readonly messageCount: number; readonly digest: string }
   readonly sectionGuard?: SectionGuard
+  readonly readStateEligible?: boolean
 }
 
 interface BoundThread {
@@ -1118,6 +1121,8 @@ export class CodexChatAdapter extends LlmAdapter {
       throw new LlmError('codex-cli: session identity is unavailable', 'INVALID_REQUEST')
     }
     const delegated = sessionRole === 'subagent'
+    const readStateEligible = this.profile.builtin && sessionId !== undefined
+      && (sessionRole === 'ordinary' || sessionRole === 'subagent')
     if (this.profile.mode === 'agent' && !delegated) {
       throw new LlmError(
         'codex-cli-agent accepts only DSH subagent sessions; ordinary and sessionless requests are not supported on this route',
@@ -1203,7 +1208,7 @@ export class CodexChatAdapter extends LlmAdapter {
           if (executionRelease === undefined) throw new LlmError('codex-cli: the selected app-server is isolated and cannot accept this turn', 'TRANSPORT')
         }
       }
-      try { yield* this.runTurn(server, dispatch, surface, projected, delegated, sectionGuard) }
+      try { yield* this.runTurn(server, dispatch, surface, projected, delegated, sectionGuard, readStateEligible) }
       finally {
         executionRelease?.()
         if (this.runtime.placementManager !== undefined && sessionId !== undefined && sectionGuard !== undefined) this.runtime.placementManager.releaseAuthority?.(sessionId, sectionGuard)
@@ -1272,6 +1277,7 @@ export class CodexChatAdapter extends LlmAdapter {
     projected: ProjectedChatRequest,
     delegated: boolean,
     sectionGuard?: SectionGuard,
+    readStateEligible = false,
   ): AsyncIterable<StreamChunk> {
     const signal = options.signal
     signal?.throwIfAborted()
@@ -1322,6 +1328,7 @@ export class CodexChatAdapter extends LlmAdapter {
         ...binding === undefined ? {} : { binding, bindingKey: options.sessionId },
         frontier: projected.frontier,
         ...sectionGuard === undefined ? {} : { sectionGuard },
+        readStateEligible,
       })
       turnReturned = true
     } finally {
@@ -1414,6 +1421,13 @@ export class CodexChatAdapter extends LlmAdapter {
      * matched afterwards.
      */
     let activeTurnId: string | undefined
+    /**
+     * The latest read-state receipt observed for this exact thread during this
+     * turn. It is never reused by a later turn and is only consumed after the
+     * matching binding commit succeeds.
+     */
+    const trackReadState = execution.readStateEligible === true
+    let readStateReceipt: { readonly turnId: string; readonly revision: string } | undefined
     /**
      * Set once this turn's outcome is decided. Everything that can arrive afterwards — a
      * second completion, a late delta, a final usage frame — must leave the answer as the
@@ -1588,6 +1602,21 @@ export class CodexChatAdapter extends LlmAdapter {
       // can share one write, and whatever arrives while the turn id is still unknown is
       // buffered rather than dropped.
       unsubscribe = server.onNotification((method, params) => {
+        if (method === 'thread/readState/changed') {
+          if (!trackReadState || params['threadId'] !== threadId) return
+          readStateReceipt = undefined
+          const readState = params['readState']
+          if (typeof readState !== 'object' || readState === null) return
+          const state = readState as Record<string, unknown>
+          const revision = state['revision']
+          const firstUnread = state['firstUnread']
+          if (typeof revision !== 'string' || revision.length === 0) return
+          if (typeof firstUnread !== 'object' || firstUnread === null) return
+          const unread = firstUnread as Record<string, unknown>
+          if (unread['type'] !== 'turn' || typeof unread['turnId'] !== 'string' || unread['turnId'].length === 0) return
+          readStateReceipt = { turnId: unread['turnId'], revision }
+          return
+        }
         if (!belongsToTurn(method, params)) return
         // Only this turn's traffic counts as activity. One child serves every session, and
         // the child also broadcasts frames with no thread at all; either would otherwise
@@ -1806,6 +1835,18 @@ export class CodexChatAdapter extends LlmAdapter {
       current.dirty = false
       current.committed = committed
       this.runtime.sessionCoordinator?.markCommitSucceeded(bindingKey, current.threadId)
+      if (trackReadState && readStateReceipt !== undefined
+        && current.threadId === threadId && readStateReceipt.turnId === turnId) {
+        const receipt = readStateReceipt
+        readStateReceipt = undefined
+        void server.request('thread/readState/update', {
+          threadId,
+          expectedRevision: receipt.revision,
+          operation: { type: 'read' },
+        }, undefined, READ_STATE_UPDATE_TIMEOUT_MS).catch((error: unknown) => {
+          this.logger?.debug?.(`codex-cli: read state sync did not complete: ${error instanceof Error ? error.message : String(error)}`)
+        })
+      }
     }
   }
 

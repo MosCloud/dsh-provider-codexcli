@@ -43,7 +43,8 @@ src/index.ts        Bundle 入口：注册 model route/adapter、解析配置、
                     读取宿主 attachments 服务，并仅为自有路由注册投影前新图检查
 src/adapter.ts      CodexChatAdapter（LlmAdapter）：模型路由、历史快照/摘要、
                     文件策略与 cwd 解析、线程绑定/重建/辅助隔离、turn 流式、取消/超时、usage；
-                    每个普通请求读取一次可选的第三方 profile 注入开关快照；图片在 bindThread
+                    成功提交后按原 revision 异步同步线程已读；每个普通请求读取一次可选的
+                    第三方 profile 注入开关快照；图片在 bindThread
                     实际状态确定后单次准备，readImage 校验字节/媒体类型→去重 image.url，失败/取消不派发
 src/request-projection.ts 无 RPC 的请求投影：system/route/subagent 契约、可选第三方 profile
                     精确过滤、runtime/time 动态分区、输入分类与 TurnEnvironment 文案；用户图文 parts
@@ -171,6 +172,12 @@ DSH Agent loop
   不恢复增量；子会话必须有完成项，空 final 可沿用该项累计文本。失败、取消不发布半截或
   自动重放。首次交付、finish 和消费完毕提交绑定或 placement 前，复核请求开始时的 Session
   引用及当时可确认的开放回合。失效不报成功；若 finish 已交付，则跳过提交。
+- **已读同步**：仅内置 `codex-cli` 的普通主会话与子 Agent，在完整交付答复且绑定提交成功后，
+  使用本线程本轮 `thread/readState/changed` 回执的原始 revision，通过现有连接异步发送一次
+  `thread/readState/update`（2 秒观察超时，不重试）。仅首条未读为本轮时生效；旧未读、手动
+  未读、取消/失败、回合归属失效、提交失败以及辅助、无绑定、侧聊、回溯和自定义路由均不写入。
+  回执不计入生成活动或空闲计时，不改变 DSH 完成通知、结果回传、分组或设置，也不额外读取
+  线程或调用模型。桌面端实际刷新表现需单独验收。
 - **原生活动**：主子共用可选 sink。只用请求开始时确认的 DSH turn；Codex ACK 返回后
   归属仍匹配才以该回合和 Codex 线程/回合 ID 开始采集，不改挂新回合；
   步骤按 itemId 归并，终态不重开。只认单一、明确的 commandActions，按 v1 label 中的

@@ -29,6 +29,7 @@ export const REQUEST_SCHEMAS = Object.freeze({
   'thread/resume': 'ThreadResumeParams',
   'thread/list': 'ThreadListParams',
   'thread/read': 'ThreadReadParams',
+  'thread/readState/update': 'ThreadReadStateUpdateParams',
   'thread/delete': 'ThreadDeleteParams',
   'thread/turns/list': 'ThreadTurnsListParams',
   'thread/section/move': 'ThreadSectionMoveParams',
@@ -46,6 +47,7 @@ export const NOTIFICATION_SCHEMAS = Object.freeze({
   'item/completed': 'ItemCompletedNotification',
   'turn/completed': 'TurnCompletedNotification',
   'thread/tokenUsage/updated': 'ThreadTokenUsageUpdatedNotification',
+  'thread/readState/changed': 'ThreadReadStateChangedNotification',
   error: 'ErrorNotification',
 })
 
@@ -58,6 +60,7 @@ export const RESPONSE_SCHEMAS = Object.freeze({
   'thread/resume': 'ThreadResumeResponse',
   'thread/list': 'ThreadListResponse',
   'thread/read': 'ThreadReadResponse',
+  'thread/readState/update': 'ThreadReadStateUpdateResponse',
   'thread/turns/list': 'ThreadTurnsListResponse',
   'thread/delete': 'ThreadDeleteResponse',
   'turn/start': 'TurnStartResponse',
