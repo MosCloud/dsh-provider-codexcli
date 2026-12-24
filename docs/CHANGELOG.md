@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.3.4 — Personal evaluation build
+
+**For one user switching versions with DSH stopped. This is not a public release.**
+
+- **Use `/codex-cli` from a non-OpenAI main session.** A DeepSeek or other
+  online main model can start a Codex child task with the existing command and
+  dedicated defaults. The main model stays selected.
+- **Keep each command's scope.** `/delegate` still requires an OpenAI (Codex
+  CLI) main session and starts a task under another permitted provider. Other
+  main sessions are rejected before a child is created.
+- **Reject a changed parent without creating a task.** If the main session
+  goes offline or its provider or model changes before the child is created,
+  the command is rejected. Errors no longer describe every failure as an
+  OpenAI-only restriction.
+
 ## 0.3.3 — Personal evaluation build
 
 **For one user switching versions with DSH stopped. This is not a public release.**

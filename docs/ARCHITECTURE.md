@@ -240,10 +240,13 @@ DSH Agent loop
   前构造。服务深度为上限，工具行可用数值 `depthLimit` 收紧，不沿用旧 `maxDepth`。
   旧模块名限定的覆盖即使被 Cordis 跳过也要识别，升级按停旧重启处理。
 - **显式命令**：仅真实内置路由随宿主服务注册 `src/delegation-commands.ts`。
-  Gateway 负责指定会话的命令权限；handler 核对在线普通根、模型和父作用域内的实际工具，
-  通过 `tools.execute` 走宿主审批与策略。`/codex-cli` 复用专用工具；`/delegate` 只走
-  启用显式选模的原生本地 spawn 和获准的其他模型。审批后复核，命令不直连 manager。
-  受理需同时确认 activation、名称解析和本父目录。断连或回执不明不重发。
+  Gateway 负责指定会话的命令权限；handler 记录派发开始时主会话的 `provider` 与 `model`，
+  在预检和创建前核对原 Agent、Session、在线普通根身份及两者未变化，并确认父作用域内的
+  实际工具。两者通过 `tools.execute` 走宿主审批与策略。`/codex-cli` 接受任意提供方的
+  在线普通根主会话，子任务仍走内置 `codex-cli` 专用工具；`/delegate` 只接受 OpenAI
+  （`codex-cli`）主会话，继续走启用显式选模的原生本地 spawn 和获准的其他模型。
+  拒绝文案按命令区分，不把离线或切换的主会话说成只支持 OpenAI。审批后复核，命令不直连
+  manager；受理需同时确认 activation、名称解析和本父目录。断连或回执不明不重发。
 - **任务关联**：`src/delegation-task.ts` 从本 Session 自有事件增量关联命令 ID、
   目录子会话和结构化通知来源；冷恢复重建，无额外持久表。仅内置普通父的输入投影在
   指纹计算前为匹配通知标注原短标题、任务名、事件序号和结算状态，不另发消息。
@@ -280,6 +283,10 @@ DSH Agent loop
   原生 `turn/start.input` 顺序与字节/媒体类型、重复图复用、A→文字→B 续聊、冷恢复复用与失效重建、
   读图失败/取消不推进绑定、投影前排队新图拒绝及辅助请求限制；隔离 DSH Desktop/npm rc.4 宿主与
   真实 Chrome 验证输入框粘贴、原生文件选择、移除、文字追问、纯文本模型提示和子会话发送；
+- `v030-commands-check.mjs`（由 `v020-agent-route-check.mjs` 汇入离线门禁）覆盖非 OpenAI 主会话的
+  `/codex-cli` 默认与显式选型、`/delegate` 与子会话入口拒绝、父模型/提供方变化、未授权和档位负例；
+  本地隔离 Desktop/npm 假父模型 + fake Codex 另验证结果回到原父模型、同一子会话续聊及 OpenAI
+  父原 `/delegate` 路径。该宿主联验是本地验收证据，不是默认 `verify` 步骤；
 - `v024-package-gate-check.mjs` 独立校验实际包与错误变体。`v024-package-host-smoke.mjs`
   另需显式提供 `V024_TGZ`，通过隔离宿主安装该包，核对统一目录、专用工具、续聊与回传；
 - 假/真实 CLI 冒烟、模型策略、会话输入、绑定恢复/持久化、策略应用、RPC deadline；
