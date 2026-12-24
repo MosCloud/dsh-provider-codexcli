@@ -1,0 +1,154 @@
+# Use OpenAI models in DSH
+
+Chat through the Codex CLI on your computer, or keep your current model, such as DeepSeek, and delegate a task to an OpenAI child agent. The plugin uses your signed-in Codex account and quota. You don't need a separate API key.
+
+## Getting started
+
+1. Run `codex login status` in a terminal to check that you're signed in. To delegate Codex tasks, install the [full bundle](https://github.com/MosCloud/dsh-provider-codexcli/blob/main/README.en.md#install).
+2. Open **Settings → Codex CLI**. Check that `codex-cli` says **Registered in this instance**. Click **Fetch available models** and make sure at least one available model is on.
+3. Check the session's working directory and file permissions. At the bottom right of the input box, pick a model under **OpenAI (Codex CLI)**. Try “Explain a Git branch in one sentence.”
+
+To keep your current main model, skip step 3 and enter `/codex-cli Review this branch`.
+
+## Models and conversations
+
+Choose the model and reasoning effort at the bottom right of the input box. `/model` changes only the model. The picker shows your choice for the next request. It can't tell you which model handled an earlier task. In a main session, DSH also tries to save your choice for new sessions. Changes in a child session apply only to that child's follow-ups.
+
+<a id="choosing-a-response-speed"></a>
+
+### Response speed
+
+Use the lightning control in the model menu to choose Standard, Fast or Ultrafast. Select **Follow default** to clear your session override. New child tasks use **Settings → Codex CLI → Default speed**, initially Standard. They don't inherit a parent's override.
+
+Faster speeds may cost more credits. Available speeds depend on the model, account and workspace. If the plugin can't confirm acceleration before sending, it uses Standard for that request, shows a notice and keeps your preference. If the service rejects the request, the plugin won't resend it.
+
+<a id="sending-images"></a>
+
+### Send images
+
+Paste an image or choose **+ → File** in a main session or a child that accepts follow-ups. Send images alone or with text. Multiple images keep their order, including duplicates. PNG, JPG, WebP and GIF are supported, subject to DSH size and count limits.
+
+The model must declare image support. Codex receives the image data validated by DSH. Ordinary files go through as references or notes. Follow-ups on the same thread send only new content. A text-only model can't see past images. Switching back restores only images still available in the current history.
+
+<a id="session-roles-and-native-activity"></a>
+
+### Review progress and results
+
+Click an action while a task runs to see details. The full answer appears when the turn succeeds. To review the steps, expand the elapsed time before the answer, then click the step count. Consecutive successful generic commands share a row. DSH keeps up to 50 steps per turn.
+
+Anyone with session access can see file and directory names in the summaries. Parent paths, arguments and output are omitted.
+
+<a id="dispatching-from-a-codex-main-session"></a>
+<a id="dispatching-from-a-main-session"></a>
+
+## Delegate across models
+
+| Command | Online main session | Child model |
+| --- | --- | --- |
+| `/codex-cli` | Any provider, including DeepSeek | OpenAI |
+| `/delegate` | OpenAI (Codex CLI) | Another permitted provider |
+
+**Use the Codex defaults**
+
+```text
+/codex-cli Review this branch
+```
+
+**Override the model and effort for one task.** This example uses Terra at low effort. Choose an ID from your enabled models.
+
+```text
+/codex-cli --model gpt-6.1-terra --effort low -- Review this branch
+```
+
+The same command also accepts Chinese option names.
+
+```text
+/codex-cli 使用模型 gpt-6.1-terra、推理强度 low -- Review this branch
+```
+
+**To use another provider**, replace both placeholders with the provider and model IDs.
+
+```text
+/delegate --provider PROVIDER_ID --model MODEL_ID -- Review the design independently
+```
+
+Use `--` between options and task text. If the task starts with flags or `使用模型`, use `/codex-cli -- task text` to send it literally. Commands accept text only.
+
+Set a title with `--label "Code review"` or let the plugin use the first nonblank line. Keep sensitive details out of the title since it can enter the main session's context.
+
+### Defaults for Codex tasks
+
+Open **Settings → Codex CLI → Codex delegation**, pick a model and reasoning effort, then click **Save pair**. Once you see **Saved · Active**, new `/codex-cli` and `subagent_codex_local` tasks use that pair. The factory settings are `gpt-6.3-astra` and **Auto**.
+
+- With only `--model`, the task uses that model's default effort, regardless of the parent's choice.
+- With only `--effort`, it uses the dedicated default model. Choose `auto` for that model's default effort.
+- An unavailable model or unsupported effort stops the task before it starts. The plugin won't substitute a model or lower the effort.
+
+### Check the child session
+
+Each accepted command creates a child and keeps your main model unchanged. **An acceptance receipt doesn't mean the task is complete.** Open the child to check progress or follow up. When it finishes, DSH returns the result to the original online parent for its next request. If you disconnect, check the child list before resubmitting. You may have missed the notice.
+
+## Plugin settings
+
+The DSH Owner manages these under **Settings → Codex CLI**. Model switches, default speed and the third-party prompt switch save on click.
+
+<a id="the-model-list"></a>
+
+### Available models
+
+Main and child sessions share one list. **Fetch available models** only refreshes the list. All available models, including future additions, start enabled. After you narrow the list, enable new models manually.
+
+Disabling a model leaves existing selections in place. Switch models or re-enable it before the next request. Keep at least one available model on. Before disabling the dedicated default, save a different pair. If offered **Restore to…**, review the old list before confirming.
+
+### CLI path and prompts
+
+- **codex executable** uses `PATH` when blank. Enter an absolute path and press Enter to save. Wait for tasks to finish first. Changing the path interrupts active requests.
+- **Third-party profile prompt injection** starts off. Enabling it sends recognized third-party instructions to Codex from the next turn and may start a new thread.
+
+### Advanced configuration
+
+A manual override under `llm-codex-cli` in `~/.dsh/profiles/<profile>/cordis.patch.yml` replaces the whole `config`. Include all fields you want to keep.
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `cwd` | Process directory | Working directory outside a session. Sessions use their own directory. |
+| `modelCacheTtlMinutes` | 60 | Model list cache lifetime in minutes |
+| `idleRecycleMinutes` | 60 | Idle minutes before rechecking a thread. History stays on disk. |
+| `maxThreads` | 32 | Limits cached threads only. Saved sessions stay on disk. |
+| `threadSection` | DSH | Codex group name. Leave empty to disable grouping. |
+
+## Permissions and limits
+
+**Codex can run commands and edit files in its own sandbox.** DSH tool approvals and tool logs don't cover these actions. Codex models can't invoke DSH tools on their own. Your conversation, images and content the model reads go to the model provider.
+
+| Session policy | File and network access |
+| --- | --- |
+| `read-only` | Read files only. No network. |
+| `workspace-write` | Write in the session directory, `/tmp` and the process's `$TMPDIR`. No network. |
+| `danger-full-access` | Read and write any file the process can access, including credentials. |
+
+Directory and permission changes apply to the next request. **Stopping a task or losing the reply won't undo completed actions.** Check your working directory and pending messages before retrying.
+
+<a id="where-these-threads-show-up-in-the-codex-app"></a>
+
+### History and follow-ups
+
+After a restart, the plugin tries to resume the same Codex thread. If it can't verify the thread, or you edit or compact history, it may resend the current history. The next reply may take longer. Avoid continuing the same thread in two clients at once.
+
+In the Codex app, saved threads usually appear under **DSH**. Replaced threads may move to **DSH · 历史**. Grouping doesn't archive a thread. Deleting a DSH session leaves its Codex records intact.
+
+## Troubleshooting
+
+**No models or disabled switches?** If the terminal finds Codex but DSH doesn't, enter the full path from `which codex` under **codex executable**. Reload DSH for **Pending reload**. For **Not registered**, check the reason shown. Fetch the list again if it's incomplete or stale.
+
+**Can't send an image?** DSH keeps the draft if the model only accepts text. Switch to a model with image support. If any pending image is unreadable or fails validation, the entire turn stays unsent. Remove or re-add the image and try again.
+
+**Command rejected?** Check that the main session is online and the model and effort are allowed. Installing only the provider leaves out the tool and preset required by `/codex-cli`. `/delegate` also needs local delegation and model selection. Approval, depth and concurrency limits apply. DSH 0.3.0-rc.5 can't handle commands that need approval while the session is idle.
+
+<a id="route-configuration-upgrade"></a>
+
+### Upgrade or roll back
+
+Version 0.3.4 is a personal evaluation build for one user switching versions with DSH stopped. Let tasks finish, close old pages and quit all DSH instances sharing the profile. Back up the plugin and configuration together. Don't mix versions.
+
+Keep your settings when upgrading from 0.3.3. For earlier versions, check custom routes, disabled entries and tool overrides. Rename any custom route using the built-in ID. After restarting, check registration, enabled models and delegation defaults. To roll back, restore the old plugin and its matching settings together.

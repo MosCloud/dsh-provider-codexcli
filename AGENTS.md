@@ -57,7 +57,7 @@ npm run upgrade:check      # 静态审计 + 真实握手；不带 --live 不跑�
 4. **升级 CLI 先审计**：按 `docs/CODEX-UPGRADE.md` 的 `audit → review → promote` 流程走；
    不凭记忆猜协议字段，不自行 OAuth、token 刷新或调用真实模型。
 5. **文档要分层**：
-   - 当前安装/使用：`README.md`、`README.en.md`、`docs/DETAIL.md`；
+   - 当前安装/使用：`README.md`、`README.en.md`、`docs/DETAIL.md`、`docs/DETAIL_EN.md`；
    - 当前架构：`docs/ARCHITECTURE.md`；
    - 维护经验与常见反模式：`docs/MAINTAINER-GUIDE.md`；
    - 当前计划：`docs/ROADMAP.md`（只写高层计划）；
@@ -92,7 +92,7 @@ npm run upgrade:check      # 静态审计 + 真实握手；不带 --live 不跑�
 
 ## 文档/实现同步检查
 
-- 行为或限制变化：更新 `docs/DETAIL.md`、`docs/CHANGELOG.md`、`docs/FIX-LOG.md` 和对应测试；
+- 行为或限制变化：更新 `docs/DETAIL.md`、`docs/DETAIL_EN.md`、`docs/CHANGELOG.md`、`docs/FIX-LOG.md` 和对应测试；
 - verify 步骤数变化：更新 `README.md`、`README.en.md` 中的说明；
 - 文档搬家：同步 `README*`、`package.json` 的 `files`、`scripts/verify.mjs` 及历史引用；
 - 代码或测试变更提交前至少：`npm run typecheck`、受影响离线探针通过、`git diff --check`、

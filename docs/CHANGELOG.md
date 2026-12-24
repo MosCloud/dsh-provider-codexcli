@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The plugin guide now follows the DSH interface language. Both Chinese and English editions include command examples, settings and troubleshooting.
+
 ## 0.3.4 — Personal evaluation build
 
 **For one user switching versions with DSH stopped. This is not a public release.**
@@ -50,7 +54,7 @@
 - Follow Codex CLI actions in the conversation, next to DSH's running
   status. Review steps before the answer, not below it. Answers still
   appear all at once after a successful turn.
-- [Step summaries](DETAIL.md#session-roles-and-native-activity) can now
+- [Step summaries](DETAIL_EN.md#session-roles-and-native-activity) can now
   store and show file and directory names without their parent paths.
   Long runs keep up to 50 steps, prioritizing active and recent ones.
   Scroll up to review the list. Older records are unchanged.
@@ -68,7 +72,7 @@
 
 **For one user switching versions with DSH stopped. This is not a public release.**
 
-- **Choose a [response speed](DETAIL.md#choosing-a-response-speed).** Start
+- **Choose a [response speed](DETAIL_EN.md#choosing-a-response-speed).** Start
   on Standard or set a profile default in **Settings → Codex CLI**. A new
   child follows that default, not the parent's override.
 - **Change just one session.** Click the lightning row in its model menu.
@@ -81,7 +85,7 @@
   while acceleration is unavailable.
 - **Fixed a stale speed indicator.** Returning to the window as a request
   ends no longer leaves the wrong lightning mark or fallback notice.
-- **[Upgrading from 0.3.0](DETAIL.md#route-configuration-upgrade)?** Close old
+- **[Upgrading from 0.3.0](DETAIL_EN.md#route-configuration-upgrade)?** Close old
   pages and stop DSH before replacing the plugin. Keep the same route.
   Version 0.3.0 ignores saved speeds if you roll back.
 
@@ -100,7 +104,7 @@
 - **Delegate without switching your main model.** In a Codex main session, type
   `/codex-cli` for a Codex task or `/delegate` for another authorized provider.
   DSH checks tool permissions and approvals. The parent receives the task title with
-  matched replies. These are [commands you enter](DETAIL.md#dispatching-from-a-codex-main-session);
+  matched replies. These are [commands you enter](DETAIL_EN.md#dispatching-from-a-codex-main-session);
   Codex itself still can't call DSH tools.
 - **See progress while you wait.** Main and child sessions show elapsed time and
   concurrent steps above the input. If you steer a running turn, the summary follows
@@ -119,7 +123,7 @@
 
 **Don't run both versions together.** An old Owner page can reconnect and change
 the shared model list. This still blocks public release (33B / 8R-C2).
-See [which custom settings need attention](DETAIL.md#route-configuration-upgrade).
+See [which custom settings need attention](DETAIL_EN.md#route-configuration-upgrade).
 
 ### Other changes in 0.3.0
 

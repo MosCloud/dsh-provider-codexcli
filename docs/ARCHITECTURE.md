@@ -26,7 +26,7 @@
   agent 处理，显式冲突则拒绝；只使用宿主已求值配置，不重执行 `!!js`。
 
 插件的公开/随包文件名包括 `cordis.patch.yml`、`locale/*.json`、`icon.svg`、
-`client.js`、`lib/`、`docs/DETAIL.md`、`docs/CHANGELOG.md` 以及中英文 README。
+`client.js`、`lib/`、`docs/DETAIL.md`、`docs/DETAIL_EN.md`、`docs/CHANGELOG.md` 以及中英文 README。
 
 ## 2. 模块职责
 
@@ -309,7 +309,7 @@ DSH Agent loop
 
 ## 6. 文档层级
 
-- 当前安装/使用：[README.md](../README.md)、[README.en.md](../README.en.md)、[DETAIL.md](DETAIL.md)
+- 当前安装/使用：[README.md](../README.md)、[README.en.md](../README.en.md)、[DETAIL.md](DETAIL.md)、[DETAIL_EN.md](DETAIL_EN.md)
 - 当前架构：本文件
 - 维护经验与常见反模式：[MAINTAINER-GUIDE.md](MAINTAINER-GUIDE.md)
 - 高层计划：[ROADMAP.md](ROADMAP.md)

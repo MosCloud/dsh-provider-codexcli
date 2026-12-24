@@ -61,7 +61,7 @@ const digestLines = now => DIGEST_TARGETS.map(file => `${file.padEnd(42)} ${Stri
 
 function runRemovedSweep() {
   const REMOVED_NAMES = ['preferredEffort', 'holdSettleMs', 'hiddenModels', 'knownModels', 'syncLeftOpen']
-  const SWEEP_TARGETS = ['client.js', 'cordis.patch.yml', 'src', 'probe/scripts', 'docs/DETAIL.md']
+  const SWEEP_TARGETS = ['client.js', 'cordis.patch.yml', 'src', 'probe/scripts', 'docs/DETAIL.md', 'docs/DETAIL_EN.md']
   const hits = []
   const walk = target => {
     const resolved = join(root, target)

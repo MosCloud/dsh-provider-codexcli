@@ -32,6 +32,7 @@
     "cordis.patch.yml",
     "locale/*.json",
     "docs/DETAIL.md",
+    "docs/DETAIL_EN.md",
     "docs/CHANGELOG.md",
     "README.md",
     "README.en.md",

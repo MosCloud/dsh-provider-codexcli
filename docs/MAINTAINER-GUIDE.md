@@ -73,8 +73,9 @@
   provider `token_count`，不能把 DSH 面板当实际请求。
   - DSH 内置 `token-meter` 是系统组件（`@deepseek-ai/dsh-token-meter`），按原始 DSH session
     surface/header 做启发式估算，其中包含 adapter 实际未发送的 DSH 工具/skill-catalog；历史
-    Terra 样本曾显示 16.8K system / 21.1K tools / 3.4K skill（见
-    [`DETAIL.md`](DETAIL.md) 的历史测量说明）。
+    2026-12-17 引入第三方开关前，Terra low 子会话面板估算为 16.8K system / 21.1K tools /
+    3.4K skill。实发 `baseInstructions` 为 47,582 B，Codex 报告冷、热输入分别为 22,368 和
+    22,493 tokens，含其自身指令、工具与线程历史。该样本不能代表当前默认配置。
   - `v0.1.4` 默认 OFF 的 Terra 子代理实测（2026-12-17）：DSH 投影后 `baseInstructions` 仅
     **2,804 B**，第三方七段均不在实际 base；整次 cold `inputTokens` 为 **12,408**（provider
     实测）。同一可见请求约 52 KB 中，Codex 原生工具定义约 **57% 可见字节**、Codex native
@@ -229,7 +230,7 @@
 
 ## 5. 文档、发布与协作
 
-- 当前使用/限制：`README*`、`docs/DETAIL.md`；架构：`docs/ARCHITECTURE.md`；高层路线：
+- 当前使用/限制：`README*`、`docs/DETAIL.md`、`docs/DETAIL_EN.md`；架构：`docs/ARCHITECTURE.md`；高层路线：
   `docs/ROADMAP.md`；版本/修复账本：`docs/CHANGELOG.md`、`docs/FIX-LOG.md`。详细版本设计与
   工作清单只留仓库外，不提交长篇 STATUS/计划到公开仓库。
 - 文档改动必须与实际行为同提交节奏：行为/默认值/限制/设置字段变化同步更新 README 双语、

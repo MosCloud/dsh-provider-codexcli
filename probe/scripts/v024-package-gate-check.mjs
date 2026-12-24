@@ -47,6 +47,8 @@ try {
     ['single locale zh detail removed', 'locale-detail', f => { const x = JSON.parse(f.get('locale/zh.json')); delete x.meta.detail; f.set('locale/zh.json', JSON.stringify(x)) }],
     ['locale zh wrong existing detail target', 'locale-detail', f => { const x = JSON.parse(f.get('locale/zh.json')); x.meta.detail = 'docs/OTHER.md'; f.set('locale/zh.json', JSON.stringify(x)) }],
     ['blank locale title', 'locale-title', f => { const x = JSON.parse(f.get('locale/en.json')); x.meta.title = ' '; f.set('locale/en.json', JSON.stringify(x)) }],
+    ['English locale points to Chinese guide', 'locale-detail', f => { const x = JSON.parse(f.get('locale/en.json')); x.meta.detail = 'docs/DETAIL.md'; f.set('locale/en.json', JSON.stringify(x)) }],
+    ['blank DETAIL_EN', 'empty-file', f => f.set('docs/DETAIL_EN.md', '   ')],
     ['blank DETAIL', 'empty-file', f => f.set('docs/DETAIL.md', '   ')],
     ['extra stale.js', 'forbidden-shipping', f => f.set('stale.js', 'x')],
     ['extra nested lib/sub/stale.js', 'lib-unexpected', f => f.set('lib/sub/stale.js', 'export {}')],

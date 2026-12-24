@@ -15,16 +15,18 @@ export const DECLARED_CONTRACT = Object.freeze({
     './client': './client.js',
   }),
   patch: './cordis.patch.yml',
-  localeFiles: Object.freeze(['locale/en.json', 'locale/zh.json']),
-  detailPath: 'docs/DETAIL.md',
+  localeDetails: Object.freeze({
+    'locale/en.json': 'docs/DETAIL_EN.md',
+    'locale/zh.json': 'docs/DETAIL.md',
+  }),
   fixedFiles: Object.freeze([
     'client.js', 'cordis.patch.yml', 'icon.svg', 'package.json',
     'locale/en.json', 'locale/zh.json', 'README.md', 'README.en.md',
-    'docs/DETAIL.md', 'docs/CHANGELOG.md',
+    'docs/DETAIL.md', 'docs/DETAIL_EN.md', 'docs/CHANGELOG.md',
   ]),
   removedCommands: Object.freeze(['purge-probe-threads', 'file-existing-threads']),
   requiredRuntimeDeps: Object.freeze(['lib/index.js', 'lib/appserver.js', 'lib/agent-answer.js']),
-  forbiddenShipping: Object.freeze([/^docs\/(?!DETAIL\.md$|CHANGELOG\.md$)/, /^probe\//, /^scripts\//, /^stale\.js$/, /^docs\/stale\.js$/]),
+  forbiddenShipping: Object.freeze([/^docs\/(?!DETAIL(?:_EN)?\.md$|CHANGELOG\.md$)/, /^probe\//, /^scripts\//, /^stale\.js$/, /^docs\/stale\.js$/]),
 })
 
 function collectFiles(root, prefix = '') {
@@ -94,7 +96,7 @@ export function checkPackedFiles({ files, expected, expectedVersion }) {
     if (['README.md', 'README.en.md', 'LICENSE', 'LICENSE.md', 'LICENCE', 'LICENCE.md'].includes(path)) continue
     fail('unlisted-shipping', path)
   }
-  for (const path of ['client.js', 'cordis.patch.yml', 'icon.svg', 'package.json', 'README.md', 'README.en.md', 'docs/DETAIL.md', 'docs/CHANGELOG.md', ...expected.localeFiles]) {
+  for (const path of expected.fixedPaths) {
     if (map.has(path) && !nonBlank(readText(map, path))) fail('empty-file', path)
   }
 
@@ -124,11 +126,11 @@ export function checkPackedFiles({ files, expected, expectedVersion }) {
       if (pkg.scripts !== undefined && Object.hasOwn(pkg.scripts, removed)) fail('removed-command', removed)
     }
   }
-  for (const localePath of expected.localeFiles) {
+  for (const [localePath, detailPath] of Object.entries(expected.localeDetails)) {
     let locale
     try { locale = JSON.parse(readText(map, localePath) ?? '') } catch { fail('locale-invalid', localePath); continue }
     if (!nonBlank(locale?.meta?.title)) fail('locale-title', localePath)
-    if (locale?.meta?.detail !== expected.detailPath) fail('locale-detail', `${localePath}: ${String(locale?.meta?.detail)}`)
+    if (locale?.meta?.detail !== detailPath) fail('locale-detail', `${localePath}: ${String(locale?.meta?.detail)}`)
   }
   // Relative import/re-export closure via TypeScript AST (comments never count;
   // static imports/re-exports and literal dynamic imports are collected).

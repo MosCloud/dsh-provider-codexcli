@@ -10,7 +10,7 @@
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | 当前真实代码架构、模块职责、请求/线程/权限边界 | **当前架构的入口** |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | 新人贡献入口：依赖矩阵、无账号离线复现、构建/检查/交付 | 当前流程页面 |
 | [`MAINTAINER-GUIDE.md`](MAINTAINER-GUIDE.md) | 工程经验、维护原则与常见反模式 | 当前维护实践，供后续开发参考 |
-| [`DETAIL.md`](DETAIL.md) | DSH 插件详情页，含命令、模型设置、路由注册状态和使用限制 | 随安装包发布 |
+| [`DETAIL.md`](DETAIL.md) / [`DETAIL_EN.md`](DETAIL_EN.md) | DSH 中英文插件详情页，含命令、模型设置、路由注册状态和使用限制 | 随安装包发布 |
 | [`ROADMAP.md`](ROADMAP.md) | 公开的高层计划 | 只放高层目标；不写详细设计或内部状态 |
 | [`KNOWN-ISSUES.md`](KNOWN-ISSUES.md) | 已定位但暂缓处理的公开遗留问题、根因与候选方案 | 不代表修复承诺；处理前复核 |
 | [`CHANGELOG.md`](CHANGELOG.md) | 版本变化 | 随发布更新 |
@@ -37,7 +37,7 @@
 
 1. 新增/更新文档前先确定它属于“当前使用”“当前架构”“当前操作”“验证记录”还是“历史证据”；
    历史文档只追加归档说明，不在其中继续写新路线。
-2. 源码职责变更同步 `ARCHITECTURE.md`；外部行为/限制变更同步 `DETAIL.md`、`CHANGELOG.md`、
+2. 源码职责变更同步 `ARCHITECTURE.md`；外部行为/限制变更同步 `DETAIL.md`、`DETAIL_EN.md`、`CHANGELOG.md`、
    `FIX-LOG.md` 和测试。
 3. 文档搬家需同时检查 README/AGENTS 链接、`package.json` 的 `files` 白名单、
    `scripts/verify.mjs` 的 docs 扫描与包形态检查。

@@ -2,6 +2,6 @@
   "meta": {
     "title": "OpenAI models via codex CLI",
     "description": "Adds an OpenAI model route that runs through the locally signed-in codex CLI instead of a separate OAuth sign-in. Requests leave through the CLI, so no new login state is created.",
-    "detail": "docs/DETAIL.md"
+    "detail": "docs/DETAIL_EN.md"
   }
 }

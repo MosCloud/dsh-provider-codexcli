@@ -73,8 +73,10 @@ try {
   const zh = JSON.parse(readFileSync(join(installedPkg, 'locale/zh.json'), 'utf8'))
   const en = JSON.parse(readFileSync(join(installedPkg, 'locale/en.json'), 'utf8'))
   check(zh?.meta?.title === '通过 codex CLI 使用 OpenAI 模型' && en?.meta?.title === 'OpenAI models via codex CLI'
-    && zh?.meta?.detail === 'docs/DETAIL.md' && en?.meta?.detail === 'docs/DETAIL.md' && readFileSync(join(installedPkg, 'docs/DETAIL.md'), 'utf8').trim().length > 0,
-  'installed bilingual metadata carries real titles and the shipped non-empty detail path')
+    && zh?.meta?.detail === 'docs/DETAIL.md' && en?.meta?.detail === 'docs/DETAIL_EN.md'
+    && readFileSync(join(installedPkg, zh.meta.detail), 'utf8').includes('## 开始使用')
+    && readFileSync(join(installedPkg, en.meta.detail), 'utf8').includes('## Getting started'),
+  'installed locale metadata selects the Chinese and English plugin guides')
 
   const run = (overlay, task, envExtra, homeOverride = dshHome) => {
     const file = join(tmp, `overlay-${task.replace(/[^a-z0-9]+/gi, '-')}.yml`)
