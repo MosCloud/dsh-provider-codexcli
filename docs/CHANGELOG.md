@@ -1,7 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.3.5 — Personal evaluation build
 
+**For one user switching versions with DSH stopped. This is not a public release.**
+
+- After DSH receives the complete answer from an OpenAI main session or child agent, the plugin tries to mark the matching Codex thread as read while keeping DSH's completion notice. Earlier unread messages or messages marked unread manually stay unread. Blue dots and badges in the ChatGPT / Codex desktop app may take a while to refresh.
 - The plugin guide now follows the DSH interface language. Both Chinese and English editions include command examples, settings and troubleshooting.
 
 ## 0.3.4 — Personal evaluation build

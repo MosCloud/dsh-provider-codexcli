@@ -65,6 +65,9 @@ export function runProtocolChecks(validator, { codexVersion }) {
   valid('thread/read request', validator.validateRequest('thread/read', {
     threadId: 'thread-1', includeTurns: false,
   }))
+  valid('thread/readState/update request', validator.validateRequest('thread/readState/update', {
+    threadId: 'thread-1', expectedRevision: 'rev-1', operation: { type: 'read' },
+  }))
   valid('thread/turns/list request', validator.validateRequest('thread/turns/list', {
     threadId: 'thread-1', limit: 1, sortDirection: 'desc',
   }))
@@ -120,6 +123,9 @@ export function runProtocolChecks(validator, { codexVersion }) {
   valid('thread/read response', validator.validateResponse('thread/read', {
     thread: { ...listThread, status: { type: 'active', activeFlags: [] }, ephemeral: true },
   }))
+  valid('thread/readState/update response', validator.validateResponse('thread/readState/update', {
+    readState: { firstUnread: null, revision: 'rev-2' },
+  }))
   valid('turn/start response', validator.validateResponse('turn/start', {
     turn: { id: 'turn-1', status: 'inProgress', items: [] },
   }))
@@ -173,6 +179,14 @@ export function runProtocolChecks(validator, { codexVersion }) {
   }))
   valid('error notification', validator.validateNotification('error', {
     threadId: 'thread-1', turnId: 'turn-1', willRetry: false, error: { message: 'upstream said no' },
+  }))
+  valid('read state notification', validator.validateNotification('thread/readState/changed', {
+    threadId: 'thread-1',
+    readState: { firstUnread: { type: 'turn', turnId: 'turn-1' }, revision: 'rev-1' },
+  }))
+  valid('manual unread notification', validator.validateNotification('thread/readState/changed', {
+    threadId: 'thread-1',
+    readState: { firstUnread: { type: 'threadStart' }, revision: 'rev-2' },
   }))
 
   // Sandbox policies the route emits.
@@ -266,6 +280,18 @@ export function runProtocolChecks(validator, { codexVersion }) {
     validator.validateNotification('error', {
       threadId: 'thread-1', turnId: 'turn-1', error: { message: 'x' },
     }), /willRetry/)
+  invalid('read state update without expectedRevision is rejected',
+    validator.validateRequest('thread/readState/update', {
+      threadId: 'thread-1', operation: { type: 'read' },
+    }), /required property 'expectedRevision'/)
+  invalid('read state update with an unknown operation is rejected',
+    validator.validateRequest('thread/readState/update', {
+      threadId: 'thread-1', expectedRevision: 'rev-1', operation: { type: 'delete' },
+    }), /operation/)
+  invalid('read state notification without revision is rejected',
+    validator.validateNotification('thread/readState/changed', {
+      threadId: 'thread-1', readState: { firstUnread: { type: 'turn', turnId: 'turn-1' } },
+    }), /required property 'revision'/)
 
   return results
 }
