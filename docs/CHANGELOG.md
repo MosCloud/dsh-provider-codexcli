@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.10 — Personal evaluation build
+
+**This is a personal evaluation build, not a public release. The first public release is still planned for 0.4.0.**
+
+- Adds a standalone updater for official `MosCloud/dsh-provider-codexcli` GitHub Releases. It uses only Node built-ins, needs no GitHub login and contacts GitHub only while it runs. `check` reports the latest release or an exact `--version`; `download` verifies the exact package against `SHA256SUMS` and its digest before saving it to a stable versioned path. A matching local package is reused; a different file is never overwritten. Install only when a `Path:` is printed. With no official release it reports `NO_RELEASE`.
+- Release preparation uses the verified candidate tarball and reads package metadata, release notes and the updater from the candidate commit. It produces the versioned package, release notes, `SHA256SUMS` and the single-file updater, then prints a draft command for explicit approval and manual review. It doesn't create a release or write remotely.
+- DSH's native plugin page is the install path: **Plugins → Add plugin dropdown → Install a third-party plugin**, with the versioned package's absolute path. An existing local package doesn't have a separate check-update button. On personal Desktop, quit Desktop and use the stopped `dsh plugin --profile desktop add … --offline` command to switch or roll back. In an isolated DSH 0.3.0-rc.5 Web profile with HMR, switching and rollback through the plugin page worked without a restart and kept existing settings; follow any refusal or restart prompt.
+- Existing delegation, permissions, speed, thread and image behavior is unchanged. Mixed-version writes remain a public-release blocker.
+
 ## 0.3.9 — Personal evaluation build
 
 **For one user switching versions with DSH stopped. This is not a public release.**

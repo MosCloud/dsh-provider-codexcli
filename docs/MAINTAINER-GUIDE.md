@@ -258,6 +258,25 @@
 - 当前使用/限制：`README*`、`docs/DETAIL.md`、`docs/DETAIL_EN.md`；架构：`docs/ARCHITECTURE.md`；高层路线：
   `docs/ROADMAP.md`；版本/修复账本：`docs/CHANGELOG.md`、`docs/FIX-LOG.md`。详细版本设计与
   工作清单只留仓库外，不提交长篇 STATUS/计划到公开仓库。
+- **发布整理只用已核验的同一候选。** `npm run release:prepare -- --candidate-dir DIR --output-dir NEW_DIR`
+  核对 `candidate.json` 的成功状态、版本、候选 SHA、包文件名/大小/实际摘要；`package.json`、
+  `docs/CHANGELOG.md` 和更新工具从候选 SHA 用 `git show` 读取，不读工作区，避免 A 包混入 B 说明。
+  只整理固定四文件（版本化 tgz、`RELEASE_NOTES.md`、`dsh-provider-codexcli-update.mjs`、`SHA256SUMS`）
+  并打印带 `--target <候选 SHA>`、`--notes-file`、`--draft` 的 `gh release create` 命令；工具不执行
+  远端写，不加 CI 自动发布，草稿须经明确批准、人工复核后再单独发布。
+- **单文件更新工具不进入运行时。** `scripts/dsh-provider-codexcli-update.mjs` 只用 Node 内置
+  `parseArgs`/`fetch`，固定 `MosCloud/dsh-provider-codexcli` 正式 Release；`check` 在无正式版时
+  返回 `NO_RELEASE`，`download` 核对 `SHA256SUMS` 与摘要后才写稳定版本化路径；只有打印 `Path:`
+  时才可安装。已有同包按本地摘要复用且不下载 tgz；不同文件不覆盖；不常驻请求、不手改 profile
+  或锁文件。安装/回退由 DSH 原生入口完成。首次安装和实测的 Web 换版入口是 **插件 → 添加插件
+  下拉菜单 → 安装第三方插件**（英文 Add plugin → Install a third-party plugin），粘贴另一个
+  版本的 tgz 绝对路径；已有本地包没有单独的“检查更新”按钮，不要自动卸载，页面拒绝或提示重启时
+  按提示处理。
+- **热换只按实测范围表述。** 0.3.10 只在隔离的 DSH 0.3.0-rc.5 Web profile（启用 HMR、无并发任务
+  和其他旧页面）实测 0.3.9↔0.3.10 原生插件页切换无需重启、设置保留。个人 Desktop 退出后不能
+  操作插件页，停机换版直接给 `dsh plugin --profile desktop add … --offline`，再启动；不能推广到
+  其他版本或环境。0.3.10 仍是个人体验版，首个公开版计划 0.4.0；混版写入风险仍是独立发布阻塞项，
+  不因页面换版通过而关闭。
 - 文档改动必须与实际行为同提交节奏：行为/默认值/限制/设置字段变化同步更新 README 双语、
   DETAIL、CHANGELOG、FIX-LOG、必要 ARCHITECTURE/AGENTS/ROADMAP。不要留下“计划提供”“v0.1.x
   仍保留”之类的过期表述。

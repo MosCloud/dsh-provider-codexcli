@@ -105,7 +105,12 @@ cordis.patch.yml    默认 codex-cli、codex-agent 预设（native registry allo
                     subagent_codex_local（inject agentPresets + codexCliBuiltin）
 ```
 
-`scripts/`、`probe/`、`compat/` 属于开发/验证基础设施，详见 §5。
+`scripts/`、`probe/`、`compat/` 属于开发/验证基础设施，详见 §5。发布与升级工具也在开发侧，
+不进入随包文件：`scripts/prepare-release.mjs` 只从已核验候选 tgz 和候选提交（`git show` 读取
+`package.json`、`docs/CHANGELOG.md`、单文件工具）整理固定资产与 `SHA256SUMS`，只打印 GitHub
+草稿命令；`scripts/dsh-provider-codexcli-update.mjs` 是仅用 Node 内置模块的单文件用户工具，
+固定查询正式 GitHub Release、核对清单和摘要、复用本地相同包且不覆盖不同旧包。插件运行时
+不新增更新器、常驻请求或管理页面；安装、换版和回退仍由 DSH 插件页或 CLI 完成。
 
 ## 3. 请求与线程生命周期
 
@@ -363,6 +368,10 @@ DSH Agent loop
   父原 `/delegate` 路径。该宿主联验是本地验收证据，不是默认 `verify` 步骤；
 - `v024-package-gate-check.mjs` 独立校验实际包与错误变体。`v024-package-host-smoke.mjs`
   另需显式提供 `V024_TGZ`，通过隔离宿主安装该包，核对统一目录、专用工具、续聊与回传；
+- `v0310-release-update-check.mjs` 由 `package-shape` 步骤用同一实际打包产物执行：在临时提交
+  和离线 `fetch` 桩上验证候选整理不混入脏工作区、清单/摘要/草稿命令、更新工具的检查、下载、
+  本地复用与错误拒绝；真实打包段读取当前 `package.json` 版本，`0.3.9 < 0.3.10` 数值比较保留
+  独立固定断言。测试资产不随包；
 - 假/真实 CLI 冒烟、模型策略、会话输入、绑定恢复/持久化、策略应用、RPC deadline；
 - 4b 调度探针 `v024-verify-schedule-check.mjs`：参数/授权矩阵、分层调度、注入 runner 模拟成功/失败/超时/信号/缺前置与 live 预检 BLOCKED（65 项）。
 - 客户端渲染烟测、设置页实时检查、安装包形态、fixture 摘要。

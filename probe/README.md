@@ -105,6 +105,8 @@ The unified routing, dedicated delegation and command checks in `v030-unified-ch
 offline `agent-route` probe. They run in the same process, not as a new verify step.
 The OpenAI main-session delegation checks in `v038-delegation-call-check.mjs` (which imports
 `v038-delegation-dispatch-check.mjs`) are likewise run only through the `agent-route` probe.
+The release staging and updater checks in `v0310-release-update-check.mjs` are called by the
+offline `package-shape` step and do not add a separate schedule entry.
 
 <!-- probe-index:start (generated from scripts/lib/verify-plan.mjs; manual refresh: node scripts/check-probe-index.mjs --write) -->
 ## 探针索引（单源生成）
@@ -229,7 +231,7 @@ The OpenAI main-session delegation checks in `v038-delegation-call-check.mjs` (w
 - `v030-unified-check.mjs`
 - `v031-speed-check.mjs`
 
-### 历史快照/其他非默认辅助（共 54 个；保留取证用途，不接入默认 verify）
+### 历史快照/其他非默认辅助（共 55 个；保留取证用途，不接入默认 verify）
 
 - `00-framing-probe.mjs`
 - `10-appserver-turn.mjs`
@@ -283,6 +285,7 @@ The OpenAI main-session delegation checks in `v038-delegation-call-check.mjs` (w
 - `i3-resume-settings-check.mjs`
 - `i4-turn-policy-check.mjs`
 - `i5-adapter-switch-check.mjs`
+- `v0310-release-update-check.mjs`
 - `v038-delegation-call-check.mjs`
 - `v038-delegation-dispatch-check.mjs`
 
