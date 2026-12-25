@@ -221,6 +221,11 @@ async function mount(options = {}) {
   plugin.apply(ctx)
   const props = registration.meta.inject()
   if (options.readCatalog !== undefined) props.readCatalog = options.readCatalog
+  props.modelScope = options.modelScope === null ? undefined : options.modelScope ?? {
+    async save(request) {
+      return settings.mutate(NS, [{ op: 'set', path: ['models'], value: request.models }], request.revision)
+    },
+  }
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = createRoot(container)

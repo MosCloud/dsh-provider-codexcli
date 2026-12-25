@@ -159,6 +159,7 @@ export async function runReleaseUpdateChecks({ root = ROOT, result, workDir, log
   const code = await tool.runCli(['download', '--current', previous, '--output', outCli], { fetchImpl, log: line => cliLines.push(line), error: line => errors.push(line) })
   const text = cliLines.join('\n')
   check(code === 0 && text.includes('DOWNLOADED') && text.includes(`Path: ${join(outCli, 'dsh-provider-codexcli', version, tgzName)}`) && text.includes('Plugins → Add plugin dropdown → Install a third-party plugin') && text.includes('dsh plugin --profile desktop add') && text.includes('Replace desktop with the actual profile name') && text.includes('restart notice') && !text.includes('<profile>') && errors.length === 0, 'download CLI prints the observed DSH entry, executable desktop-profile example and restart/refusal prompt')
+  check(text.includes('Before updating, wait for all main sessions, child tasks and result delivery to finish') && text.includes('back up the old package and configuration first') && text.includes('Web, while all tasks are idle') && text.includes('quit DSH completely') && text.includes('--profile web'), 'download CLI prompts waiting, backup, idle Web plugin page and closed Desktop command before install')
 
   const newer = await tool.downloadUpdate({ current: version, outputRoot: join(workDir, 'no-newer'), fetchImpl })
   check(newer.status === 'up-to-date' && newer.downloaded === false && newer.path === null && !existsSync(join(workDir, 'no-newer')), 'download does not create a package when already current')

@@ -1,4 +1,27 @@
 #!/usr/bin/env node
+/*
+MIT License
+
+Copyright (c) 2026 MosCloud
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+*/
 /** Standalone updater for official MosCloud/dsh-provider-codexcli GitHub Releases. */
 import { createHash, randomBytes } from 'node:crypto'
 import { linkSync, lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs'
@@ -37,9 +60,10 @@ function shellQuote(value) {
 
 export function installLines(path) {
   return [
-    'Install with DSH (preferred): open Plugins → Add plugin dropdown → Install a third-party plugin, then enter the absolute package path above.',
-    `With DSH stopped: dsh plugin --profile desktop add ${shellQuote(path)} --offline`,
-    'Replace desktop with the actual profile name. If DSH refuses the package or shows a restart notice, follow that prompt.',
+    'Before updating, wait for all main sessions, child tasks and result delivery to finish; back up the old package and configuration first.',
+    'Web, while all tasks are idle and no old pages remain open: open Plugins → Add plugin dropdown → Install a third-party plugin, enter the absolute package path above, then choose Install → Enable now. If DSH refuses the package or shows a restart notice, follow that prompt.',
+    `Desktop: quit DSH completely, then run: dsh plugin --profile desktop add ${shellQuote(path)} --offline`,
+    'For a Web profile, use --profile web (or the Plugins page above). Replace desktop with the actual profile name when using another profile.',
   ]
 }
 

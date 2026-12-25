@@ -1,51 +1,72 @@
 # Use OpenAI models in DSH
 
-Chat through the Codex CLI on your computer, or keep your current model, such as DeepSeek, and delegate a task to an OpenAI child agent. An online OpenAI (Codex CLI) ordinary main session can also ask the main agent for a new DSH child task in natural language, or look up and continue a direct child task in that main session. The plugin uses your signed-in Codex account and quota. You don't need a separate API key.
+Chat directly through the Codex CLI already signed in on this computer, or keep a DeepSeek or other main model and delegate work to OpenAI child agents. An online OpenAI (Codex CLI) ordinary main session can also delegate a new DSH child task in natural language, or inspect and continue its direct child tasks. The plugin uses the same Codex account and quota without a separate API key.
 
 ## Getting started
 
-1. Run `codex login status` in a terminal to check that you're signed in. To delegate Codex tasks, install the [full bundle](https://github.com/MosCloud/dsh-provider-codexcli/blob/main/README.en.md#install).
-2. Open **Settings → Codex CLI**. Check that `codex-cli` says **Registered in this instance**. Click **Fetch available models** and make sure at least one available model is on.
-3. Check the session's working directory and file permissions. At the bottom right of the input box, pick a model under **OpenAI (Codex CLI)**. Try “Explain a Git branch in one sentence.”
+1. Run `codex login status` in a terminal to confirm you're signed in. Natural-language delegation, `/codex-cli` and dedicated defaults need the [full bundle](https://github.com/MosCloud/dsh-provider-codexcli/blob/main/README.en.md#install).
+2. Open **Settings → Codex CLI**, confirm `codex-cli` is registered, click **Fetch available models**, and make sure at least one model is enabled.
+3. Check the session's working directory and file permissions, pick a model under **OpenAI (Codex CLI)** in the bottom-right menu, and send a message. To let OpenAI assist the current main session directly, enter `/codex-cli Review the current branch`.
 
-To keep your current main model, skip step 3 and enter `/codex-cli Review this branch`.
-
-## Models and conversations
-
-Choose the model and reasoning effort at the bottom right of the input box. `/model` changes only the model. The picker shows your choice for the next request. It can't tell you which model handled an earlier task. In a main session, DSH also tries to save your choice for new sessions. Changes in a child session apply only to that child's follow-ups.
+If the first install fails and there is no older package to roll back to, disable the plugin on the Plugins page first, verify the downloaded `.tgz`, checksum and configuration, then enable it again or reinstall.
 
 <a id="choosing-a-response-speed"></a>
+## Choose a model, reasoning effort and speed
+
+### Models and reasoning effort
+
+Pick the **model and reasoning effort** in the bottom-right menu. `/model` changes only the model. The menu shows the selection for the next request, not what a previous request used.
+
+| What you want to change | Where to change it | What it affects |
+| --- | --- | --- |
+| Current conversation | Bottom-right model menu | The next request; in a main session DSH also tries to save it as the default for new sessions |
+| One child task | Open a child session that accepts follow-ups and use the same menu | Only that child's future requests |
+| Future Codex dedicated tasks | **Settings → Codex CLI → Codex delegation** | New tasks once the saved pair is active |
+
+Changing the selection while a request is running doesn't affect that request.
 
 ### Response speed
 
-Use the lightning control in the model menu to choose Standard, Fast or Ultrafast. Select **Follow default** to clear your session override. New child tasks use **Settings → Codex CLI → Default speed**, initially Standard. They don't inherit a parent's override.
+Click the lightning icon in the model menu to choose **Standard**, **Fast** or **Ultrafast**; click **Follow default again** to clear this session's override. New child tasks follow **Settings → Codex CLI → Default speed** (Standard initially), not the parent's override.
 
-Faster speeds may cost more credits. Available speeds depend on the model, account and workspace. If the plugin can't confirm acceleration before sending, it uses Standard for that request, shows a notice and keeps your preference. If the service rejects the request, the plugin won't resend it.
+Faster speeds may use more credits, and available tiers depend on the model, account and workspace. If the plugin can't confirm the selected speed before sending, it requests Standard and keeps your preference. It doesn't resend a request rejected by the service; switch to Standard and retry manually.
+
+### Dedicated delegation defaults
+
+As the DSH Owner, open **Settings → Codex CLI → Codex delegation**, pick a model and reasoning effort, then click **Save pair**. Once you see **Saved · Active**, new `/codex-cli` tasks, OpenAI tasks named in natural language and dedicated delegation with DSH tools use that pair. The factory default is `gpt-6.3-astra` with **Auto**.
+
+Naming only `--model` uses the target model's own default effort; naming only `--effort` uses the dedicated default model, and `auto` means that model's default. Tasks aren't created when the model is unavailable or the effort is unsupported; the plugin won't switch models or lower the effort. If a save is reported but not confirmed active, restart DSH and check again.
 
 <a id="sending-images"></a>
+## Send images
 
-### Send images
+In a main session or a child session that accepts follow-ups, paste an image or choose **+ → File**. You can send images alone, with text, several at once, or add the same image again; click a thumbnail's close button to remove it before sending. PNG, JPG, WebP and GIF are supported, with DSH's limits on count and size.
 
-Paste an image or choose **+ → File** in a main session or a child that accepts follow-ups. Send images alone or with text. Multiple images keep their order, including duplicates. PNG, JPG, WebP and GIF are supported, subject to DSH size and count limits.
-
-The model must declare image support. Codex receives the image data validated by DSH. Ordinary files go through as references or notes. Follow-ups on the same thread send only new content. A text-only model can't see past images. Switching back restores only images still available in the current history.
+Image support comes from Codex CLI's model list. The plugin sends image content validated by DSH to Codex; ordinary files travel only as references or notes. A follow-up on an existing thread sends only the new content. A text-only model can't see earlier images; switching back to a vision model restores only images still valid in the current history. If any pending image can't be read or fails validation, the whole turn isn't sent and no successful binding advances; remove the image, switch models or add it again.
 
 <a id="session-roles-and-native-activity"></a>
+## Progress, results and sync
 
 ### Review progress and results
 
-Click an action while a task runs to see details. The full answer appears when the turn succeeds. To review the steps, expand the elapsed time before the answer, then click the step count. Consecutive successful generic commands share a row. DSH keeps up to 50 steps per turn.
+Main and child sessions each show the actions reported by Codex CLI. When identifiable, the summary shows the file or directory name at the end of a path; otherwise it says only **Running command**. Click a step for details. Consecutive successful ordinary commands merge into one row. Each turn keeps up to 50 steps, dropping the earliest finished ones first while keeping running steps; the list opens at the bottom, pauses following when you scroll up, and resumes at the bottom. Missing names and steps in older records aren't reconstructed.
 
-Anyone with session access can see file and directory names in the summaries. Parent paths, arguments and output are omitted.
+Anyone who can view the session can see file or directory names in its steps. Summaries don't include parent paths, command arguments or output, and aren't a full log.
 
-<a id="dispatching-from-a-codex-main-session"></a>
-<a id="dispatching-from-a-main-session"></a>
+### Read-state sync
 
-## Delegate across models
+After DSH receives a complete answer from an OpenAI main session or child agent, the plugin tries to mark the matching Codex thread as read while keeping DSH's completion notice. Earlier unread messages or messages you marked unread manually stay unread. Blue dots and badges in the ChatGPT / Codex desktop app may take a while to refresh.
+
+### Thread title sync
+
+After a main session's first successful reply, the Codex desktop app uses the title DSH has at that time; later renames in DSH sync one-way to the thread without another message. A child task appears as `子任务 · Proofread translation`, for example, and follow-ups keep that name. No title is written while none is available, such as an image-only start; ordinary follow-ups, restarts and moves to History keep existing names. Names changed in ChatGPT aren't written back to DSH. If you don't see a new title, switch back to the desktop window; renames made while offline may not be sent later.
+
+<a id="delegating-and-collaborating"></a>
+## Delegation and collaboration
 
 ### Delegate and continue in natural language
 
-In an online **OpenAI (Codex CLI)** ordinary main session, you can describe a task in natural language; the main model decides whether to start a DSH child task and which permitted model to use. For example:
+An online **OpenAI (Codex CLI)** ordinary main session can describe a task in natural language; the main model decides whether to start a DSH child task and which permitted model to use. For example:
 
 ```text
 Ask HuoShan's DeepSeek V4.1 Flash to independently review this change and tell me whether it can be merged.
@@ -53,167 +74,198 @@ Ask Terra low to check whether the tests cover error paths.
 Assess whether this change can be merged; if needed, ask another model to review it independently.
 ```
 
-The main model interprets the request and chooses the target. Simple tasks may be answered directly. Natural language isn't a precise control surface: to explicitly control whether a task is started, and its provider, model or reasoning effort, use `/codex-cli` or `/delegate` below.
+The main model interprets the request and chooses the target. Simple tasks may be answered directly. For explicit control over whether a task is started, the provider, model or effort, use `/codex-cli` or `/delegate`. Delegation still follows DSH session permissions, tool approvals, depth, concurrency and the permitted model scope. The main model can create independent child tasks, query permitted models on demand, and inspect or continue continuable child tasks in the current main session; it can't call other DSH tools. OpenAI targets keep the dedicated defaults and Auto rules.
 
-Delegation still follows DSH session permissions, tool approvals, depth and concurrency limits, and permitted models. The main model can start new independent tasks, look up permitted models on demand, and look up or continue continuable tasks in the current main session. It can't call other DSH tools. OpenAI targets keep the dedicated defaults and Auto rule. Naming only the model uses that model's own default effort. The target model and effort must be permitted and available, and the plugin won't silently switch models or lower the effort.
+The main model may first show `已受理 · selection · task id · title`. That only means the task was created. DSH sends progress and results back to the original online main conversation when the child gives feedback or settles. If the conversation disconnects, open the child to check progress before resending to avoid duplicates.
 
-The main model may first show `已受理 · 选型 · 任务号 · 标题` after you ask it to start a task. This means the task has been created. DSH sends progress and the final result back to the original online main conversation. If the conversation is interrupted, open the child session to check progress before sending it again to avoid creating a duplicate task. You can also continue the task in the current main session.
+### Continue a child task in the main conversation
 
-### Continue a task in the main conversation
+Ask in the same main conversation, for example **Who is reviewing?** or **Ask it to check exception handling too.** The main agent checks continuable child tasks in this main session on demand. Tasks handed to DSH through `/delegate`, `/codex-cli` or natural language are eligible. Looking never nudges, wakes or creates a task. **Delivered** only means the request reached the child, not that it was handled or finished. A running task gets the addition at its next step; an idle task resumes in its original conversation. If the reference is unclear, the main agent should first ask which task you mean.
 
-In the same main conversation, you can ask:
-
-```text
-Who is reviewing?
-Ask it to check exception handling too.
-```
-
-The main agent checks continuable tasks in this conversation on demand. Tasks created there through `/delegate`, `/codex-cli` or natural language are eligible. Looking never nudges, wakes, sends to or creates a task. “Delivered” only means the requirement reached the child. It doesn't mean the task was handled or finished.
-
-A running task gets the addition at its next step. An idle task resumes its own conversation. If the reference is unclear, the main agent should first ask which task you mean. The model decides whether to look and how to interpret the request.
-
+<a id="cross-session-find"></a>
 ### Find a task across main sessions
 
-Enter `/find-subagent` in the composer, then choose **Find delegated subagents** from the menu to open the native task picker. Search by task name or owning main-session title; each row shows the task, its status and owning main session. For example, if two main sessions both delegated "Proofread translation", filter by the main-session title "Release notes".
+Enter `/find-subagent`, then choose **Find delegated subagents** from the menu to open the native task picker. Search by task name or owning main-session title; each row shows the task, status and owning main session. For example, if two main sessions both delegated "Proofread translation", filter by the main-session title "Release notes".
 
-"Idle" only means the task isn't running now; it doesn't mean the task is complete. The list includes local direct child tasks you can access. Archived tasks stay listed after available ones: dimmed, searchable and not continuable. An archived main session gives the hint **The main session is archived. Unarchive it in the workspace first.**; an individually archived subtask gives **The subtask is archived. Restore it in its original main session first.** Clicking a gray row or selecting it with Enter or Tab only shows the matching hint; DSH closes the picker and nothing is opened, restored or sent.
+**Idle** only means the task isn't running now, not that it completed. The list includes local direct child tasks you can access. Archived tasks remain listed after available ones: dimmed, searchable and not continuable. A main session archived shows `主会话已归档，请先在工作区取消归档`; a separately archived child shows `子任务已归档，请先在原主会话恢复`. Clicking a gray row or selecting it with Enter or Tab shows the matching native hint once and closes the picker without opening, restoring or sending anything.
 
-Selecting an ordinary option checks access, relation and archive state again: a task archived after the picker opened is still refused and isn't opened. Searching for or opening an ordinary task sends no message and calls no model. Selecting it returns to the original child session; follow-up results still go back to the original main session. When using natural-language lookup, the main model can only see tasks in the current session; models also cannot find or continue archived tasks. After restoring a task, the original conversation can still be found and opened by its task name.
+Selecting an ordinary row rechecks permissions, relation and archive state; a task archived after the picker opened is still blocked. Looking for or opening ordinary tasks sends no message and makes no model call. Selection returns to the original child session, and follow-up results still go back to the original main session. With natural-language lookup, the main model sees only tasks in the current session and can't find or continue archived tasks. After restoring, the original task name finds and opens the original session again.
 
+<a id="archive-restore-and-codex-threads"></a>
 ### Archive, restore and Codex threads
 
-When you archive a session in DSH, DSH first marks it archived and stops its work. The plugin archives the current Codex threads it still manages together: the main session's own thread and eligible current threads of its child tasks. A managed thread here already has a binding, is still in the archive-time Codex group, its last completed turn can be verified, and it isn't running or taken over by another client when archived. Archiving one child task affects only that branch; a separately archived child isn't processed again when its parent is archived, and restoring the parent later doesn't bring it back.
+When you archive a session in DSH, DSH first marks it archived and stops its work. The plugin archives the current Codex threads it still manages: the main session's own and eligible current threads of its child tasks. A managed thread needs a binding, its current Codex section must match the section at archive time, its latest completed turn must verify, and it must not be running or taken over by another client. Archiving one child task affects only that branch; a separately archived child isn't processed again when the parent is archived and isn't brought back when the parent is restored.
 
 These records stay as they are:
 
-- Old threads moved to **DSH · 历史** when the plugin replaces a managed thread normally. This is only a Codex group, not archive, and doesn't change DSH's archive state.
-- Threads you moved to another group in Codex, that another client continued or took over, that you already archived manually, or that the plugin doesn't manage.
-- Threads still busy or whose state can't be confirmed when archived.
+- Old threads moved to **DSH · 历史** during normal replacement. That is a Codex group, not archive, and doesn't change DSH archive state.
+- Threads you moved to another Codex group, threads continued or taken over by another client, threads you archived manually, and threads not managed by the plugin.
+- Threads still busy or not verifiable at archive time.
 
-Unarchiving restores only threads linked by this session's operation that still belong to the original session; it doesn't restore other records or threads you manage by hand. Archive isn't deletion: deleting a DSH session doesn't delete Codex records, and this version doesn't follow deletion.
+Unarchiving restores only threads linked by that archive that still belong to the original session, not other records or manually managed threads. Archive isn't deletion: deleting a DSH session doesn't delete Codex records, and this version doesn't follow deletion.
 
 **Restore and continue in DSH**
 
-- A single child task: open **Subagents** in the original main session's session panel. Normally hovering or moving keyboard focus to the task's time reveals the archive icon; the original arrow at the far right still opens the sidebar. Running tasks don't offer archive and are never stopped forcibly. An archived local child is dimmed there and keeps **Archived** and a restore icon at the row end; click the restore icon to restore it. Clicking the gray task itself shows the native notice **The subtask is archived. Restore it in its original main session first.** and doesn't open or continue it.
-- A whole main session with its child tasks: in the sidebar choose **View options → All conversations (show archived)**, then **Unarchive session** from the target session's native menu. In `/find-subagent`, child tasks of an archived main session remain searchable but are all dimmed after available rows; selecting one only shows **The main session is archived. Unarchive it in the workspace first.** They can be opened again only after restoring the main session.
-- After restoring, send a new message in the original DSH session. Native Codex unarchive only puts the thread files back; the current connection doesn't reload them automatically. On the next continuation the plugin reconnects the original thread and checks its last completed turn. If it verifies, the original thread and its history are kept; only when it can't verify does it start a new thread from the current valid history.
+- One child task: open the original main session's **Subagents** panel. Hovering or moving keyboard focus to an active task's time reveals the archive icon; the rightmost existing arrow still opens the sidebar. Running tasks aren't archived or stopped. Archived local child tasks are dimmed there with **Archived** and a restore icon at the row end; click the restore icon to restore. Clicking the gray task itself shows `子任务已归档，请先在原主会话恢复` without opening or continuing.
+- The whole main session and its child tasks: choose **View options → All conversations (show archived)** in the sidebar, then **Unarchive session** from the target session's native menu. An archived main session's child tasks remain searchable in `/find-subagent` but all appear dimmed after available ones; selecting one shows `主会话已归档，请先在工作区取消归档` and doesn't continue. Restore the main session before opening them.
+- After restoring, send a new message in the original DSH session. Native Codex unarchive only puts the thread file back; the current connection doesn't reload it automatically. The plugin reattaches the original thread on the next follow-up and verifies its latest completed turn. If it verifies, the original thread and history continue; otherwise the existing safe rebuild applies.
 
-**Visible cases where linkage is skipped**: if a task is still busy when archived, if its thread was moved to another group in Codex or advanced by another client, or if the Codex group name (`threadSection`) is cleared or changed to another group, that thread is skipped. The DSH archive or unarchive still takes effect. Keep `threadSection` at the archive-time group (default **DSH**) so later archive and restore operations can keep attempting linkage; handle manually managed threads in Codex yourself. A single failure doesn't affect other matching threads and is never shown as success.
+**Visible cases where linkage skips:** when the task is busy at archive time, the thread was moved to another Codex group or advanced by another client, or the Codex section name (`threadSection`) was cleared or changed. DSH archive or restore still takes effect; keep `threadSection` at the group from before archive (default **DSH**) for later archive/restore linkage. Threads already managed manually should be handled in Codex. One skipped thread doesn't affect other matching threads and isn't reported as success.
 
+<a id="dispatching-from-a-main-session"></a>
+<a id="dispatching-from-a-codex-main-session"></a>
 ### Dispatch with commands
 
-In the `/` menu, `/codex-cli` and `/delegate` show short hints beside their command names: the task goes to an OpenAI model, or you choose a provider and model. The lookup entry appears as **Find delegated subagents** with the hint **Find and continue tasks across sessions**.
+In the `/` menu, `/codex-cli` shows the hint **Hand work to an OpenAI model**, `/delegate` shows **Choose a provider and model**, and the finder shows **Find delegated subagents** with **Find and continue tasks across sessions**.
 
-| Command | Online main session | Child model |
+| Enter in a main session | Available from | Sends to |
 | --- | --- | --- |
-| `/codex-cli` | Any provider, including DeepSeek | OpenAI |
-| `/delegate` | OpenAI (Codex CLI) | Another permitted provider |
+| `/codex-cli` | Any online main session, including DeepSeek | OpenAI models |
+| `/delegate` | An online OpenAI (Codex CLI) main session | Other permitted model providers |
 
-**Short forms read the selection at the start; every example includes a task**
+**Short forms: only the selection at the start counts, and examples include the task**
 
 ```text
-/codex-cli Terra low Review this branch
+/codex-cli Terra low Review the current branch
 /delegate HuoShan DeepSeek V4.1 Flash Review the proposed design
 /codex-cli -- Terra 评审代码
 ```
 
-- `/codex-cli` sends `Terra 评审代码` to Terra and `Terra low Review this branch` to Terra at low effort; `派发一个Terra low，让他直接回复“Ready”。` follows the same start-of-line selection. Naming only the model uses that model's default effort, shown as Auto in the receipt; with neither, dedicated defaults apply. Terra, Sol and Astra ignore case and match whole series names, not version guesses. Chinese efforts use `低/中/高推理强度`.
-- By contrast, `Terra 和 Astra 有什么区别` is a question about models and goes to the default model unchanged. A bare name with an unclear task such as `Terra 代码评审` asks you to rewrite it without creating a task.
-- `/delegate` resolves the provider by exact ID or unique display name, then finds the model boundary in that provider's catalogue. Full names keep base models separate from channel variants; a short name with several candidates lists the IDs instead of switching targets.
-- The acceptance receipt shows the selection before the task number, for example `已受理 · Terra · low · <number> · Review this branch`; cross-provider receipts also show the provider and channel.
+- `/codex-cli Terra 评审代码` delegates to Terra; `Terra low Review the current branch` sets both model and effort. Naming only a model uses that model's default effort and the receipt shows Auto; naming neither uses the dedicated defaults. Short names Terra / Sol / Astra ignore case and match the full family name without guessing versions. Chinese efforts use `低/中/高推理强度`.
+- In contrast, `Terra 和 Astra 有什么区别` is a question and goes to the default model unchanged; ambiguous bare names such as `Terra 代码评审` ask you to rewrite the command and create nothing.
+- `/delegate` resolves a provider ID or unique display name first, then determines model boundaries from that provider's directory. Full names distinguish base models from channel variants; multiple candidates for a short name list IDs instead of choosing one.
+- The acceptance receipt shows the selection before the task number, for example `已受理 · Terra · low · <number> · Review the current branch`; cross-provider receipts also include the provider and channel.
 
-**Flag forms and literal text**
+**Full flags and literal text**
 
-`--model`, `--effort`, `--label`, the Chinese `使用模型 …、推理强度 …` form and `/delegate --provider … --model … -- …` still work. Multi-word model names can be quoted or end at `--`. Commands accept text only, with `--` between options and task text. If the task starts with `--`, `使用模型` or flags, use `/codex-cli -- Terra 评审代码` to send it literally.
+Legacy forms `--model`, `--effort`, `--label`, `使用模型 …、推理强度 …` and `/delegate --provider … --model … -- …` remain available. Multi-word model names may be quoted or written before `--`. Commands accept text only; use `--` to separate options from the task. If the task starts with `--`, `使用模型` or flags, send it literally with `/codex-cli -- Terra 评审代码`. `--label "Code review"` sets the title; by default the first nonblank task line is used. Titles may enter the main-session context, so keep sensitive information out.
 
-Set a title with `--label "Code review"` or let the plugin use the first nonblank line. Keep sensitive details out of the title since it can enter the main session's context.
+Natural-language delegation is available only in online OpenAI (Codex CLI) ordinary main sessions; child sessions, auxiliary requests and other main sessions can't call these DSH tools directly. When you specify a model or effort for one task, the target model must be on the DSH allowlist; when model selection is off, a dedicated task's explicit choice must match the parent's provider and model. Commands still follow session permissions, tool approvals, depth and concurrency limits. On the DSH 0.3.0-rc.5 baseline, the host rejects commands that require approval while the session is idle.
 
-### Defaults for Codex tasks
-
-Open **Settings → Codex CLI → Codex delegation**, pick a model and reasoning effort, then click **Save pair**. Once you see **Saved · Active**, new `/codex-cli` tasks, OpenAI targets named in natural language, and dedicated delegation from parents with DSH tool access use that pair. The factory settings are `gpt-6.3-astra` and **Auto**.
-
-- With only `--model`, the task uses that model's default effort, regardless of the parent's choice.
-- With only `--effort`, it uses the dedicated default model. Choose `auto` for that model's default effort.
-- An unavailable model or unsupported effort stops the task before it starts. The plugin won't substitute a model or lower the effort.
+**Accepted doesn't mean completed.** Open the child session to check progress or follow up. When the child finishes, DSH sends the result and completion notice back to the original online parent for the parent model's next request. Notifications may be lost after disconnection; check the child before resending.
 
 ### Check the child session
 
-Each accepted command creates a child and keeps your main model unchanged. **An acceptance receipt doesn't mean the task is complete.** Continue it in the current main session, or open the child to check progress or follow up. When it finishes, DSH returns the result to the original online parent for its next request. If you disconnect, check the child list before resubmitting. You may have missed the notice.
-
-## Plugin settings
-
-The DSH Owner manages these under **Settings → Codex CLI**. Model switches, default speed and the third-party prompt switch save on click.
+After **Accepted**, continue in the current main session or open the new child session to inspect progress and continue the conversation. Dispatching doesn't switch the main model. After the task finishes, DSH sends the result to the original online main session; after a disconnection, check the child before deciding to resend.
 
 <a id="the-model-list"></a>
+## Plugin settings
+
+The DSH Owner can manage these options in **Settings → Codex CLI**. Model switches, default speed and the third-party prompt switch save on click.
 
 ### Available models
 
-Main and child sessions share one list. **Fetch available models** only refreshes the list. All available models, including future additions, start enabled. After you narrow the list, enable new models manually.
+Main and child sessions share the model list. **Fetch available models** only refreshes the list. By default all available models are enabled, including future models; once you disable some, new models must be enabled manually. Disabling a model doesn't change existing sessions; switch or re-enable it before the next request. Keep at least one available model; before disabling the dedicated default, save another valid pair. If **Restore to…** appears, check the old list before restoring. Switches are unavailable when the list is incomplete or stale, no route is registered, or you lack permission.
 
-Disabling a model leaves existing selections in place. Switch models or re-enable it before the next request. Keep at least one available model on. Before disabling the dedicated default, save a different pair. If offered **Restore to…**, review the old list before confirming.
+### Path and prompts
 
-### CLI path and prompts
-
-- **codex executable** uses `PATH` when blank. Enter an absolute path and press Enter to save. Wait for tasks to finish first. Changing the path interrupts active requests.
-- **Third-party profile prompt injection** starts off. Enabling it sends recognized third-party instructions to Codex from the next turn and may start a new thread.
+- **codex executable:** blank uses `PATH`. Enter a full path and press Enter to save. Changing the path stops the running `codex app-server` and interrupts running requests; wait for tasks to finish first.
+- **Third-party profile prompt injection:** off by default. Turning it on sends recognized third-party prompts to Codex from the next turn and may start a new thread.
 
 ### Advanced configuration
 
-A manual override under `llm-codex-cli` in `~/.dsh/profiles/<profile>/cordis.patch.yml` replaces the whole `config`. Include all fields you want to keep.
+When editing `llm-codex-cli` in `~/.dsh/profiles/<profile>/cordis.patch.yml` manually, the whole `config` object is replaced; keep fields you still need.
 
-| Setting | Default | Purpose |
+| Field | Default | Purpose |
 | --- | --- | --- |
-| `cwd` | Process directory | Working directory outside a session. Sessions use their own directory. |
-| `modelCacheTtlMinutes` | 60 | Model list cache lifetime in minutes |
-| `idleRecycleMinutes` | 60 | Idle minutes before rechecking a thread. History stays on disk. |
-| `maxThreads` | 32 | Limits cached threads only. Saved sessions stay on disk. |
-| `threadSection` | DSH | Codex group name. Leave empty to disable grouping; when empty or different from the archive-time group, archive/restore linkage skips the thread. |
+| `cwd` | process directory | Working directory without a session; sessions follow their own directory |
+| `modelCacheTtlMinutes` | 60 | Model catalogue cache time in minutes |
+| `idleRecycleMinutes` | 60 | Minutes before rechecking an idle thread; doesn't delete history |
+| `maxThreads` | 32 | Threads cached in memory, not a limit on saved sessions |
+| `threadSection` | DSH | Codex group name; empty disables grouping, archive/restore linkage skips affected threads |
+
+<a id="where-these-threads-show-up-in-the-codex-app"></a>
+## History, follow-ups and local data
+
+After a restart the plugin tries to reuse the original Codex thread. If it can't verify the thread, edit an old message or compact context, it may resend valid history and the next turn can be slower. Don't write to the same thread from two clients at once. After upgrading from 0.3.8, the first request in an existing OpenAI main session may start a new Codex thread carrying the recoverable DSH conversation; existing child sessions can stay in use.
+
+In the Codex app, successfully saved threads usually appear under **DSH**, and replaced threads may move to **DSH · 历史**. The latter is a normal replacement group, not archive; see above for archive, restore and deletion. Deleting a DSH session doesn't delete the matching Codex record.
+
+Local data locations:
+
+- `$DSH_HOME/profiles/<profile>/cordis.patch.yml`: models, routes, CLI path and other plugin settings.
+- `$DSH_HOME/profiles/<profile>/codex-cli-delegation.json`: dedicated delegation defaults.
+- `$DSH_HOME/profiles/<profile>/codex-cli-speed.json`: default and per-session speed preferences.
+- `~/.dsh/codex-cli-bindings.json` (or `DSH_CODEXCLI_BINDINGS`): thread bindings and display state; a custom `DSH_HOME` doesn't move this default.
+- `$DSH_HOME/storages/codex_cli_archive_links.json` and `codex_cli_agent_activity.json`: archive linkage records and bounded activity summaries.
+
+The default `$DSH_HOME` is `~/.dsh`. The plugin doesn't store an API key; Codex manages its own login file. Messages, images and content the model reads go to the model provider; titles may enter the main-session context.
 
 ## Permissions and limits
 
-**Codex can run commands and edit files in its own sandbox.** DSH tool approvals and tool logs don't cover these native Codex actions. Natural-language delegation and continuation are available only in online OpenAI (Codex CLI) ordinary main sessions: the main agent can start, look up and continue direct DSH child tasks of that main session and look up permitted models on demand, but can't call other DSH tools. Child sessions, auxiliary requests and other main sessions can't call these DSH tools. Delegation and delivery still go through DSH approvals and permission checks. Your conversation, images and content the model reads go to the model provider.
+**Codex can run commands and modify files in its own sandbox.** These native Codex operations don't go through DSH tool approvals or appear in the DSH tool log. Natural-language delegation and continuation are available only in online OpenAI (Codex CLI) ordinary main sessions: the main agent can create, find and continue direct DSH child tasks in the current main session and query permitted models on demand, but can't call other DSH tools; child sessions, auxiliary requests and other main sessions can't call these DSH tools. Delegation and delivery still go through DSH approvals and permission checks. Conversations, images and content the model reads go to the model provider.
 
-| Session policy | File and network access |
+| Session permission | What Codex can do |
 | --- | --- |
-| `read-only` | Read files only. No network. |
-| `workspace-write` | Write in the session directory, `/tmp` and the process's `$TMPDIR`. No network. |
-| `danger-full-access` | Read and write any file the process can access, including credentials. |
+| `read-only` | Read files; no network access |
+| `workspace-write` | Write in the session directory, `/tmp` and the process's `$TMPDIR`; no network access |
+| `danger-full-access` | Read and write any file the process can access, including credential files |
 
-Directory and permission changes apply to the next request. **Stopping a task or losing the reply won't undo completed actions.** Check your working directory and pending messages before retrying.
+Directory and permission changes take effect on the next request. **Stopping or failing doesn't undo operations already executed.** Check the workspace and pending queue before retrying.
 
-<a id="where-these-threads-show-up-in-the-codex-app"></a>
-
-### History and follow-ups
-
-After a restart, the plugin tries to resume the same Codex thread. If it can't verify the thread, or you edit or compact history, it may resend the current history. The next reply may take longer. Avoid continuing the same thread in two clients at once. After upgrading from 0.3.8, the first request in an existing OpenAI main session may start a new Codex thread and carry over the recoverable DSH conversation. Existing child sessions can stay in use.
-
-In the Codex app, saved threads usually appear under **DSH**. Replaced threads may move to **DSH · 历史**. That is only the old-thread group from normal replacement, not archive; see the archive section above for the difference between archive, restore and deletion. Deleting a DSH session leaves its Codex records intact.
-
-### Read-state sync after delivery
-
-After DSH receives the complete answer from an OpenAI main session or child agent, the plugin tries to mark the matching Codex thread as read while keeping DSH's completion notice. Earlier unread messages or messages you marked unread manually stay unread. Blue dots and badges in the ChatGPT / Codex desktop app may take a while to refresh.
-
-### Thread title sync
-
-- After a main session's first successful reply, the Codex desktop app shows the title DSH has at that time. When a formal title arrives later or you rename in DSH, the new title syncs one way to the matching thread without another message.
-- A child task appears as `子任务 · 校对翻译`, and follow-ups keep that name. If DSH has no title yet (for example, an image-only message), nothing is written until DSH gives one.
-- Ordinary follow-ups, restarts and moves to history keep existing names; no bulk renaming. A rename made in ChatGPT isn't written back to DSH.
-- Writes reuse the existing connection and don't affect the reply or read state if they fail. If you don't see the new title, switch back to the desktop window; renames made while offline may not be sent later.
+The plugin routes models through the local Codex CLI stdio protocol; it isn't an HTTP or OpenAI API proxy, doesn't expose sampling parameters and doesn't forward reasoning content. Manual child-task renaming, automatic deletion and history cleanup aren't supported. The baseline is DSH 0.3.0-rc.5 Desktop/Web and Codex CLI 0.180.0 on macOS; native Windows/Linux hosts haven't been verified.
 
 ## Troubleshooting
 
-**No models or disabled switches?** If the terminal finds Codex but DSH doesn't, enter the full path from `which codex` under **codex executable**. Reload DSH for **Pending reload**. For **Not registered**, check the reason shown. Fetch the list again if it's incomplete or stale.
-
-**Can't send an image?** DSH keeps the draft if the model only accepts text. Switch to a model with image support. If any pending image is unreadable or fails validation, the entire turn stays unsent. Remove or re-add the image and try again.
-
-**Task not started?** Check that the main session is online and the model and effort are permitted. Natural-language delegation only applies to online OpenAI (Codex CLI) ordinary main sessions; the main agent may also choose to answer directly or only compare models. Delegating to an OpenAI child task requires the full bundle's built-in dedicated delegation tool; delegating to HuoShan or another provider uses DSH's native subagent tools and depends on the tools, permitted models and permissions enabled in the host. `/codex-cli` also needs the full bundle; `/delegate` also needs local delegation and model selection. Approval, depth and concurrency limits apply. DSH 0.3.0-rc.5 can't handle commands that need approval while the session is idle.
+- **`codex` not found (for example `ENOENT`):** Codex CLI isn't installed or isn't on the `PATH` DSH uses. Install Codex CLI; if it works in the terminal but not the desktop app, paste the full output of `which codex` into **codex executable**.
+- **Codex CLI not signed in:** run `codex login status`; if not signed in, run `codex login`. The plugin won't sign in for you or refresh your login.
+- **Signed in but no available models or switches unavailable:** in **Settings → Codex CLI**, click **Fetch available models** and enable at least one model. Reload DSH if the route says **Reload needed**; check the rejection reason if it says **Not registered**; if the list is incomplete or stale, fetch available models again.
+- **An image won't send:** a text-only model keeps your draft; switch to a model that supports images. If any pending image can't be read or validated, the whole turn isn't sent; remove or add the image again.
+- **Delegation not accepted:** confirm the main session is online and the model and effort are permitted. Natural-language delegation applies only to online OpenAI (Codex CLI) ordinary main sessions; the main agent may also answer directly or only compare models. Delegating to an OpenAI child task needs the full bundle's dedicated tool; delegating to another provider such as HuoShan uses DSH's native child-task tools, depending on enabled tools, permitted models and permissions. `/codex-cli` also needs the full bundle; `/delegate` additionally needs native local delegation and model selection. Commands follow approvals, depth and concurrency limits; DSH 0.3.0-rc.5 rejects commands that need approval while the session is idle.
+- **Settings conflict or read-only page:** reload the current settings before acting. If an old settings page can't change available models, reopen the settings page and select again. Don't mix old and new pages during an upgrade or rollback; refreshing one page isn't enough.
+- **Archive/restore didn't follow:** check whether the task was running at archive time, the thread was moved or taken over, or `threadSection` was cleared or changed. DSH archive/restore still takes effect; handle manually managed threads in Codex.
+- **Upgrade or rollback failed:** confirm Desktop is fully quit, tasks have ended, and the old `.tgz` and configuration backups are complete. Follow [Upgrade, backup and recovery](#upgrade-backup-and-recovery); don't hand-edit the profile or lockfile. If it still fails, open a [GitHub Issue](https://github.com/MosCloud/dsh-provider-codexcli/issues) with versions, steps and redacted logs; never post tokens, `~/.codex/auth.json` or private conversations.
 
 <a id="route-configuration-upgrade"></a>
+<a id="upgrade-backup-and-recovery"></a>
+## Upgrade, backup and recovery
 
-### Upgrade or roll back
+Before upgrading or rolling back, wait until all main sessions, child tasks and result delivery have finished. Then back up the old `.tgz` and the files below that actually exist; skip missing ones. The default `DSH_HOME` is `$HOME/.dsh`; when `DSH_HOME` is customized, profile and storages paths follow it, but bindings remain under `~/.dsh` unless `DSH_CODEXCLI_BINDINGS` is set. The examples use `desktop`; replace it with `web` for a Web profile:
 
-Version 0.3.13 is a personal evaluation build, not a public release; the first public release is planned for 1.0.0. Mixing old and new pages can still overwrite shared settings.
+- `$DSH_HOME/profiles/desktop/cordis.patch.yml`
+- `$DSH_HOME/profiles/desktop/codex-cli-delegation.json`
+- `$DSH_HOME/profiles/desktop/codex-cli-speed.json`
+- `~/.dsh/codex-cli-bindings.json` (or the file named by `DSH_CODEXCLI_BINDINGS`)
+- `$DSH_HOME/storages/codex_cli_archive_links.json`
+- `$DSH_HOME/storages/codex_cli_agent_activity.json`
 
-Use the single-file [dsh-provider-codexcli-update.mjs](https://github.com/MosCloud/dsh-provider-codexcli/blob/main/scripts/dsh-provider-codexcli-update.mjs) to check or download: no repository clone, dependency install or GitHub login. `check` reports `NO_RELEASE` when no official release exists; `download` verifies checksums and digest before saving to a versioned path, and only a printed `Path:` means an installable package exists. A download isn't installed or active.
+Keep the old `.tgz` and the files that actually exist in a fixed backup directory. The backup covers only data that existed before switching; if you created bindings, archive records or activity after upgrading, save a copy of the current files first and don't overwrite those new records with the old backup. Let DSH install and roll back; don't edit `package.json` or lockfiles by hand.
 
-On personal Desktop, quit Desktop and run `dsh plugin --profile desktop add "/absolute/path/dsh-provider-codexcli-0.3.13.tgz" --offline`, then start and check; roll back with the old absolute path. The isolated rc.5 Web profile was tested switching or rolling back on the plugin page by choosing another version's tgz, then Install and Enable now, without a restart and with existing settings kept; this applies only to that environment, so follow any refusal or restart prompt. Keep the old tgz and configuration; upgrading from 0.3.3 through 0.3.9 keeps settings, and earlier versions need routes, disabled entries and tool overrides checked; rename any custom route using the built-in ID first. When rolling back to a version that doesn't recognize v4 settings, restore the backed-up matching configuration together. Full steps, backups and the mixed-version risk are in [README: Upgrade and rollback](https://github.com/MosCloud/dsh-provider-codexcli/blob/main/README.en.md#upgrade-and-rollback).
+**Switch on Web while idle:** on the DSH Web Plugins page, choose another version's `.tgz` and click **Install → Enable now**. No restart is needed and existing settings are kept. This has been verified only on DSH 0.3.0-rc.5 with all tasks finished and no other old pages open; for other versions, when old pages remain open, or if the page refuses or asks for a restart, follow the page's prompt. Running tasks may be interrupted.
+
+**Desktop: quit first:** quit Desktop completely, then run:
+
+```sh
+dsh plugin --profile desktop add "/absolute/path/new-version.tgz" --offline
+```
+
+Start DSH and confirm the version, routes, models, CLI path, dedicated defaults and delegation allowlist. Running tasks are interrupted; don't mix old and new pages.
+
+**Rollback and selective restore:** Install the backed-up old `.tgz` through the same entry point; replace `desktop` with `web` for a Web profile, or choose the old package on the Plugins page. Before restoring configuration or data, save a copy of the current files from after the upgrade. Restore only the individual files that actually changed and need to be rolled back; don't overwrite a whole directory, and don't overwrite bindings, archive records or activity created after the upgrade. Reinstalling the old package alone doesn't restore changed configuration or data. Example install command (adjust paths):
+
+```sh
+BACKUP="/path/to/backup"          # holds the old tgz and the files you backed up
+DSH_HOME="${DSH_HOME:-$HOME/.dsh}"
+# Install the old package; replace desktop with web for a Web profile, or use the Plugins page
+dsh plugin --profile desktop add "$BACKUP/dsh-provider-codexcli-old-version.tgz" --offline
+```
+
+To restore a configuration file, copy that backed-up file to the actual default path listed above. Do the same for only the other individual files you actually need; don't copy a whole directory back. Check `DSH_CODEXCLI_BINDINGS` before restoring bindings.
+
+After restarting Desktop, check the version, routes/models, CLI path, dedicated defaults, speed preferences, bindings and archive records. For older configuration migration: upgrading from 0.3.3 through 0.3.9 keeps existing settings; earlier versions need routes, disabled entries and tool overrides checked, and custom routes using the built-in ID should be renamed first. When rolling back to a version that doesn't recognize v4 configuration, restore the matching backed-up configuration together.
+
+**Settings page after switching:** if an old settings page can't change available models, reopen the settings page and select again. Don't mix old and new pages; refreshing one page isn't enough.
+
+<a id="updater"></a>
+### Updater
+
+The standalone [dsh-provider-codexcli-update.mjs](https://github.com/MosCloud/dsh-provider-codexcli/blob/main/scripts/dsh-provider-codexcli-update.mjs) uses only Node built-ins. It doesn't need a repository clone, `npm install`, a GitHub login or other dependencies; it contacts official `MosCloud/dsh-provider-codexcli` GitHub Releases only while it runs. It **only checks, downloads and verifies**; it doesn't install, activate or modify the profile. It has been tested only on macOS with Node 26; other platforms haven't been verified.
+
+If the release page has no official GitHub Release yet, `check` returns `NO_RELEASE`. After release, save that single file from the Release attachments and run:
+
+```sh
+node dsh-provider-codexcli-update.mjs check --current 1.0.0
+node dsh-provider-codexcli-update.mjs download --current 1.0.0
+```
+
+Replace `1.0.0` with the current version; see `--help` for exact-version and output options. `check` reports `NO_RELEASE` when there is no official release and doesn't claim an update. `download` checks `SHA256SUMS` and the downloaded digest, then saves to `~/.dsh/plugin-packages/dsh-provider-codexcli/<version>/`; a matching local package is reused and a different file isn't overwritten. Install only when the command prints an absolute `Path:`; when it prints `NO_RELEASE`, `UP_TO_DATE` or another status without a path, don't install. A successful download isn't installed or active yet; then switch from the Plugins page on an idle Web profile, or quit Desktop and install from a terminal.

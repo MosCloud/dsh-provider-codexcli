@@ -10,7 +10,7 @@
 - **现象**：具备完整提交证据的线程会进入配置的 `DSH` 分组，满足条件后退代的旧受管线程会进入 `DSH · 历史`；但本机当前版本的 ChatGPT 桌面端仍会在「最近」中显示这些非归档线程。
 - **根因**：
   1. **分组不等于归档。** Codex 的 section 与 archived 是独立状态。插件只调用 `threadSection/create` 和 `thread/section/move`；受管线程回读时仍为 `archived=false`。协议层的 `thread/list` 还分别支持 archived、section、sourceKinds、父子关系、账号、项目与 cwd 等过滤；客户端「最近」的完整查询并未逆向确认，不能把归档状态当作唯一条件。但本机当前桌面端的实测足以确认：已有 section 的普通、非归档、交互式线程仍可出现，分组不能保证隐藏。
-  2. **DSH 子 agent 在 Codex 侧没有原生父子关系。** 截至 v0.1.4，DSH 子 agent 是独立的 DSH Session，经 `codex-cli-chat` 走同一套持久绑定并创建普通持久 Codex 线程。DSH 侧知道它是子代理，但 Codex 侧没有把它登记为原生 subagent；`thread/start.threadSource` 只是分析分类字符串，不能设置来源或父线程。当前桌面端因此把它作为普通条目显示，而不是作为父会话的子线程折叠。v0.2.2 的固定委派走 `codex-cli-agent`，仍创建可续聊的持久线程，并默认接受该线程出现在「最近」。
+  2. **DSH 子 agent 在 Codex 侧没有原生父子关系。** 截至 v0.1.4，DSH 子 agent 是独立的 DSH Session，经历史上的 `codex-cli-chat` 走同一套持久绑定并创建普通持久 Codex 线程（v0.3.0 起统一为 `codex-cli`）。DSH 侧知道它是子代理，但 Codex 侧没有把它登记为原生 subagent；`thread/start.threadSource` 只是分析分类字符串，不能设置来源或父线程。当前桌面端因此把它作为普通条目显示，而不是作为父会话的子线程折叠。v0.2.2 的历史固定委派走 `codex-cli-agent`，仍创建可续聊的持久线程，并默认接受该线程出现在「最近」。
   3. **历史行为边界。** 没有插件版本自动归档 DSH 线程；v0.1.0 的展示方案只有分组。但 v0.1.0 及 v0.1.1 之前的工作树会在安全替换后自动 `thread/delete` 旧线程，v0.1.1 起已同时移除自动删除与归档。早期探针观察到 `thread/archive` 写盘后返回 `thread not found` 并产生未处理拒绝；这是历史观察，不代表所有版本。本次排查时，`DSH · 历史` 的 6 条线程为已归档状态，可查日志中的 `thread/archive` 来自 Codex Desktop 客户端，插件自身仍不调用该 RPC。
 - **影响**：已观察到的直接影响是「最近」列表拥挤、可读性下降；当前实现下未发现由展示本身导致的回答或上下文错误。若将来引入自动归档，卸载线程对热绑定、冷恢复和精确续聊的影响需要单独验证，不能由分组的现有行为推断。
 - **当前决定：维持现状。** 当前不自动归档、不自动删除，也不伪造原生 subagent 身份。需要隐藏时可在 ChatGPT 中手动归档，但宜只处理已不再续聊、或已接受恢复风险的线程；新产生的 DSH 子 agent 线程仍可能再次出现。把 `threadSection` 设为空只会取消分组，不会隐藏线程。

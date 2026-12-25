@@ -6,6 +6,7 @@
  */
 
 import { execFile } from 'node:child_process'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { isAbsolute } from 'node:path'
 import { promisify } from 'node:util'
 
@@ -33,6 +34,7 @@ import { ArchiveLinker, ArchiveLinkStore, archiveLinkDomain, type ArchiveDescend
 import { BindingStore } from './binding-store.ts'
 import { randomUUID } from 'node:crypto'
 import { ModelCatalog, type CatalogSource } from './catalog.ts'
+import { installModelScopeGuard, ModelScopeRemote, type ModelScopePermit } from './model-scope.ts'
 import { PlacementManager } from './placement-manager.ts'
 import {
   AGENT_ROUTE_ID,
@@ -218,6 +220,8 @@ export function apply(ctx: Context, config: Config): void {
   // The settings namespace is the loader row id, which is what configuration
   // surfaces address; the plugin name is only the fallback for a bare mount.
   const settingsNs = ctx.fiber.entry?.options.id ?? name
+  const modelScopePermits = new AsyncLocalStorage<ModelScopePermit>()
+  installModelScopeGuard(ctx, modelScopePermits)
   const routeState = {
     registered: [] as { provider: string; displayName: string; mode: 'chat' | 'agent'; builtin?: true }[],
     rejected: [] as { provider: string; reason: 'reserved-agent-mode' | 'legacy-route-conflict' }[],
@@ -392,6 +396,7 @@ export function apply(ctx: Context, config: Config): void {
       builtinPlanned: currentRoutePlan()?.builtin,
       ...(builtin ? { dedicatedRegistered: !!ctx.get('codexCliDedicated') } : {}),
     }))
+    new ModelScopeRemote(ctx, settingsNs, modelScopePermits)
     // One optional lifecycle tracker for preset availability; lazily read only after owner authorization.
     const delegationPresetTracker = createPresetLifecycleTracker(ctx)
     try { ctx.effect(() => () => delegationPresetTracker.dispose(), 'codex-cli: delegation preset tracker cleanup') } catch {}

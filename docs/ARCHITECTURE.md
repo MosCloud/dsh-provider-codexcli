@@ -53,7 +53,12 @@ src/speed-store.ts  profile 私有的默认与会话意图、原子条件写入�
 src/index.ts        Bundle 入口：注册 model route/adapter、解析配置、共享 durable store/
                     coordinator/placement manager 与进程/目录生命周期；对外发布设置与连接状态；
                     读取宿主 attachments 服务，并仅为自有路由注册投影前新图检查；在 storageDomain
-                    inject 作用域内建立归档联动组件、订阅宿主归档事件并统一清理
+                    inject 作用域内建立归档联动组件、订阅宿主归档事件并统一清理；安装本实例的
+                    模型范围校验许可并注册窄 Owner Remote
+src/model-scope.ts  模型范围写入口保护：只在自己的 fiber 上监听 internal/config，比较原始
+                    models 属性（不折算缺省/非数组）；仅实例内 AsyncLocalStorage 许可且许可中的
+                    authorizeOwner guard 在提交校验时仍有效才放行；ModelScopeRemote 只接受
+                    {revision, models} 并调用原生 settings.mutate 写单一 models set
 src/adapter.ts      CodexChatAdapter（LlmAdapter）：模型路由、历史快照/摘要、
                     文件策略与 cwd 解析、线程绑定/重建/辅助隔离、turn 流式、取消/超时、usage；
                     合格主会话的动态工具声明、连接/线程/回合作用域与回调去重；
@@ -399,7 +404,12 @@ DSH Agent loop
   失败回执而丢失。
 - **配置边界**：`profileContext.dir/codex-cli-delegation.json` 为单一私有记录，
   未配置才用出厂值；保存意图而非当前默认档。跨进程文件锁内复核版本、归属和授权并原子替换。
-  写后由同一派发逻辑重新解析，未确认不能报生效。通用 settings 不持有该记录，仍能改变模型范围。
+  写后由同一派发逻辑重新解析，未确认不能报生效。通用 settings 不持有该记录，仍管理模型范围
+  的展示与受控写入。
+  `models` 仍是同一份 volatile 设置，但 1.0.0 起通用 settings 的 mutate/update/replace/unset
+  只能在没有原始 `models` 变化时通过；模型范围只能由插件实例的 Owner Remote
+  `codexCliModelScope/save` 以明确 `set ['models']` 写入，旧配置、显式 `[]` 与缺省继承的
+  原始属性语义保持不变。旧页面通过通用入口改其他共享设置的风险与整体混版门禁仍待评审。
   Owner 目录读取随内置路由报告 `routeState.dedicatedRegistered`（`codexCliDedicated` 的实际注册）。
   本页范围收窄在开关首写、冲突重试、手动重试和旧范围恢复前复核目标，不从网络失败推断工具缺席。
   `DelegationSettings` 的 read/save 与委派共用 prepare/resolve，设置访问不主动预热目录。
@@ -441,6 +451,9 @@ DSH Agent loop
   右栏地址、归档/恢复成功与失败、运行中不归档、权限端点、中英、归档提示按钮及原生通知、
   样式单次安装与卸载。宿主真实
   CLI 联动与隔离 rc.5 Web 原生菜单验收另存，不算默认离线门禁已覆盖真实模型或真实 CLI。
+  `v100-model-scope-check.mjs` 同由该路由探针导入，覆盖原始 `models` 属性比较、继承缺省与
+  显式 `[]`/非数组互写拒绝、其他 fiber 隔离、Owner Remote 成功/恢复/冲突/非 owner/非法请求、
+  排队取消时校验点零提交与旧实例许可隔离。
   速度菜单、失效提示和恢复由 `v023-ui-react-check.mjs` 覆盖。
   设置页独立探针覆盖控制器、事件、目录刷新与客户端桥接；离线门禁直接运行真实 ReactDOM/jsdom
  的 Flat Ledger 交互、双标签设置集成和目录刷新代际检查。d0 源级烟测不能替代真实交互；
@@ -487,7 +500,9 @@ DSH Agent loop
 - 文档权威表与历史文档索引：[docs/README.md](README.md)
 - 面向代码代理的仓库规则：[AGENTS.md](../AGENTS.md)
 
-## 7. 后续演进的稳定边界
+## 7. 历史演进与稳定边界
+
+以下按版本记录历史边界，旧 Work/Agent 双路由只作历史；当前默认只有统一路由 `codex-cli`。
 
 - `v0.1.1` 在不改变外部路由名称和权限语义的前提下，实现共享 durable store/协调器、辅助请求
   所有权隔离与受管展示生命周期：同一 session 稳定复用/安全换代，成功提交的线程唯一进入 S，
@@ -504,7 +519,7 @@ DSH Agent loop
 - `v0.2.2` 将 `codex-cli-chat` 重命名为 `codex-cli-work`（保留 chat 执行路径）、完成 v3
   配置迁移，并从公共模型目录隐藏 `codex-cli-agent` 保留固定委派。本开发态不兼容历史
   OpenAI 主/子会话旧模型选择；需要宿主菜单过滤的严格方案不在本版范围。
-- `v0.2.3 + 8S`（历史阶段，现行由 8R-B live owner Remote 模型编辑取代，条件见 `docs/DETAIL.md` 与 README）：设置模型区临时只读阶段曾禁用获取按钮与所有模型开关，旧 marker 仅提示并在显式恢复时写一次 `models`。当前 8R-B 在可信 live owner 目录、可写快照与健康完整证据下保持模型开关可操作：本地写证明 TTL（5 s）自然到期不再禁用健康列表或显示过期提示，只撤销本地写资格；点击开关时系统按需重新读取目录（过期点击多一次只读 Remote），上下文/选择/权限/证据一致才进入原有写前校验：同步核对已有证据并异步读取最新目录复核；每次点击只产生一个目标修改意图，不因重复点击反向切换，无关设置变化造成版本冲突时仍可按原有规则重新校验后重试一次（一次成功提交不等于一次物理写入请求）；不后台轮询。挂载/每次新连接各一次初始读取；同上下文手动刷新与写前校验双向协调合并、不互相取消，跨上下文/连接变化仍撤销旧代次并丢弃迟到结果。写前读取跨本地 TTL 但证据一致可成功；证据变化、真实 partial/stale/empty/failed、上下文变化仍零写并显示准确原因，真实目录读取失败或 Remote 授权失效清行；设置快照只读禁用编辑但不必然清空已展示目录；成功刷新只清除已解决的目录类错误，真实写错误与 retry target 保留；模型 pending 期间开关禁用并显示“正在保存…”，最后模型保护在本地 TTL 到期后仍保留。Profile/CLI 仍可写；CLI UI 使用四状态（inherited/base-value/explicit/unknown）与“恢复基础值/尝试恢复继承/取消编辑”，取消为纯本地零写，结果仅在真实确认回读后显示。混版风险未关闭，旧页仍能通用 mutate，受控换版属 8R/发布门。
+- `v0.2.3 + 8S`（历史阶段，现行由 8R-B live owner Remote 模型编辑取代，条件见 `docs/DETAIL.md` 与 README）：设置模型区临时只读阶段曾禁用获取按钮与所有模型开关，旧 marker 仅提示并在显式恢复时写一次 `models`。当前 8R-B 在可信 live owner 目录、可写快照与健康完整证据下保持模型开关可操作：本地写证明 TTL（5 s）自然到期不再禁用健康列表或显示过期提示，只撤销本地写资格；点击开关时系统按需重新读取目录（过期点击多一次只读 Remote），上下文/选择/权限/证据一致才进入原有写前校验：同步核对已有证据并异步读取最新目录复核；每次点击只产生一个目标修改意图，不因重复点击反向切换，无关设置变化造成版本冲突时仍可按原有规则重新校验后重试一次（一次成功提交不等于一次物理写入请求）；不后台轮询。挂载/每次新连接各一次初始读取；同上下文手动刷新与写前校验双向协调合并、不互相取消，跨上下文/连接变化仍撤销旧代次并丢弃迟到结果。写前读取跨本地 TTL 但证据一致可成功；证据变化、真实 partial/stale/empty/failed、上下文变化仍零写并显示准确原因，真实目录读取失败或 Remote 授权失效清行；设置快照只读禁用编辑但不必然清空已展示目录；成功刷新只清除已解决的目录类错误，真实写错误与 retry target 保留；模型 pending 期间开关禁用并显示“正在保存…”，最后模型保护在本地 TTL 到期后仍保留。Profile/CLI 仍可写；CLI UI 使用四状态（inherited/base-value/explicit/unknown）与“恢复基础值/尝试恢复继承/取消编辑”，取消为纯本地零写，结果仅在真实确认回读后显示。1.0.0 已在该历史边界上增加 `src/model-scope.ts` 对通用模型写入的服务端拒绝；旧页其他共享设置的混版写权限和整体受控换版门禁仍待评审。
 - `v0.2.3` 以 Flat Ledger 重写设置页并移除旧保存/撤销实现：四个纯 TS 设置模块构建期嵌入
   client.js；即时写、字段级错误/可执行重试、跨标签 Web Lock 刷新与恢复、completed tombstone
   与归一 [] 安全核对；模型区简化为每模型一开关（无 All/Custom radio），稳定 inventory 与确认

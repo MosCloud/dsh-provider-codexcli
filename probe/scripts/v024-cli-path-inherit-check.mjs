@@ -26,8 +26,8 @@ writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'synthetic', pri
 const patchPath = join(dir, 'cordis.patch.yml')
 // Explicit overlay equal to the base: active codexBin equals base, but the override is still explicit.
 writeFileSync(patchPath, stringify([
-  { insert: [{ id, name: 'dsh-provider-codexcli', config: { codexBin: bin, routes: {}, routeDefaultsVersion: 3 } }] },
-  { id, name: 'dsh-provider-codexcli', config: { codexBin: bin, routes: {}, routeDefaultsVersion: 3 } },
+  { insert: [{ id, name: 'dsh-provider-codexcli', config: { codexBin: bin, routes: {}, routeDefaultsVersion: 4 } }] },
+  { id, name: 'dsh-provider-codexcli', config: { codexBin: bin, routes: {}, routeDefaultsVersion: 4 } },
 ]))
 const blank = join(dir, 'blank.yml'); writeFileSync(blank, '[]\n')
 const profileContext = { dir, home: join(T,'home'), patchPath, name: 'synthetic', cwd: dir, overlayPaths: [], startedBundles: [], installAnchor: '/Applications/DeepSeek Harness.app/Contents/Resources/app/dsh/node_modules/@deepseek-ai/dsh/package.json', telemetryDisabledEnv: '1' }
@@ -99,21 +99,21 @@ try {
   ctl.restoreCliInherited(); await ctl.whenIdle()
   check(ctl.getState().errors.cli === undefined && ctl.getState().snapshot?.value?.codexBin === bin && ctl.getState().snapshot?.cliOrigin === 'unset',
     'bridge+controller restore inherited reaches base value with no unexpected-response/uncertain', JSON.stringify({ err: ctl.getState().errors.cli, val: ctl.getState().snapshot?.value?.codexBin, origin: ctl.getState().snapshot?.cliOrigin }))
-  // B5: with a sibling override (models) rc.5 unset resolves to an explicit base value.
+  // B5: with a sibling override (idleRecycleMinutes) rc.5 unset resolves to an explicit base value.
   r = await row()
-  await reader.mutate(id, [{ op: 'set', path: ['models'], value: ['a'] }], r.revision)
+  await reader.mutate(id, [{ op: 'set', path: ['idleRecycleMinutes'], value: 21 }], r.revision)
   ctl.acceptExternal((await host.describe()).value)
   r = await row()
   ctl.editCli(''); ctl.commitCli(); await ctl.whenIdle(); await new Promise(resolve => setTimeout(resolve, 20))
   r = await row()
-  check(r.value?.codexBin === '' && r.user?.codexBin === '', 'sibling models override plus explicit empty CLI override is persisted',
+  check(r.value?.codexBin === '' && r.user?.codexBin === '', 'sibling idleRecycleMinutes override plus explicit empty CLI override is persisted',
     JSON.stringify({ valueBin: r.value?.codexBin, userBin: r.user?.codexBin, origin: ctl.getState().snapshot?.cliOrigin, err: ctl.getState().errors, baseBin: r.base?.codexBin }))
   ctl.restoreCliInherited(); await ctl.whenIdle(); await new Promise(resolve => setTimeout(resolve, 20))
   const restored = ctl.getState(); r = await row()
-  check(restored.errors.cli === undefined && r.value?.codexBin === bin && r.user?.codexBin === bin && r.user?.models?.[0] === 'a'
+  check(restored.errors.cli === undefined && r.value?.codexBin === bin && r.user?.codexBin === bin && r.user?.idleRecycleMinutes === 21
     && restored.snapshot?.cliOrigin === 'explicit' && restored.snapshot?.baseCodexBin === bin && restored.snapshot?.userCodexBin === bin,
-    'restore with sibling models override settles as explicit base-value with no unexpected-response and keeps sibling override',
-    JSON.stringify({ err: restored.errors, origin: restored.snapshot?.cliOrigin, value: r.value?.codexBin, userBin: r.user?.codexBin, models: r.user?.models }))
+    'restore with sibling idleRecycleMinutes override settles as explicit base-value with no unexpected-response and keeps sibling override',
+    JSON.stringify({ err: restored.errors, origin: restored.snapshot?.cliOrigin, value: r.value?.codexBin, userBin: r.user?.codexBin, idleRecycleMinutes: r.user?.idleRecycleMinutes }))
   const callsBeforeAgain = faceMutates
   ctl.restoreCliInherited(); await ctl.whenIdle(); await new Promise(resolve => setTimeout(resolve, 20))
   const again = ctl.getState(); const afterAgain = await row()
@@ -132,7 +132,7 @@ try {
     for (const delivery of ['no-event', 'event-before-ACK', 'ACK-before-event']) for (const retry of [false, true]) {
       r = await row()
       await reader.mutate(id, [
-        { op: 'set', path: ['models'], value: ['a'] },
+        { op: 'set', path: ['idleRecycleMinutes'], value: 21 },
         { op: 'set', path: ['codexBin'], value: other },
       ], r.revision)
       let conflictMutates = 0
@@ -150,7 +150,7 @@ try {
           const current = await row()
           mutations.push({ ns, opsLength: ops.length, op: ops[0]?.op, path: Array.isArray(ops[0]?.path) ? [...ops[0].path] : [], expectedRevision: rev, preRevision: current.revision })
           const concurrent = retry && conflictMutates === 1
-            ? [{ op: 'set', path: ['models'], value: ['b'] }]
+            ? [{ op: 'set', path: ['idleRecycleMinutes'], value: 22 }]
             : [{ op: 'set', path: ['codexBin'], value: bin }]
           await reader.mutate(id, concurrent, current.revision)
           try {
@@ -203,7 +203,7 @@ try {
       }
       await waitTick(45)
       const conflictState = conflictCtl.getState(); const afterConflict = await row()
-      const expectedSibling = retry ? 'b' : 'a'
+      const expectedSibling = retry ? 22 : 21
       const finalRev = afterConflict.revision
       const deliveryState = externalDeliveries.at(-1)
       const expectedDeliveries = delivery === 'no-event' ? 0 : (retry ? 2 : 1)
@@ -226,10 +226,10 @@ try {
       check(conflictMutates === (retry ? 2 : 1) && conflictState.errors.cli?.code === 'conflict'
         && conflictState.snapshot?.value?.codexBin === bin && cliRestoreKind(conflictState.snapshot) === 'base-value'
         && conflictState.pending.cli !== true && conflictState.optimistic.cli === undefined
-        && afterConflict.value?.codexBin === bin && afterConflict.user?.codexBin === bin && afterConflict.user?.models?.[0] === expectedSibling
+        && afterConflict.value?.codexBin === bin && afterConflict.user?.codexBin === bin && afterConflict.user?.idleRecycleMinutes === expectedSibling
         && deliveryOk && mutationOpsOk && codesOk && finalControllerOk,
         `B5 ${retry ? 'retry' : 'first'} ${delivery} explicit conflict: real unset ops, actual delivery, controller final revision/source and Host state`,
-        JSON.stringify({ mutates: conflictMutates, codes, codesOk, err: conflictState.errors, pending: conflictState.pending, origin: conflictState.snapshot?.cliOrigin, value: afterConflict.value?.codexBin, userBin: afterConflict.user?.codexBin, models: afterConflict.user?.models, finalRev, controllerRev: conflictState.snapshot?.revision, deliveryOk, mutationOpsOk, finalControllerOk, events, acceptExternalCalls, externalDeliveries, mutations }))
+        JSON.stringify({ mutates: conflictMutates, codes, codesOk, err: conflictState.errors, pending: conflictState.pending, origin: conflictState.snapshot?.cliOrigin, value: afterConflict.value?.codexBin, userBin: afterConflict.user?.codexBin, idleRecycleMinutes: afterConflict.user?.idleRecycleMinutes, finalRev, controllerRev: conflictState.snapshot?.revision, deliveryOk, mutationOpsOk, finalControllerOk, events, acceptExternalCalls, externalDeliveries, mutations }))
       if (off) off()
       conflictCtl.dispose()
     }

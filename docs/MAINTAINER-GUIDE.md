@@ -236,7 +236,7 @@
 - **第八轮 B5 草稿清理权限与错误持续性。** 当前实现明确区分：独立未提交草稿的完整 `cliStateKey` 基线归自己，旧意图结算只能推进真正依赖它的草稿基线，清空草稿则需要 `cliDraftIntent === intent`（本次提交的草稿）且目标匹配，不能仅凭 `trim() === target` 清理独立草稿（例如 `" /base "`）。外部事件若有效 CLI 文本相同但完整来源变化（如 explicit base-value→inherited），先判定并保留独立草稿、置 invalidated/reconfirm/external-edit，再取消 active/queue；真正外部第三值仍保持原清草稿策略：一旦已失效独立草稿遇到**真实 effective CLI 变化**（如 `/base`→`/third`，即便 base 同时变化、origin 为 inherited 或 explicit base-value，或对账读取先于同 revision 事件），`acceptExternal` 与 `observeSnapshot` 共用 `clearInvalidatedCliDraftForEffectiveChange(previous, snapshot)`，取消 pending CLI active/queue、清草稿、显示第三 Host 值并保持 external-edit；同 effective 的来源往返/重复事件仍保留失效草稿。`cliDraftInvalidated` 草稿的 external-edit 在错误退休循环、自身匹配事件、optimistic 匹配、stale retry 清理、failCliIntent 及 settle 无写/确认分支中均受保护，来源往返、重复事件、新 revision 同状态、旧成功/丢失/明确冲突回执都不能清除或重写其基线；重新编辑重捕当前可信基线并解除失效限制，提交时清错（`editCli` 本身不直接清错）；重新编辑为 Host 当前显式值后零写提交会清除旧 external-edit，但不改变 inherited 与 explicit 的目标语义。清错/清草稿/撤权/dispose/重建仍优先遵循既有生命周期边界。所有可信快照入口必须共用同一接纳语义：`withExclusive` 的 `io.describe()` 与成功 `io.mutate()` 回执也调用 `observeSnapshot`，不得直接覆盖 `this.snapshot`；否则独占读取/冲突对账先看到真正第三值时会绕过失效草稿清理，后续同 revision 事件无法补救。
 - **第八轮 S2 入口与负控口径。** `NewExpression`（`new require(...)`、嵌套括号、`new module.require(...)`、`new module[('require')](...)`）与 CallExpression 共用 callee/成员键/参数括号归一化与已知目标判定，arguments 可能缺省需防护；无关构造调用保持允许。ASAR pattern 映射除映射结果外，还校验 wildcard 捕获段（拒绝空段、`.`、`..`、大小写不敏感完整 `node_modules`）；物理 Node helper 对捕获 `.` 报 `ERR_INVALID_MODULE_SPECIFIER`。strict 负控断言必须联合验证无启动/信号/超时异常、正常 exit1、A/B 零执行、输出含 `DSH_SOURCE` 与手写准确 reason，并按行前缀排除 `DSH runtime source` 与 `CANDIDATE DSH runtime source` 成功身份输出（不能只排除带冒号的旧前缀）；近邻 strict 预期 reason 使用手写常量，不能从 direct 结果反推。普通模式 host unset/host B/candidate B 三条跨安装负控也复用同一 `rejectionReasonOk`，不得只检查退出码非零。旧式非严格 CJS 八进制等 TypeScript 解析诊断当前仍 fail-closed，作为后续兼容性任务（N3），不要直接放宽全部 parseDiagnostics。
 - **旧 marker 仅是历史提示。** 新旧 marker 只读解码（旧 token 可为小数；忽略 completed tombstone；损坏/冲突/来源不明无动作）。仅当当前 effective `models:[]`、`modelsOrigin==='explicit'` 且历史范围非空时显示提示：当前不限、记录中曾为 `[ids]`；明确说明是历史、不能证明当前不限是误操作。不要自动锁设置、恢复、删除/覆盖 marker 或无 marker 时把 `[]` 当事故。用户点“恢复为 `[ids]`”是唯一模型范围写例外：在 `controller.withExclusive` 内 fresh describe 并重新读 marker，要求 writable、revision===所见、token/连接/会话代次/namespace/目标列表完全一致且当前仍显式空；只写一次 `set models`，不写 token。冲突、未知回执、断线或任何变化取消此次确认并只重读，不自动重试、不迁移到新 revision；成功后也不自动清理 marker（非空范围自然隐藏提示）。
-- **混版风险未关闭。** 旧页面仍能调用通用 mutate/lift；8R-B 的 live owner 目录编辑只代表新版行为，不关闭混版风险。受控换版（停写→排空在途/迟到恢复→清退旧连接/资源→核验范围→开放）与真实旧页/双上下文验收属 8R 和发布门；不要声称仅靠新版 UI 已关闭混版，也不要修改宿主/旧页。
+- **混版风险按范围表述。** 1.0.0 的 `src/model-scope.ts` 在插件自己的 `internal/config` 校验点拒绝没有本次实例许可的原始 `models` 变化，并把新版页面的明确 `set models` 收到 Owner Remote；旧页的通用 mutate/update/replace/unset 不能改新版本有效模型范围。旧页仍可能写其他共享设置，整体混版风险和发布门仍待独立评审；不要声称仅靠新版 UI 已关闭全部混版风险，也不要修改宿主/旧页。
 - 模型错误呈现：`modelsErrorView.kind` 必须区分 recovery/fetch/write；只有可见错误是 write 且 retry
   目标当前可执行时才渲染 inline Retry。新模型写入失败清旧 fetchFailure；旧 CLI/route/token
   上下文的写入错误与 retry 要撤销，但当前写入真正触发的 context conflict 要继续在 assertive
@@ -344,11 +344,11 @@
   下拉菜单 → 安装第三方插件**（英文 Add plugin → Install a third-party plugin），粘贴另一个
   版本的 tgz 绝对路径；已有本地包没有单独的“检查更新”按钮，不要自动卸载，页面拒绝或提示重启时
   按提示处理。
-- **热换只按实测范围表述。** 0.3.10 只在隔离的 DSH 0.3.0-rc.5 Web profile（启用 HMR、无并发任务
-  和其他旧页面）实测 0.3.9↔0.3.10 原生插件页切换无需重启、设置保留。个人 Desktop 退出后不能
+- **热换只按实测范围表述。** 隔离的 DSH 0.3.0-rc.5 Web profile（启用 HMR、无并发任务
+  和其他旧页面）实测可在插件页换版或回退，无需重启且保留原设置。个人 Desktop 退出后不能
   操作插件页，停机换版直接给 `dsh plugin --profile desktop add … --offline`，再启动；不能推广到
-  其他版本或环境。0.3.13 仍是个人体验版，首个公开版计划 1.0.0；混版写入风险仍是独立发布阻塞项，
-  不因页面换版通过而关闭。
+  其他版本或环境。当前仓库为 1.0.0 候选，尚未正式发布；模型范围写入口已有保护，但整体混版与
+  发布门仍待评审，不因页面换版通过而关闭。
 - 文档改动必须与实际行为同提交节奏：行为/默认值/限制/设置字段变化同步更新 README 双语、
   DETAIL、CHANGELOG、FIX-LOG、必要 ARCHITECTURE/AGENTS/ROADMAP。不要留下“计划提供”“v0.1.x
   仍保留”之类的过期表述。

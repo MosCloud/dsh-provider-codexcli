@@ -223,6 +223,12 @@ async function mount(options = {}) {
   const props = registration.meta.inject()
   if (options.delegation) props.delegation = options.delegation
   if (options.readCatalog !== undefined) props.readCatalog = options.readCatalog
+  if (options.modelScope !== undefined) props.modelScope = options.modelScope === null ? undefined : options.modelScope
+  else props.modelScope = {
+    async save(request) {
+      return settings.mutate(NS, [{ op: 'set', path: ['models'], value: request.models }], request.revision)
+    },
+  }
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = createRoot(container)
@@ -1096,6 +1102,11 @@ await test('8R-B production descriptor mount, RemoteResult unwrap and legacy cac
     const desc = m.mountedCatalog.find(d => d.descriptors?.some(x => x.service === 'codexCliCatalog'))
     check(desc !== undefined && desc.descriptors[0].parameters.length === 0 && desc.descriptors[0].cancellation?.parameter === 'signal',
       'production client mounts rc.5 contribution with zero-parameter codexCliCatalog descriptor', { mounted: m.mountedCatalog })
+    const scopeDesc = m.mountedCatalog.find(d => d.descriptors?.some(x => x.service === 'codexCliModelScope'))
+    const scopeMethod = scopeDesc?.descriptors?.find(x => x.service === 'codexCliModelScope')
+    check(scopeMethod?.method === 'save' && scopeMethod?.namespace === 'codexCliModelScope' && scopeMethod?.parameters?.length === 1
+      && scopeMethod?.parameters?.[0]?.name === 'request' && scopeMethod?.cancellation?.parameter === 'signal',
+    'production client mounts the narrow owner-only model scope save descriptor', { mounted: m.mountedCatalog })
     check(reads >= 1 && m.byLabel('启用模型 a')?.disabled === false && m.byLabel('启用模型 b')?.disabled === false,
       'RemoteResult ok/value is unwrapped into live trusted React view', { reads })
     check(modelsFace.calls === 0 && m.byLabel('启用模型 cached-ghost') === null,

@@ -848,6 +848,7 @@ await import('./v038-delegation-call-check.mjs')
 await import('./v0311-find-subagent-check.mjs')
 await import('./v0313-archive-link-check.mjs')
 await import('./v0313-archive-ui-check.mjs')
+await import('./v100-model-scope-check.mjs')
 if (process.exitCode) failed += 1
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)
 process.exitCode = failed === 0 ? 0 : 1
