@@ -125,6 +125,7 @@ const state = {
   projectionDefs: clone(initial.projections),
   workspacePhase: 'ready', workspaceState: 'idle', workspaceError: null,
   refreshThrows: null, refreshCalls: 0, projectionCalls: [], usingCalls: [], openCalls: [], promptCalls: 0, events: [],
+  notices: [],
   usingOpenState: 'open', usingOpenError: null, usingThrows: null,
 }
 const resetDynamic = () => {
@@ -137,7 +138,7 @@ const resetDynamic = () => {
   state.projectionDefs = clone(initial.projections)
   state.workspacePhase = 'ready'; state.workspaceState = 'idle'; state.workspaceError = null
   state.refreshThrows = null; state.refreshCalls = 0; state.projectionCalls = []
-  state.usingCalls = []; state.openCalls = []; state.promptCalls = 0; state.events = []
+  state.usingCalls = []; state.openCalls = []; state.promptCalls = 0; state.events = []; state.notices = []
   state.usingOpenState = 'open'; state.usingOpenError = null; state.usingThrows = null
 }
 
@@ -186,7 +187,8 @@ const locale = {
 const registrations = []
 const disposers = []
 const commandUi = { register(contribution) { registrations.push(contribution); return () => {} } }
-const services = { commandUi, sessions, workspaces, uiWorkspace, remoteAccess }
+const contextMenus = { notify(text) { state.notices.push(text) } }
+const services = { commandUi, sessions, workspaces, uiWorkspace, remoteAccess, contextMenus }
 const scope = {
   get(name) { return services[name] },
   effect(fn) { const dispose = fn(); if (typeof dispose === 'function') disposers.push(dispose); return dispose },
@@ -213,10 +215,18 @@ await (async () => {
   resetDynamic()
   const options = await optionsOf()
   const ids = options.map(option => option.id)
-  check(JSON.stringify(ids) === JSON.stringify(['child-b1', 'child-prov', 'child-a2', 'child-a1', 'child-running']),
-    'only authorized host-listed continuable direct children of ordinary parents; newest activity first', JSON.stringify(ids))
-  check(!options.some(option => ['child-ap', 'child-ac', 'child-oneshot', 'child-external', 'child-unknown', 'child-synthetic', 'child-mismatch', 'child-blank', 'child-side', 'child-sub', 'child-denied', 'child-pd'].includes(option.id)),
-    'archived, denied, non-continuable, synthesized-only and mismatched/non-main rows are excluded')
+  check(JSON.stringify(ids) === JSON.stringify(['child-b1', 'child-prov', 'child-a2', 'child-a1', 'child-running', 'child-ap', 'child-ac']),
+    'authorized active local children first, then archived children (archived parent and individually archived) at the end', JSON.stringify(ids))
+  check(!options.some(option => ['child-oneshot', 'child-external', 'child-unknown', 'child-synthetic', 'child-mismatch', 'child-blank', 'child-side', 'child-sub', 'child-denied', 'child-pd'].includes(option.id)),
+    'denied, non-continuable, synthesized-only and mismatched/non-main rows are excluded')
+  const archivedOption = options.find(option => option.id === 'child-ac')
+  const parentArchivedOption = options.find(option => option.id === 'child-ap')
+  check(archivedOption?.archived === true && archivedOption.archivedReason === 'child' && archivedOption.badge === '已归档'
+    && archivedOption.detail === '子任务已归档 · 在原主会话恢复' && archivedOption.label === '校对翻译',
+  'individually archived local child is searchable, marked Archived with stable child reason and restore hint', JSON.stringify(archivedOption))
+  check(parentArchivedOption?.archived === true && parentArchivedOption.archivedReason === 'parent' && parentArchivedOption.badge === '已归档'
+    && parentArchivedOption.detail === '已归档主会话 · 在工作区恢复主会话',
+  'child of an archived main session stays searchable as archived with the parent reason and workspace hint', JSON.stringify(parentArchivedOption))
   check(state.projectionCalls.length === 0 && state.usingCalls.length === 0 && state.openCalls.length === 0 && state.promptCalls === 0,
     'idle summary catalogs are used as-is: no extra projection reads, activation, open or messages; empty parents cost nothing')
   const b = options.find(option => option.id === 'child-b1')
@@ -239,8 +249,11 @@ await (async () => {
   check(command.label() === 'Find delegated subagents' && command.description() === 'Find and continue tasks across sessions'
     && command.ui.searchLabels().placeholder === 'Search task or main session title…'
     && enOptions.find(option => option.id === 'child-b1')?.badge === 'Idle'
-    && enOptions.find(option => option.id === 'child-prov')?.badge === 'Running',
-  'en host locale switches command, search hint and status badges')
+    && enOptions.find(option => option.id === 'child-prov')?.badge === 'Running'
+    && enOptions.find(option => option.id === 'child-ac')?.badge === 'Archived'
+    && enOptions.find(option => option.id === 'child-ac')?.detail === '子任务已归档 · Restore in the original main session'
+    && enOptions.find(option => option.id === 'child-ap')?.detail === '已归档主会话 · Restore the main session in the workspace',
+  'en host locale switches command, search hint, archive badge and both restore hints')
 
   resetDynamic()
   delete state.projections['root-b']
@@ -252,8 +265,53 @@ await (async () => {
   resetDynamic()
   state.archived.push('child-b1')
   const archived = await optionsOf()
-  check(!archived.some(option => option.id === 'child-b1') && state.projectionCalls.length === 0,
-    'archiving a child removes it before any catalog read')
+  const archivedIds = archived.map(option => option.id)
+  check(JSON.stringify(archivedIds) === JSON.stringify(['child-prov', 'child-a2', 'child-a1', 'child-running', 'child-ap', 'child-ac', 'child-b1'])
+    && archived.find(option => option.id === 'child-b1')?.archived === true
+    && archived.find(option => option.id === 'child-b1')?.archivedReason === 'child'
+    && archived.find(option => option.id === 'child-b1')?.badge === '已归档'
+    && archived.find(option => option.id === 'child-b1')?.detail === '安装指南 · 在原主会话恢复'
+    && state.projectionCalls.length === 0,
+  'archiving a child moves it to the gray archived tail without any extra catalog read', JSON.stringify(archivedIds))
+
+  resetDynamic()
+  state.archived.push('child-a1')
+  const duplicates = await optionsOf()
+  const archivedDuplicate = duplicates.find(option => option.id === 'child-a1')
+  const activeDuplicate = duplicates.find(option => option.id === 'child-a2')
+  check(archivedDuplicate?.archived === true && archivedDuplicate.badge === '已归档'
+    && archivedDuplicate.detail === '发布说明 · #child-a1 · 在原主会话恢复'
+    && activeDuplicate?.archived === false && activeDuplicate.detail === '发布说明 · #child-a2',
+  'same-label same-owner archived task keeps its short-id distinction before the restore hint',
+  JSON.stringify({ archivedDuplicate, activeDuplicate }))
+
+  resetDynamic()
+  const withArchived = await optionsOf()
+  const gray = withArchived.find(option => option.id === 'child-ac')
+  const parentGray = withArchived.find(option => option.id === 'child-ap')
+  state.usingCalls = []; state.openCalls = []; state.promptCalls = 0
+  const accepted = await command.ui.onSelect(gray, { sessionId: 'root-a' })
+  check(accepted === undefined && state.usingCalls.length === 0 && state.openCalls.length === 0 && state.promptCalls === 0
+    && state.notices.at(-1) === '子任务已归档，请先在原主会话恢复',
+  'accepting an individually archived gray option shows the subtask restore notice without navigation, restore or message')
+  state.notices = []
+  const acceptedParent = await command.ui.onSelect(parentGray, { sessionId: 'root-a' })
+  check(acceptedParent === undefined && state.usingCalls.length === 0 && state.openCalls.length === 0 && state.promptCalls === 0
+    && state.notices.at(-1) === '主会话已归档，请先在工作区取消归档',
+  'accepting a parent-archived gray option prefers the workspace restore notice and performs no action')
+
+  // Restoring parent and child makes the original task active and selectable again.
+  state.archived = []
+  const restored = (await optionsOf()).find(option => option.id === 'child-ac')
+  check(restored?.archived === false && restored?.archivedReason === null && restored?.badge === '空闲' && restored?.detail === '子任务已归档'
+    && state.notices.at(-1) === '主会话已归档，请先在工作区取消归档',
+  'restored child returns to normal active option state, owner detail and no archive reason', JSON.stringify(restored))
+  state.usingCalls = []; state.openCalls = []; state.events = []
+  await command.ui.onSelect(restored, { sessionId: 'root-a' })
+  check(state.usingCalls.length === 1 && state.usingCalls[0].parentId === 'root-child-archived'
+    && JSON.stringify(state.openCalls) === JSON.stringify([{ parentSessionId: 'root-child-archived', childSessionId: 'child-ac', mode: 'continuable' }])
+    && state.promptCalls === 0,
+  'restored original task opens its real parent/child address again', JSON.stringify({ using: state.usingCalls, open: state.openCalls }))
 })()
 
 await (async () => {

@@ -76,9 +76,29 @@ A running task gets the addition at its next step. An idle task resumes its own 
 
 Enter `/find-subagent` in the composer, then choose **Find delegated subagents** from the menu to open the native task picker. Search by task name or owning main-session title; each row shows the task, its status and owning main session. For example, if two main sessions both delegated "Proofread translation", filter by the main-session title "Release notes".
 
-"Idle" only means the task isn't running now; it doesn't mean the task is complete. Only local direct child tasks you can access, that aren't archived and that accept follow-ups are listed. Archived main sessions or child tasks don't appear. Selection checks access, relation and archive state again, so stale or archived entries aren't opened.
+"Idle" only means the task isn't running now; it doesn't mean the task is complete. The list includes local direct child tasks you can access. Archived tasks stay listed after available ones: dimmed, searchable and not continuable. An archived main session gives the hint **The main session is archived. Unarchive it in the workspace first.**; an individually archived subtask gives **The subtask is archived. Restore it in its original main session first.** Clicking a gray row or selecting it with Enter or Tab only shows the matching hint; DSH closes the picker and nothing is opened, restored or sent.
 
-Searching for or opening a task does not send a message or call a model. Selecting a task returns to its original child session; follow-up results still go back to the original main session. When using natural-language lookup, the main model can only see tasks in the current session.
+Selecting an ordinary option checks access, relation and archive state again: a task archived after the picker opened is still refused and isn't opened. Searching for or opening an ordinary task sends no message and calls no model. Selecting it returns to the original child session; follow-up results still go back to the original main session. When using natural-language lookup, the main model can only see tasks in the current session; models also cannot find or continue archived tasks. After restoring a task, the original conversation can still be found and opened by its task name.
+
+### Archive, restore and Codex threads
+
+When you archive a session in DSH, DSH first marks it archived and stops its work. The plugin archives the current Codex threads it still manages together: the main session's own thread and eligible current threads of its child tasks. A managed thread here already has a binding, is still in the archive-time Codex group, its last completed turn can be verified, and it isn't running or taken over by another client when archived. Archiving one child task affects only that branch; a separately archived child isn't processed again when its parent is archived, and restoring the parent later doesn't bring it back.
+
+These records stay as they are:
+
+- Old threads moved to **DSH · 历史** when the plugin replaces a managed thread normally. This is only a Codex group, not archive, and doesn't change DSH's archive state.
+- Threads you moved to another group in Codex, that another client continued or took over, that you already archived manually, or that the plugin doesn't manage.
+- Threads still busy or whose state can't be confirmed when archived.
+
+Unarchiving restores only threads linked by this session's operation that still belong to the original session; it doesn't restore other records or threads you manage by hand. Archive isn't deletion: deleting a DSH session doesn't delete Codex records, and this version doesn't follow deletion.
+
+**Restore and continue in DSH**
+
+- A single child task: open **Subagents** in the original main session's session panel. Normally hovering or moving keyboard focus to the task's time reveals the archive icon; the original arrow at the far right still opens the sidebar. Running tasks don't offer archive and are never stopped forcibly. An archived local child is dimmed there and keeps **Archived** and a restore icon at the row end; click the restore icon to restore it. Clicking the gray task itself shows the native notice **The subtask is archived. Restore it in its original main session first.** and doesn't open or continue it.
+- A whole main session with its child tasks: in the sidebar choose **View options → All conversations (show archived)**, then **Unarchive session** from the target session's native menu. In `/find-subagent`, child tasks of an archived main session remain searchable but are all dimmed after available rows; selecting one only shows **The main session is archived. Unarchive it in the workspace first.** They can be opened again only after restoring the main session.
+- After restoring, send a new message in the original DSH session. Native Codex unarchive only puts the thread files back; the current connection doesn't reload them automatically. On the next continuation the plugin reconnects the original thread and checks its last completed turn. If it verifies, the original thread and its history are kept; only when it can't verify does it start a new thread from the current valid history.
+
+**Visible cases where linkage is skipped**: if a task is still busy when archived, if its thread was moved to another group in Codex or advanced by another client, or if the Codex group name (`threadSection`) is cleared or changed to another group, that thread is skipped. The DSH archive or unarchive still takes effect. Keep `threadSection` at the archive-time group (default **DSH**) so later archive and restore operations can keep attempting linkage; handle manually managed threads in Codex yourself. A single failure doesn't affect other matching threads and is never shown as success.
 
 ### Dispatch with commands
 
@@ -147,7 +167,7 @@ A manual override under `llm-codex-cli` in `~/.dsh/profiles/<profile>/cordis.pat
 | `modelCacheTtlMinutes` | 60 | Model list cache lifetime in minutes |
 | `idleRecycleMinutes` | 60 | Idle minutes before rechecking a thread. History stays on disk. |
 | `maxThreads` | 32 | Limits cached threads only. Saved sessions stay on disk. |
-| `threadSection` | DSH | Codex group name. Leave empty to disable grouping. |
+| `threadSection` | DSH | Codex group name. Leave empty to disable grouping; when empty or different from the archive-time group, archive/restore linkage skips the thread. |
 
 ## Permissions and limits
 
@@ -167,7 +187,7 @@ Directory and permission changes apply to the next request. **Stopping a task or
 
 After a restart, the plugin tries to resume the same Codex thread. If it can't verify the thread, or you edit or compact history, it may resend the current history. The next reply may take longer. Avoid continuing the same thread in two clients at once. After upgrading from 0.3.8, the first request in an existing OpenAI main session may start a new Codex thread and carry over the recoverable DSH conversation. Existing child sessions can stay in use.
 
-In the Codex app, saved threads usually appear under **DSH**. Replaced threads may move to **DSH · 历史**. Grouping doesn't archive a thread. Deleting a DSH session leaves its Codex records intact.
+In the Codex app, saved threads usually appear under **DSH**. Replaced threads may move to **DSH · 历史**. That is only the old-thread group from normal replacement, not archive; see the archive section above for the difference between archive, restore and deletion. Deleting a DSH session leaves its Codex records intact.
 
 ### Read-state sync after delivery
 
@@ -192,8 +212,8 @@ After DSH receives the complete answer from an OpenAI main session or child agen
 
 ### Upgrade or roll back
 
-Version 0.3.11 is a personal evaluation build, not a public release; the first public release is planned for 1.0.0. Mixing old and new pages can still overwrite shared settings.
+Version 0.3.13 is a personal evaluation build, not a public release; the first public release is planned for 1.0.0. Mixing old and new pages can still overwrite shared settings.
 
 Use the single-file [dsh-provider-codexcli-update.mjs](https://github.com/MosCloud/dsh-provider-codexcli/blob/main/scripts/dsh-provider-codexcli-update.mjs) to check or download: no repository clone, dependency install or GitHub login. `check` reports `NO_RELEASE` when no official release exists; `download` verifies checksums and digest before saving to a versioned path, and only a printed `Path:` means an installable package exists. A download isn't installed or active.
 
-On personal Desktop, quit Desktop and run `dsh plugin --profile desktop add "/absolute/path/dsh-provider-codexcli-0.3.11.tgz" --offline`, then start and check; roll back with the old absolute path. The isolated rc.5 Web profile was tested switching or rolling back on the plugin page by choosing another version's tgz, then Install and Enable now, without a restart and with existing settings kept; this applies only to that environment, so follow any refusal or restart prompt. Keep the old tgz and configuration; upgrading from 0.3.3 through 0.3.9 keeps settings, and earlier versions need routes, disabled entries and tool overrides checked; rename any custom route using the built-in ID first. When rolling back to a version that doesn't recognize v4 settings, restore the backed-up matching configuration together. Full steps, backups and the mixed-version risk are in [README: Upgrade and rollback](https://github.com/MosCloud/dsh-provider-codexcli/blob/main/README.en.md#upgrade-and-rollback).
+On personal Desktop, quit Desktop and run `dsh plugin --profile desktop add "/absolute/path/dsh-provider-codexcli-0.3.13.tgz" --offline`, then start and check; roll back with the old absolute path. The isolated rc.5 Web profile was tested switching or rolling back on the plugin page by choosing another version's tgz, then Install and Enable now, without a restart and with existing settings kept; this applies only to that environment, so follow any refusal or restart prompt. Keep the old tgz and configuration; upgrading from 0.3.3 through 0.3.9 keeps settings, and earlier versions need routes, disabled entries and tool overrides checked; rename any custom route using the built-in ID first. When rolling back to a version that doesn't recognize v4 settings, restore the backed-up matching configuration together. Full steps, backups and the mixed-version risk are in [README: Upgrade and rollback](https://github.com/MosCloud/dsh-provider-codexcli/blob/main/README.en.md#upgrade-and-rollback).

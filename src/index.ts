@@ -29,6 +29,7 @@ import { createDelegationGateway, type DelegationAccess } from './delegation-cal
 import { DelegationDefaultsRemote } from './delegation-defaults-remote.ts'
 import { collectDelegationDefaultsWitness, createPresetLifecycleTracker } from './delegation-defaults-witness.ts'
 import { AgentActivityStore, agentActivityDomain } from './agent-activity-store.ts'
+import { ArchiveLinker, ArchiveLinkStore, archiveLinkDomain, type ArchiveDescendantRow } from './archive-link.ts'
 import { BindingStore } from './binding-store.ts'
 import { randomUUID } from 'node:crypto'
 import { ModelCatalog, type CatalogSource } from './catalog.ts'
@@ -793,6 +794,97 @@ export function apply(ctx: Context, config: Config): void {
       })
       return dispose
     }, `codex-cli: route ${profile.provider}`)
+  }
+
+  // DSH archive / restore follow-up for currently managed Codex threads
+  // (v0.3.13). Follow the activity domain's lifecycle: the storage scope is
+  // awaited by ctx.inject (it may arrive after apply), and owns the linker,
+  // host-event subscriptions and cleanup together. No startup scan or polling.
+  if (hasActivity && typeof ctx.provide === 'function') {
+    ctx.inject(['storageDomain'], (scope) => {
+      let closed = false
+      let archiveRecords: ArchiveLinkStore | undefined
+      const opening = scope.storageDomain.open(archiveLinkDomain)
+      const recordsReady = opening.then((domain) => {
+        if (closed) return undefined
+        try {
+          archiveRecords = new ArchiveLinkStore(domain)
+          return archiveRecords
+        } catch (error) {
+          ctx.logger.warn(`codex-cli: archive link storage could not be read: ${error instanceof Error ? error.message : String(error)}`)
+          return undefined
+        }
+      }, (error: unknown) => {
+        ctx.logger.warn(`codex-cli: archive link storage unavailable: ${error instanceof Error ? error.message : String(error)}`)
+        return undefined
+      })
+      const linker = new ArchiveLinker({
+        store: bindingStore,
+        coordinator: sessionCoordinator,
+        placement: placementManager,
+        adapters: () => adapters,
+        ensureServer: () => ensureServer(),
+        records: async () => await recordsReady,
+        host: {
+          liveHeader: (id) => {
+            try {
+              const sessions = ctx.get?.('sessions') as { get?: (id: string) => unknown } | undefined
+              const session = sessions?.get?.(id) as { header?: { readonly origin?: string; readonly parentSession?: string } } | undefined
+              return session?.header
+            } catch { return undefined }
+          },
+          storedHeader: async (id) => {
+            const persistence = ctx.get?.('sessionPersistence') as {
+              stat?: (id: string) => Promise<{ header?: { readonly origin?: string; readonly parentSession?: string } } | undefined>
+            } | undefined
+            if (persistence === undefined || typeof persistence.stat !== 'function') throw new Error('session persistence unavailable')
+            return (await persistence.stat(id))?.header
+          },
+          descendants: async (rootId) => {
+            const subagents = ctx.get?.('subagents') as {
+              listDescendants?: (id: string) => Promise<readonly ArchiveDescendantRow[]>
+            } | undefined
+            if (subagents === undefined || typeof subagents.listDescendants !== 'function') throw new Error('subagent catalog unavailable')
+            return await subagents.listDescendants(rootId)
+          },
+          archivedSessionIds: () => {
+            try {
+              const registry = ctx.get?.('workspaceRegistry') as { archivedSessionIds?: unknown } | undefined
+              const ids = registry?.archivedSessionIds
+              return Array.isArray(ids) ? ids as readonly string[] : undefined
+            } catch { return undefined }
+          },
+          agentStatus: (id) => {
+            try {
+              const agents = ctx.get?.('agents') as { get?: (id: string) => unknown } | undefined
+              const status = (agents?.get?.(id) as { status?: unknown } | undefined)?.status
+              return typeof status === 'string' ? status : undefined
+            } catch { return undefined }
+          },
+          sectionState: () => readSectionState(),
+        },
+        logger: ctx.logger,
+      })
+      // Host events dispatch from the plugin's root Cordis context.
+      const events = ctx as unknown as {
+        on?: (event: string, listener: (...args: unknown[]) => unknown, options?: { global?: boolean }) => unknown
+      }
+      events.on?.('workspace/session-archived', (payload) => {
+        const sessionId = (payload as { sessionId?: unknown } | undefined)?.sessionId
+        if (typeof sessionId === 'string' && sessionId.length > 0) linker.onArchived(sessionId)
+      }, { global: true })
+      events.on?.('workspace/session-unarchiving', (payload) => {
+        const sessionId = (payload as { sessionId?: unknown } | undefined)?.sessionId
+        if (typeof sessionId !== 'string' || sessionId.length === 0) return undefined
+        return linker.onUnarchiving(sessionId)
+      }, { global: true })
+      scope.effect(() => async () => {
+        closed = true
+        await linker.stop()
+        archiveRecords = undefined
+        await opening.then(async (domain) => { await domain.close() }).catch(() => { /* already closed with the facility */ })
+      }, 'codex-cli: archive link domain')
+    })
   }
 
   if (profiles.length > 0) {

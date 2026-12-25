@@ -4,7 +4,7 @@
 
 主会话和子会话都可以选 **OpenAI (Codex CLI)**。插件使用本机 Codex CLI 已登录的账号，消耗同一份额度，无需另填 API key。
 
-**0.3.11 是个人体验版，未公开发布。** 首个公开版计划在 1.0.0；混用新旧页面仍可能改写共享设置，公开发布前需继续处理。升级或回退前先读[升级与回退](#升级与回退)。
+**0.3.13 是个人体验版，未公开发布。** 首个公开版计划在 1.0.0；混用新旧页面仍可能改写共享设置，公开发布前需继续处理。升级或回退前先读[升级与回退](#升级与回退)。
 
 ## 安装
 
@@ -17,7 +17,7 @@
 个人 Desktop 停机换版：先退出 Desktop，再在终端运行（把路径换成实际文件，其他 profile 把 `desktop` 换成实际名称）：
 
 ```sh
-dsh plugin --profile desktop add "/absolute/path/dsh-provider-codexcli-0.3.11.tgz" --offline
+dsh plugin --profile desktop add "/absolute/path/dsh-provider-codexcli-0.3.13.tgz" --offline
 ```
 
 这条命令要求本机已有安装依赖。启动 DSH 后确认 Bundle 已启用，并到 **设置 → Codex CLI** 检查客户端版本、`codex-cli` 注册状态和可用模型；仅看到「配置中」不表示模型能用。安装会更新目标 profile 的依赖，不要手改 profile 或锁文件；保留安装包，不要另加链接或补丁。
@@ -29,11 +29,11 @@ dsh plugin --profile desktop add "/absolute/path/dsh-provider-codexcli-0.3.11.tg
 单文件工具 [dsh-provider-codexcli-update.mjs](https://github.com/MosCloud/dsh-provider-codexcli/blob/main/scripts/dsh-provider-codexcli-update.mjs) 只使用 Node 内置模块，不需要克隆仓库、`npm install`、GitHub 登录或其他依赖；只在运行时请求 `MosCloud/dsh-provider-codexcli` 的正式 Release。本次只在 macOS + Node 26 实测，其他平台未验证。当前还没有正式 GitHub Release，先保存该文件到本地运行；首个公开版起计划由 GitHub Releases 的独立附件提供。
 
 ```sh
-node dsh-provider-codexcli-update.mjs check --current 0.3.11
-node dsh-provider-codexcli-update.mjs download --current 0.3.11
+node dsh-provider-codexcli-update.mjs check --current 0.3.13
+node dsh-provider-codexcli-update.mjs download --current 0.3.13
 ```
 
-把 `0.3.11` 换成当前版本；精确版本、输出目录等选项见 `--help`。`check` 尚无正式版时显示 `NO_RELEASE`，不提示有更新。`download` 核对 `SHA256SUMS` 和实际摘要后保存到 `~/.dsh/plugin-packages/dsh-provider-codexcli/<version>/`，已有同版本且摘要一致时直接复用，不一致的旧包不覆盖。只有命令打印 `Path:` 绝对路径时才可安装；`NO_RELEASE`、`UP_TO_DATE` 等没有路径时不要安装。下载成功不等于已安装或已生效。
+把 `0.3.13` 换成当前版本；精确版本、输出目录等选项见 `--help`。`check` 尚无正式版时显示 `NO_RELEASE`，不提示有更新。`download` 核对 `SHA256SUMS` 和实际摘要后保存到 `~/.dsh/plugin-packages/dsh-provider-codexcli/<version>/`，已有同版本且摘要一致时直接复用，不一致的旧包不覆盖。只有命令打印 `Path:` 绝对路径时才可安装；`NO_RELEASE`、`UP_TO_DATE` 等没有路径时不要安装。下载成功不等于已安装或已生效。
 
 ## 发第一条消息
 
@@ -124,9 +124,18 @@ DSH 收到 OpenAI 主会话或子 Agent 的完整答复后，插件会尝试将�
 
 在输入框输入 `/find-subagent`，再从菜单选「查找已委派子智能体」，打开任务选择框。按任务名或所属主会话标题查找，每行显示任务名、当前状态和所属主会话。比如两个主会话都委派了「校对翻译」，可以按主会话标题「发布说明」筛出对应那一条。
 
-「空闲」只表示任务当前没有运行，不代表已经完成。列表只包含你有权限、未归档且能继续的本地直接子任务；归档的主会话或子任务不会出现。
+「空闲」只表示任务当前没有运行，不代表已经完成。列表包含你有权限的本地直接子任务；已归档的也会保留，但排在可用任务之后、置灰、可搜、不能继续。鼠标、Enter 或 Tab 选中灰色项只显示对应的恢复提示（主会话归档指向工作区，子任务单独归档指向原主会话），不打开、不恢复、不发消息。恢复后按原任务名仍找回原会话。
 
-查找和打开任务不会发消息或调用模型。选中后回到原来的子会话，追问结果仍发回原主会话。用自然语言查找时，主模型只能看到当前会话的任务。
+查找和打开普通任务不会发消息或调用模型。选中后回到原来的子会话，追问结果仍发回原主会话。用自然语言查找时，主模型只能看到当前会话的任务；模型也不能查找或继续已归档的任务。
+
+### 归档、恢复与 Codex 线程
+
+- **哪些 Codex 线程跟随**：在 DSH 归档一个会话时，插件一并归档仍受管理的当前 Codex 线程——主会话自己的，以及所属子任务中符合条件的当前线程。单独归档子任务只影响该分支；已单独归档的子任务不会被父会话带回。正常换代留在「DSH · 历史」的旧线程、手动移组或接管、已手动归档及未受管理的线程保持原状。归档不等于删除，DSH 删除会话不会删除 Codex 记录。
+- **恢复单个子任务**：在原主会话的会话面板「子智能体」里点该任务的恢复图标。活动行悬停或键盘焦点在时间位置显示归档图标，最右箭头仍打开侧栏；已归档行置灰并常驻「已归档」和恢复图标。
+- **恢复整个主会话**：在侧栏选「视图选项」→「全部对话（显示已归档）」→目标会话「取消归档」。
+- **恢复后继续**：在原 DSH 会话发送一条新消息即可，插件会重新接入原线程并保留历史。
+
+哪些线程会被跳过、Codex 分组名（`threadSection`）的影响和更多规则，见[插件详情](docs/DETAIL.md#归档恢复与-codex-线程)。
 
 ### 用命令派发
 
@@ -174,7 +183,7 @@ Codex 自己的文件和命令工具在 Codex 沙箱中运行，不经过 DSH �
 
 支持图片的模型会收到图片和文字；普通文件只以引用或说明发送。实际发送的内容、失败与重建细节见[插件详情](docs/DETAIL.md#sending-images)。
 
-每个会话都有自己的 Codex 线程。重启后，插件会先检查能否继续使用原线程。核对不上时，会根据当前有效历史新建线程。不要同时用另一个客户端续写同一线程，插件不一定能发现改动。线程分组不等于归档，插件不会自动归档或删除线程。[线程保存与分组](docs/DETAIL.md#where-these-threads-show-up-in-the-codex-app)
+每个会话都有自己的 Codex 线程。重启后，插件会先检查能否继续使用原线程，核对不上时按当前有效历史新建。不要同时用另一个客户端续写同一线程。插件正常换代只把旧线程移入「DSH · 历史」分组，不归档也不删除；归档只在你在 DSH 主动操作时按上文规则联动。删除 DSH 会话也不会删除 Codex 记录。[线程保存与分组](docs/DETAIL.md#where-these-threads-show-up-in-the-codex-app)
 
 ## 升级与回退
 

@@ -66,19 +66,20 @@ type SectionEnsureResult =
   | { kind: 'blocked' }
   | { kind: 'unavailable'; detail?: string }
 
-interface ThreadRow {
+/** One exact live/archived thread row read for placement or archive linkage. */
+export interface ThreadRow {
   id: string
   ephemeral: boolean
   sectionId: string | null
   statusType: 'notLoaded' | 'idle' | 'systemError' | 'active'
 }
 
-type ThreadReadResult =
+export type ThreadReadResult =
   | { kind: 'found'; row: ThreadRow }
   | { kind: 'missing' }
   | { kind: 'unavailable'; detail?: string }
 
-type LatestTurnResult =
+export type LatestTurnResult =
   | { kind: 'found'; id: string; status: string }
   | { kind: 'missing' }
   | { kind: 'unavailable'; detail?: string }
@@ -563,11 +564,27 @@ export class PlacementManager {
     return false
   }
 
+  /** Read one exact live (non-archived) thread row; never lists other threads. */
+  async inspectLiveThread(server: CodexAppServer, threadId: string): Promise<ThreadReadResult> {
+    return await this.readThreadRow(server, threadId, this.deadline())
+  }
+
+  /** Read one exact archived thread row from the archived listing only. */
+  async inspectArchivedThread(server: CodexAppServer, threadId: string): Promise<ThreadReadResult> {
+    return await this.readThreadRow(server, threadId, this.deadline(), undefined, true)
+  }
+
+  /** Read the real latest turn of one exact thread id (read-only). */
+  async inspectLatestTurn(server: CodexAppServer, threadId: string): Promise<LatestTurnResult> {
+    return await this.readLatestTurn(server, threadId, this.deadline())
+  }
+
   private async readThreadRow(
     server: CodexAppServer,
     threadId: string,
     deadline: number,
     sectionFilter?: string | null,
+    archived = false,
   ): Promise<ThreadReadResult> {
     let found: ThreadRow | undefined
     const seenCursors = new Set<string>()
@@ -575,7 +592,7 @@ export class PlacementManager {
     for (let page = 0; page < THREAD_READ_MAX_PAGES; page += 1) {
       const result = await this.readRpc(server, 'thread/list', {
         includedThreadIds: [threadId],
-        archived: false,
+        archived,
         limit: 10,
         ...sectionFilter === undefined ? {} : { sectionId: sectionFilter },
         ...cursor === undefined ? {} : { cursor },

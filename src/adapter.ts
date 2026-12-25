@@ -2109,6 +2109,20 @@ export class CodexChatAdapter extends LlmAdapter {
   }
 
   /**
+   * A native `thread/unarchive` only restores files; this process's loaded
+   * thread is gone. Mark the exact committed local entry so the next turn goes
+   * through the ordinary resume + latest-turn verification path instead of
+   * appending directly. The binding snapshot is kept untouched.
+   * @returns whether a matching, idle local entry was marked.
+   */
+  markThreadNeedsResume(sessionId: string, threadId: string): boolean {
+    const state = this.threads.get(sessionId)
+    if (state === undefined || state.threadId !== threadId || state.dirty === true || this.running.has(sessionId)) return false
+    state.restored = true
+    return true
+  }
+
+  /**
    * Resolve the one surface this request is allowed to use.
    *
    * A request without a session has no DSH file policy to read: it is the

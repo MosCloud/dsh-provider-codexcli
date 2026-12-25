@@ -1967,11 +1967,26 @@ exports.CatalogViewGate = CatalogViewGate;
     /* @generated v023-settings-runtime:end */
     const h = React.createElement
 
+    /** Scoped row/option visuals; archive business state never comes from this CSS. */
+    const ARCHIVE_LINK_STYLE = `
+          [data-activity-row]:has([data-codex-archive-state="archived"]) > button {interactivity:inert; pointer-events:none; opacity:.55}
+          [data-activity-row]:has([data-codex-archive-state="archived"]) [data-activity-time]{display:none}
+          [aria-label*="/find-subagent"] [role="option"]:is([aria-label$=" 已归档"],[aria-label$=" Archived"]){opacity:.69; cursor:default; background:transparent}
+          [data-codex-archive-state="archived"] [data-codex-archive-hint]{display:inline;width:auto;height:auto;margin:0;padding:0;border:0;border-radius:0;background:transparent;color:var(--dsw-alias-label-tertiary);font:inherit;cursor:pointer}
+          [data-activity-actions]:has([data-codex-archive-state="archived"]){position:static}
+          [data-activity-row]:has([data-codex-archive-state="archived"]) [data-codex-archive-hint]::after{content:'';position:absolute;inset:0;border-radius:inherit}
+          [data-activity-row]:has([data-codex-archive-state="archived"]) [data-codex-archive-action="toggle"]{position:relative;z-index:1}
+          @media (hover:hover){
+             [data-activity-row]:not(:hover,:focus-within) [data-codex-archive-state="row"] [data-codex-archive-action="toggle"]{display:none}
+             [data-activity-row]:has([data-codex-archive-state="row"] [data-codex-archive-action="toggle"]):is(:hover,:focus-within) [data-activity-time]{display:none}
+          }
+        `
+
     const NS = 'dsh-provider-codexcli'
     /** The row id this bundle's patch declares; the Host keys its settings entry by it. */
     const ROW_ID = 'llm-codex-cli'
     // @sync package.json version
-    const PLUGIN_VERSION = '0.3.11'
+    const PLUGIN_VERSION = '0.3.13'
 
     const zh = {
       speedTitle: '回答速度', speedDefault: '默认速度', speedStandard: '标准',
@@ -2123,6 +2138,16 @@ exports.CatalogViewGate = CatalogViewGate;
       tasksSearchNoResults: '没有匹配的任务或主会话',
       tasksStatusRunning: '运行中',
       tasksStatusIdle: '空闲',
+      tasksArchivedBadge: '已归档',
+      tasksArchivedParentHint: '主会话已归档，请先在工作区取消归档',
+      tasksArchivedSubtaskHint: '子任务已归档，请先在原主会话恢复',
+      tasksArchivedParentPointer: '在工作区恢复主会话',
+      tasksArchivedSubtaskPointer: '在原主会话恢复',
+      panelArchivedLabel: '已归档',
+      panelArchiveSubtask: '归档子任务',
+      panelUnarchiveSubtask: '恢复子任务',
+      panelOpenSidebar: '在侧边栏打开',
+      panelActionAria: '{action}「{label}」',
       tasksUnavailable: '该任务当前不可继续，请重新打开列表。',
       tasksArchived: '该任务或其主会话已归档，无法继续。',
       tasksNotReady: '会话列表尚未准备好，请稍后重试。',
@@ -2277,6 +2302,16 @@ exports.CatalogViewGate = CatalogViewGate;
       tasksSearchNoResults: 'No matching tasks or main sessions',
       tasksStatusRunning: 'Running',
       tasksStatusIdle: 'Idle',
+      tasksArchivedBadge: 'Archived',
+      tasksArchivedParentHint: 'The main session is archived. Unarchive it in the workspace first.',
+      tasksArchivedSubtaskHint: 'The subtask is archived. Restore it in its original main session first.',
+      tasksArchivedParentPointer: 'Restore the main session in the workspace',
+      tasksArchivedSubtaskPointer: 'Restore in the original main session',
+      panelArchivedLabel: 'Archived',
+      panelArchiveSubtask: 'Archive subtask',
+      panelUnarchiveSubtask: 'Restore subtask',
+      panelOpenSidebar: 'Open in sidebar',
+      panelActionAria: '{action} "{label}"',
       tasksUnavailable: 'This task is no longer available to continue. Reopen the list.',
       tasksArchived: 'This task or its main session is archived and cannot be continued.',
       tasksNotReady: 'Sessions are not ready yet. Try again shortly.',
@@ -4700,8 +4735,7 @@ exports.CatalogViewGate = CatalogViewGate;
       }
     }
 
-    function codexTaskPairs(snapshot, archivedSessionIds, services) {
-      const archived = new Set(archivedSessionIds ?? [])
+    function codexTaskPairs(snapshot, services) {
       const listed = new Set(snapshot.ids)
       const parentAccess = new Map()
       const pairs = new Map()
@@ -4710,11 +4744,12 @@ exports.CatalogViewGate = CatalogViewGate;
         if (child === undefined || child.origin !== 'subagent'
           || typeof child.parentId !== 'string' || child.parentId === '') continue
         if (child.formatStatus !== undefined && child.formatStatus !== 'current') continue
-        if (archived.has(child.id) || !listed.has(child.parentId)) continue
+        // Locally listed children stay searchable when the child or its main session
+        // is archived; they are shown as gray, non-continuable rows at the end.
+        if (!listed.has(child.parentId)) continue
         const parent = snapshot.byId[child.parentId]
         if (parent === undefined || parent.blank === true || parent.origin === 'subagent' || parent.origin === 'side') continue
         if (parent.formatStatus !== undefined && parent.formatStatus !== 'current') continue
-        if (archived.has(parent.id)) continue
         let parentAllowed = parentAccess.get(parent.id)
         if (parentAllowed === undefined) {
           parentAllowed = codexTaskSource(services, parent.id, 'session/follow')
@@ -4729,7 +4764,7 @@ exports.CatalogViewGate = CatalogViewGate;
     }
 
     async function codexTaskRows(snapshot, archivedSessionIds, services) {
-      const pairs = codexTaskPairs(snapshot, archivedSessionIds, services)
+      const pairs = codexTaskPairs(snapshot, services)
       const missing = []
       for (const parentId of pairs.keys()) {
         const projection = snapshot.projectionsBySession?.[parentId]
@@ -4741,6 +4776,7 @@ exports.CatalogViewGate = CatalogViewGate;
         ).catch(() => {})))
       }
       const current = services.sessions.list.getSnapshot()
+      const archived = new Set(archivedSessionIds ?? [])
       const rows = []
       for (const [parentId, pairList] of pairs) {
         const projection = current.projectionsBySession?.[parentId]
@@ -4755,17 +4791,23 @@ exports.CatalogViewGate = CatalogViewGate;
           const label = typeof entry.label === 'string' && entry.label.trim() !== ''
             ? entry.label.trim()
             : (typeof entry.name === 'string' && entry.name.trim() !== '' ? entry.name.trim() : entry.id)
+          const parentArchived = archived.has(parentId)
+          const childArchived = archived.has(entry.id)
           rows.push({
             parentSessionId: parentId,
             childSessionId: entry.id,
             label,
             ownerTitle: codexTaskOwnerTitle(pair.parent),
             running: pair.child.running === true,
+            archived: parentArchived || childArchived,
+            archivedReason: parentArchived ? 'parent' : childArchived ? 'child' : null,
             updatedAt: Number.isFinite(pair.child.updatedAt) ? pair.child.updatedAt : 0,
           })
         }
       }
-      rows.sort((left, right) => right.updatedAt - left.updatedAt
+      // Active tasks first; archived rows are always at the end.
+      rows.sort((left, right) => Number(left.archived) - Number(right.archived)
+        || right.updatedAt - left.updatedAt
         || String(left.childSessionId).localeCompare(String(right.childSessionId)))
       return rows
     }
@@ -4776,14 +4818,24 @@ exports.CatalogViewGate = CatalogViewGate;
         const key = row.label + '\u0000' + row.ownerTitle
         counts.set(key, (counts.get(key) ?? 0) + 1)
       }
-      return rows.map(row => ({
-        id: row.childSessionId,
-        label: row.label,
-        badge: row.running ? t('tasksStatusRunning') : t('tasksStatusIdle'),
-        detail: (counts.get(row.label + '\u0000' + row.ownerTitle) ?? 0) > 1
+      return rows.map(row => {
+        const owner = (counts.get(row.label + '\u0000' + row.ownerTitle) ?? 0) > 1
           ? `${row.ownerTitle} · #${String(row.childSessionId).slice(0, 8)}`
-          : row.ownerTitle,
-      }))
+          : row.ownerTitle
+        const pointer = row.archivedReason === 'parent'
+          ? t('tasksArchivedParentPointer')
+          : t('tasksArchivedSubtaskPointer')
+        return {
+          id: row.childSessionId,
+          label: row.label,
+          badge: row.archived
+            ? t('tasksArchivedBadge')
+            : (row.running ? t('tasksStatusRunning') : t('tasksStatusIdle')),
+          detail: row.archived ? `${owner} · ${pointer}` : owner,
+          archived: row.archived === true,
+          archivedReason: row.archived === true ? row.archivedReason : null,
+        }
+      })
     }
 
     async function loadCodexTaskOptions(services, t, signal) {
@@ -5060,9 +5112,10 @@ exports.CatalogViewGate = CatalogViewGate;
           const workspaces = service('workspaces')
           const uiWorkspace = service('uiWorkspace')
           const remoteAccess = service('remoteAccess')
+          const contextMenus = service('contextMenus')
           if (typeof commandUi?.register !== 'function' || sessions === undefined
             || workspaces === undefined || uiWorkspace === undefined || remoteAccess === undefined) return
-          const services = { sessions, workspaces, uiWorkspace, remoteAccess }
+          const services = { sessions, workspaces, uiWorkspace, remoteAccess, contextMenus }
           scope.effect(() => commandUi.register({
             name: FIND_SUBAGENT_COMMAND,
             label: () => t('tasksCommandLabel'),
@@ -5076,9 +5129,119 @@ exports.CatalogViewGate = CatalogViewGate;
                 noResults: t('tasksSearchNoResults'),
               }),
               options: (_session, signal) => loadCodexTaskOptions(services, t, signal),
-              onSelect: (option, _session) => selectCodexTask(option, services, t),
+              // Archived rows never navigate, restore or send. Pointer, Enter or Tab
+              // selection reaches the host here, shows one native notice, then the host
+              // closes the picker as usual. The stable reason chooses the localized hint.
+              // Active-looking options that became archived after opening still go through
+              // selectCodexTask's fresh archive check.
+              onSelect: (option, _session) => {
+                if (option?.archived === true) {
+                  const hint = option.archivedReason === 'parent'
+                    ? 'tasksArchivedParentHint'
+                    : 'tasksArchivedSubtaskHint'
+                  try { services.contextMenus?.notify?.(t(hint)) } catch { /* notice never changes selection */ }
+                  return undefined
+                }
+                return selectCodexTask(option, services, t)
+              },
             },
           }), 'codex-cli tasks command')
+        })
+
+        // Native Session-panel row-end actions for local subagents.
+        // Shadows the stock subagents action entry at a lower priority and keeps
+        // its sidebar-open control; archived rows show a label + restore icon only.
+        ctx.inject?.(['sessions', 'uiWorkspace', 'remoteAccess', 'workspaces', 'sidebarRight'], scope => {
+          const service = name => typeof scope.get === 'function' ? scope.get(name) : scope[name]
+          const sessions = service('sessions')
+          const uiWorkspace = service('uiWorkspace')
+          const remoteAccess = service('remoteAccess')
+          const workspaces = service('workspaces')
+          const sidebarRight = service('sidebarRight')
+          const contextMenus = service('contextMenus')
+          if (sessions === undefined || uiWorkspace === undefined || remoteAccess === undefined
+            || workspaces === undefined || sidebarRight === undefined || scope.slots === undefined) return
+          if (typeof uiWorkspace.archiveSession !== 'function' || typeof uiWorkspace.unarchiveSession !== 'function'
+            || typeof sidebarRight.openResource !== 'function') return
+          // Row-end services are available: resolve native primitives once and own the
+          // scoped style through this same injected scope's cleanup.
+          const {
+            Tooltip: UiTooltip,
+            IconArchiveOutlineRegular,
+            IconUnarchiveOutlineRegular,
+            IconChevronRightOutlineRegular,
+          } = require('@deepseek-ai/dsh-client-ui-primitives/client')
+          scope.effect(() => {
+            const style = document.createElement('style')
+            style.textContent = ARCHIVE_LINK_STYLE
+            document.head.appendChild(style)
+            return () => { style.remove() }
+          }, 'codex-cli: archive link styles')
+          const services = { remoteAccess }
+          const ArchiveRowActions = ({ itemId: id, status, dismissOverlay, useSessions, useWorkspaces }) => {
+            const [busy, setBusy] = React.useState(false)
+            const archived = useWorkspaces(state => state.archivedSessionIds.includes(id))
+            const available = useSessions(state => state.ids.includes(id))
+            const child = useSessions(state => state.byId[id])
+            const parent = child?.parentId
+            const task = useSessions(state => state.projectionsBySession?.[parent]?.values?.subagentCatalog?.find(entry => entry.id === id))
+            if (!available || child?.origin !== 'subagent' || typeof parent !== 'string' || parent === ''
+              || task === undefined || task === null || task.id !== id || task.mode === 'external') return null
+            const label = typeof task.label === 'string' && task.label.trim() !== ''
+              ? task.label.trim()
+              : (typeof task.name === 'string' && task.name.trim() !== '' ? task.name.trim() : id)
+            const endpoint = archived ? 'workspace/unarchiveSession' : 'workspace/archiveSession'
+            const allowed = codexTaskSource(services, id, endpoint)
+            const openAside = () => {
+              if (archived) return
+              sidebarRight.openResource('dsh-resource://subagentchat/session/' + encodeURIComponent(id)
+                + '?' + new URLSearchParams({ parent, mode: task.mode }), { kind: 'subagentchat', preferNewPane: true })
+              dismissOverlay()
+            }
+            const notifyArchived = () => {
+              try { contextMenus?.notify?.(t('tasksArchivedSubtaskHint')) } catch { /* notice never affects row state */ }
+            }
+            const change = async () => {
+              if (busy) return
+              setBusy(true)
+              try {
+                // No optimistic state and no stopActivity: the workspace store remains the truth.
+                if (archived) await uiWorkspace.unarchiveSession(id)
+                else await uiWorkspace.archiveSession(id)
+              } catch (error) {
+                console.warn('codex-cli: subtask archive action failed', error)
+              } finally {
+                setBusy(false)
+              }
+            }
+            const button = (key, text, action, Icon, extra) => {
+              const ariaLabel = t('panelActionAria', { action: text, label })
+              return h(UiTooltip, { key, label: text, side: 'bottom', align: 'end', delayMs: 500, portal: true },
+                h('button', {
+                  type: 'button', 'data-codex-archive-action': key, ...extra, 'aria-label': ariaLabel,
+                  disabled: busy, onClick: action,
+                }, h(Icon, { size: 14 })))
+            }
+            const toggle = allowed && (archived || status !== 'running')
+              ? button('toggle', t(archived ? 'panelUnarchiveSubtask' : 'panelArchiveSubtask'), change,
+                archived ? IconUnarchiveOutlineRegular : IconArchiveOutlineRegular)
+              : null
+            const side = button('aside', t('panelOpenSidebar'), openAside, IconChevronRightOutlineRegular,
+              { 'data-subagent-open-aside': '' })
+            return h('span', {
+              'data-codex-archive-state': archived ? 'archived' : 'row',
+              style: { display: 'inline-flex', alignItems: 'center', gap: 9, fontSize: 12 },
+            },
+              archived ? h('button', {
+                key: 'archived-label', type: 'button', 'data-codex-archive-hint': '',
+                'aria-label': t('tasksArchivedSubtaskHint'), onClick: notifyArchived,
+              }, t('panelArchivedLabel')) : toggle,
+              archived ? toggle : side)
+          }
+          const slot = 'conversation.session.panel.activity.item.actions'
+          scope.effect(() => scope.slots.inject(slot, () => scope.slots.register({
+            name: slot, key: 'subagents', priority: -1,
+          }, ArchiveRowActions)), 'codex-cli: archive row actions')
         })
       },
     }

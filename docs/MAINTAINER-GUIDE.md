@@ -45,15 +45,29 @@
   仅单条同 callId 批次真正执行且返回非空 `messageId` 才回送达。旧回报只按确认送达时父实时
   `inbox.nextStep`/`inbox.nextTurn` 中同子任务的既有消息 ID 判旧，消费一次后移出，原文和已消费
   标记稳定。不按父消息消费顺序或任务文本猜，不新增任务库、持久表或轮询。
-- **`/find-subagent` 只查真实授权且可续聊的本地直接子任务。** 候选来自 Host 授权列表中
-  `origin:'subagent'`、`parentId` 为普通主会话的真实子行，并用 `remoteAccess.source` 复核父
-  `session/follow`、子 `subagents/prompt`；归档父/子、非当前格式、非 `continuable` 不列出，
-  不把仅由父投影合成的 `list.byId` 行当授权。优先复用摘要已有的 `subagentCatalog`（可为 idle），
-  只在有授权子行却缺目录时刷新该父投影；不逐条读子历史、不给无任务的主会话额外读投影、不常驻轮询。选中值只用
-  原生子 ID，选中时取一次最新列表重新确认关系/权限/归档，再用
-  `sessions.using(parentId,{source:'workspaceOperation'})` 检查 `openError/openState` 后
-  `uiWorkspace.openSession(address)`；查找不激活，选中只接入目标主会话，不发消息或触发推理。真实冷父直接追问曾报
-  `subagent/delivery-unavailable`，父准备顺序由 `v0311-find-subagent-check.mjs` 永久回归锁定。
+- **`/find-subagent` 只列真实授权的本地直接子任务，已归档也保留为灰色不可继续项。** 候选来自
+  Host 授权列表中 `origin:'subagent'`、`parentId` 为普通主会话的真实子行，并用
+  `remoteAccess.source` 复核父 `session/follow`、子 `subagents/prompt`；非当前格式、非
+  `continuable` 不列出，不把仅由父投影合成的 `list.byId` 行当授权。父或子已归档的本地可续聊
+  子任务不再隐藏，统一排在可用项之后、置灰可搜；业务状态用 `archived` 布尔值和稳定的
+  `archivedReason`（`parent`/`child`，父子都归档优先 `parent`），badge 直接用本地化文本，detail
+  先算共同的 `ownerTitle`（同名同父需要时含 `#短号`）再拼简短指路，不重复整句提示。纯视觉 CSS
+  只在 `/find-subagent` 用原型验证过的 `aria-label` 末尾「 已归档」/「 Archived」置灰，不要加
+  禁用指针事件：鼠标、Enter、Tab 都要能到 `onSelect`，按稳定原因调用可选
+  `scope.get('contextMenus')?.notify(text)` 显示一次完整原生 Toast（主会话归档指向工作区恢复，
+  子任务单独归档指向原主会话恢复，父子都归档优先主会话），随后由宿主正常收起弹层，不导航、不
+  恢复、不发消息。不要用翻译后的文字判定原因，也不要恢复 U+2063：它会混入 `innerText`/无障碍
+  标签，还可能匹配到任务名中的同字符。`codexTaskPairs` 只凭授权/目录/格式选候选，不需要传
+  `archivedSessionIds`；归档只影响选项状态与排序。优先复用摘要已有的 `subagentCatalog`（可为
+  idle），只在有授权子行却缺目录时刷新该父投影；不逐条读子历史、不给无任务的主会话额外读投影、
+  不常驻轮询。选中值只用原生子 ID，普通项选中时取一次最新列表重新确认关系/权限/归档，弹出
+  选择框后才归档仍要拦截；再 `sessions.using(parentId,{source:'workspaceOperation'})` 检查
+  `openError/openState` 后 `uiWorkspace.openSession(address)`；查找不激活，选中只接入目标主会话，
+  不发消息或触发推理。恢复后仍按原任务名和真实地址打开同一子会话。真实冷父直接追问曾报
+  `subagent/delivery-unavailable`，父准备顺序、父/子归档灰色项、各自提示与恢复由
+  `v0311-find-subagent-check.mjs` 永久回归锁定。模型侧 `src/delegation-call.ts` 的
+  `dsh_list_agents` 与 `verifyTarget`（含审批后 `beforeDispatch`）也读宿主 `archivedSessionIds`：
+  已归档子任务不列出、不递交并提示先恢复，恢复后可用；不改 DSH 原生工具或其他模型。
 - **rc.5 服务端指令没有 `label`。** `dsh-commands` 的 `CommandDefinition`/`CommandDescriptor`
   只有 `name`、`description`、`input.hint`，规范化会丢弃额外字段；`/` 菜单的「用途主标题 + 次要
   指令名」样式只由客户端 `commandUi.register` 的 `label` 支持。`/codex-cli`、`/delegate` 是
@@ -75,7 +89,51 @@
   不同子代理各自拥有独立 DSH Session 和独立 Codex thread；同一子代理的后续消息才复用其自身
   thread。`threadSection` 只是 Codex 客户端的分组展示，不是共享上下文。
 - 成功提交才推进 binding/placement；失败、取消、外部改动、未知结果与旧绑定保守保留。
-  **不自动删除或归档任何线程**；换代只把有干净证据的旧受管线程移入历史分组。
+  插件不自动删除线程，正常换代、失败或取消时不自动归档，只把有干净证据的旧受管线程移入
+  「DSH · 历史」分组；那只换 Codex 分组，不是 DSH 会话归档。只有用户在 DSH 主动归档/取消归档时
+  才由下一条的用户归档联动处理。
+- **用户归档联动只认宿主事件与当前受管证据，恢复后必须让热缓存回 resume。** `workspace/session-archived`
+  在宿主写队列里只登记同 root 队列的异步工作，`workspace/session-unarchiving` 才等待同 root 在途并
+  恢复；没有该 root 记录直接返回，不 `ensureServer`、不等其他 root 或扫描用户 Codex 历史。候选来自
+  `subagents.listDescendants` 的真实 child 与 root 自身，子会话 header 的 `origin/parentSession` 要
+  对得上；已独立归档的后代剪掉整枝，之后恢复父不能带回它，归档/恢复子任务只影响该分支。两边共用
+  受管判定：store 可读、binding+placement `active/confirmedCurrent` 同 generation/thread/lastTurn/
+  section、无待处理迁移、当前 `threadSection` 启用且和归档时 scope 相同、coordinator 非 busy/非
+  attemptDirty、宿主 Agent 非 running。归档只用 `thread/list archived:false`、恢复只用
+  `archived:true` 各点查一次目标，再共用真实 `thread/turns/list` 末回合核验和行状态/实际分组检查；
+  手动移组、外部推进/接管、已手动归档、忙碌、未确认、会话缺失都跳过并保留原物，外部预先归档不建
+  记录。联动记录只写独立 storageDomain `codex_cli_archive_links` 的 root 记录，绝不写绑定/placement
+  或扫描全库；仅原生 `thread/archive` 成功后写 link，写失败回滚原生归档，单条失败只诊断、不影响
+  其他线程。接线必须仿 `agentActivityDomain` 把 linker、事件订阅、图标 primitives 的静态 `require`
+  与唯一样式的安装/卸载放在 `storageDomain` 的 `ctx.inject` 回调里，不能 apply 时同步 `ctx.get`
+  提前判空；否则真实 rc.5 晚到依赖会零联动，清理也不能反过来等任务才 mark 就绪。`threadSection`
+  检查必须放在两边共用的受管判定且在 `ensureServer` 前；曾只在归档查、关闭分组后恢复仍发
+  `thread/unarchive`，由独立实测与 cold fixture 断言修正。真实 CLI 0.180.0 反例证明原生
+  `thread/unarchive` 只放回文件：同进程随后直接 `turn/start` 报 thread not found，归档态
+  `thread/resume` 失败，重复 archive/unarchive 报错。因此恢复成功后只调用 adapter
+  `markThreadNeedsResume` 把匹配且空闲的本地缓存置 `restored=true`，保留 committed/binding，让下一轮
+  既有 `bindThread` 走 `thread/resume` ＋最新 completed 回合校验再复用原线程；核对不上才按既有安全
+  路径重建，冷实例 importBindings 本就 restored。不要直接清绑定，绝不 `thread/delete`；遗漏 resume
+  标记由 `v0313-archive-link-check.mjs` 的负控固定（热 turn/start 失败）。
+- **原生行尾操作的入口与样式归 rc.5 实际生命周期所有。** 在
+  `conversation.session.panel.activity.item.actions` 以 key `subagents`、priority -1 覆盖宿主角标，
+  必须自己保留原右栏箭头（`data-subagent-open-aside` 与 `subagentchat` resource 地址）及整行/原
+  活动页；只管理真实本地子任务（真实 id/父会话/父目录条目/listed/`remoteAccess.source` 的
+  `workspace/archiveSession|unarchiveSession`），运行中不归档也不 `stopActivity`，external/错父/
+  缺任务不渲染。动作以 `uiWorkspace.archiveSession/unarchiveSession` 和 workspace store 为真源，
+  不乐观改归档状态，失败只诊断并复位 busy。归档行行尾本地化「已归档/Archived」必须是可聚焦的
+  提示按钮（保留原位置、字体与颜色），**只有点击或按 Enter/Space 激活才经可选
+  `scope.get('contextMenus')?.notify(text)` 显示一次子任务恢复原生提示；仅
+  键盘聚焦只显示焦点样式，不弹提示。** 行正文仍不可交互，用该按钮作用域伪元素承接鼠标；rc.5
+  的动作容器自身是定位元素，若不处理，伪元素只会覆盖行尾标签的小盒子，点灰色任务名不会提示。
+  因此只在包含我们归档状态的 actions 上改用静态定位，让伪元素以原活动行为包含块覆盖整行正文，
+  且不改其他行；恢复图标按钮必须保持相对定位和更高层叠，留在伪元素上方独立可点。不要改宿主
+  DOM、挂全局事件或接管整行，也不要另造 Toast。图标 require 与唯一 `<style>` 的 `scope.effect`
+  安装/卸载都放在行尾服务的 `ctx.inject` 回调、服务齐全后执行；放到模块顶层会让不含行尾服务的
+  旧宿主/VM 探针额外依赖 primitives，放到每行渲染会重复插样式。样式只用公共 data 属性与
+  `/find-subagent` 的本地化 aria-label 后缀做视觉，业务用 `archived` 布尔；探针验证作用域、正文
+  不可交互/提示按钮与恢复图标分层、悬停/焦点、图标、原生通知和样式挂载/卸载，不把完整 CSS 字面
+  或透明度数值当回归契约。
 - 辅助请求（title / auto-review / compaction / timeline / unknown purpose）在绑定与协调器之前
   分流：保留 producer 原文、ephemeral、read-only、无网络、不占绑定/池/placement。
 - 持久化容器仍是 **v2**；前沿摘要使用投影后的 `history:v3`（含 policyVersion、projected
@@ -289,7 +347,7 @@
 - **热换只按实测范围表述。** 0.3.10 只在隔离的 DSH 0.3.0-rc.5 Web profile（启用 HMR、无并发任务
   和其他旧页面）实测 0.3.9↔0.3.10 原生插件页切换无需重启、设置保留。个人 Desktop 退出后不能
   操作插件页，停机换版直接给 `dsh plugin --profile desktop add … --offline`，再启动；不能推广到
-  其他版本或环境。0.3.11 仍是个人体验版，首个公开版计划 1.0.0；混版写入风险仍是独立发布阻塞项，
+  其他版本或环境。0.3.13 仍是个人体验版，首个公开版计划 1.0.0；混版写入风险仍是独立发布阻塞项，
   不因页面换版通过而关闭。
 - 文档改动必须与实际行为同提交节奏：行为/默认值/限制/设置字段变化同步更新 README 双语、
   DETAIL、CHANGELOG、FIX-LOG、必要 ARCHITECTURE/AGENTS/ROADMAP。不要留下“计划提供”“v0.1.x

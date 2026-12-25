@@ -45,6 +45,7 @@ async function makeHost({ approval: initialApproval = 'allow', outcome = 'allowe
   const log = [], starts = [], listCalls = [], toolExecs = [], callConfigs = [], approvalRequests = []
   const agentListCalls = [], sendCalls = [], resolveCalls = [], nameMap = new Map()
   let hostAgentRows = [], sendMessageId = 'msg-send-001', hostListFailure = false, hostSendFailure = false
+  let archivedSessionIds = []
   const owner = {
     inheritedEventCount: 0, header: { origin: 'ordinary' },
     async readEvents(start) { return log.map((e, seq) => ({ ...e, seq })).slice(start) },
@@ -95,6 +96,7 @@ async function makeHost({ approval: initialApproval = 'allow', outcome = 'allowe
     agents: { get: id => agents.get(id) }, sessions: { get: id => sessions.get(id) }, llm, subagents,
     profileContext, configEditor: { entries: () => [entry] }, codexCliBuiltin: source, agentPresets: { resolve: id => ({ id }) },
     subagentModelSelection: { allowedRoutes: () => allowedRoutes }, systemPrompt: { tools() {} },
+    workspaceRegistry: { get archivedSessionIds() { return archivedSessionIds } },
   })) ctx.provide(key, value)
   await ctx.plugin(Tools, {})
   const agentScope = Symbol('probe-agent-parent')
@@ -219,6 +221,7 @@ async function makeHost({ approval: initialApproval = 'allow', outcome = 'allowe
     setSendMessageId: id => { sendMessageId = id },
     setHostListFailure: value => { hostListFailure = value },
     setHostSendFailure: value => { hostSendFailure = value },
+    setArchivedSessionIds: ids => { archivedSessionIds = [...ids] },
     setResolvedName: (name, id) => nameMap.set(name, id),
     deleteResolvedName: name => nameMap.delete(name),
     dispose: async () => { await ctx.fiber.dispose(); rmSync(dir, { recursive: true, force: true }) },
@@ -749,6 +752,50 @@ await test('continuation send: approval rejection, post-approval change, host fa
       else assert.match(reply.errorMessage, /messageId|未确认/)
     } finally { await h.dispose() }
   }
+})
+
+await test('continuation respects host archive marks: hidden, refused with restore hint, rechecked after approval, usable after restore', async () => {
+  const h = await makeHost({ continuation: true, approval: 'ask', outcome: 'allowed-once' })
+  try {
+    const access = h.gateway.begin('parent', h.ownsTurn)
+    const archivedName = 'dsh-aaaaaaaaaaaa', liveName = 'dsh-bbbbbbbbbbbb'
+    addContinuationTask(h, archivedName, 'child-archived', '评审')
+    addContinuationTask(h, liveName, 'child-live', '文档')
+    h.setHostAgents([
+      { name: archivedName, status: 'inactive', description: '评审' },
+      { name: liveName, status: 'inactive', description: '文档' },
+    ])
+    h.setArchivedSessionIds(['child-archived'])
+    const listed = await access.invoke('dsh_list_agents', {}, signal, 'list-with-archived')
+    assert.equal(listed.success, true, JSON.stringify(listed))
+    const text = listed.contentItems[0].text
+    assert(!text.includes(archivedName) && text.includes('- ' + liveName + ' [inactive] — 文档') && /已归档/.test(text))
+    const approvalsBeforeSend = h.approvalRequests.length
+    const refused = await access.invoke('dsh_send_message', { agent: archivedName, message: '继续' }, signal, 'send-archived')
+    assert.equal(refused.success, false)
+    assert.match(refused.errorMessage, /已归档/); assert.match(refused.errorMessage, /恢复/)
+    assert.equal(h.approvalRequests.length, approvalsBeforeSend, 'already archived target is refused before approval')
+    assert.equal(h.sendCalls.length, 0); assert.equal(access.acceptedText(), undefined)
+
+    h.setArchivedSessionIds([])
+    h.setApproval({ hook: async () => { h.setArchivedSessionIds(['child-live']); return 'allowed-once' } })
+    const raced = await access.invoke('dsh_send_message', { agent: liveName, message: '继续' }, signal, 'send-archived-after-approval')
+    assert.equal(raced.success, false)
+    assert.match(raced.errorMessage, /已归档/); assert.match(raced.errorMessage, /恢复/)
+    assert.equal(h.approvalRequests.length, approvalsBeforeSend + 1, 'archive mark is checked again after approval')
+    assert.equal(h.sendCalls.length, 0, 'post-approval archive never reaches host send_message')
+    assert.equal(access.acceptedText(), undefined)
+
+    h.setArchivedSessionIds([])
+    h.setApproval({ outcome: 'allowed-once', hook: null })
+    const sent = await access.invoke('dsh_send_message', { agent: liveName, message: '继续' }, signal, 'send-restored')
+    assert.equal(sent.success, true, JSON.stringify(sent))
+    assert.equal(h.sendCalls.length, 1); assert.equal(h.sendCalls[0].args.agent, liveName)
+    const restored = await access.invoke('dsh_list_agents', {}, signal, 'list-restored')
+    assert.equal(restored.success, true)
+    const restoredText = restored.contentItems[0].text
+    assert(restoredText.includes(archivedName) && restoredText.includes(liveName) && !/已归档/.test(restoredText), 'restored children are continuable again')
+  } finally { await h.dispose() }
 })
 
 if (failed) { console.error(failed + ' dispatch checks FAILED'); process.exitCode = 1 }
