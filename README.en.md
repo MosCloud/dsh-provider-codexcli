@@ -4,19 +4,36 @@
 
 Choose **OpenAI (Codex CLI)** in a main or child session. The plugin uses the account already signed in to the Codex CLI on your computer and draws on the same quota. You don't need another API key.
 
-**0.3.9 is a personal evaluation build, not a public release.** It's for one user with DSH stopped during the switch. Already using an older version? Read [Upgrade and rollback](#upgrade-and-rollback) before replacing it. Don't run old and new clients together.
+**0.3.10 is a personal evaluation build, not a public release.** The first public release is planned for 0.4.0. Mixing old and new pages can still overwrite shared settings and remains a public-release blocker. Read [Upgrade and rollback](#upgrade-and-rollback) before switching.
 
 ## Install
 
-Install DeepSeek Harness (DSH) and Codex CLI first. Run `codex login status` in a terminal to check that you're signed in. The plugin won't sign in for you. The compatibility baseline is DSH 0.3.0-rc.5. The commands below require `dsh` in your terminal.
+Install DeepSeek Harness (DSH) and Codex CLI first. Run `codex login status` in a terminal to check that you're signed in. The plugin won't sign in for you. The compatibility baseline is DSH 0.3.0-rc.5.
 
 **We recommend the full bundle.** It includes the model provider, child preset and dedicated tool for chat, natural-language delegation and `/codex-cli` tasks. If you only have the source, [build the package first](#build-from-source).
 
-1. Open a terminal in the directory containing `dsh-provider-codexcli-0.3.9.tgz`. Installation updates the dependencies of the selected DSH profile. Replace `web` in the example with the profile you actually use.
-2. Run `dsh plugin --profile web add "$PWD/dsh-provider-codexcli-0.3.9.tgz" --offline`. Offline installation requires the dependencies to be available locally. Keep the package. Don't add a separate symlink or patch.
-3. Start DSH and check that the bundle is enabled in the plugin manager. Open **Settings → Codex CLI** and check the plugin client version, the registration status of `codex-cli` and the available models. A route listed as configured isn't necessarily running.
+For the first install, open **Plugins → Add plugin dropdown → Install a third-party plugin**, paste the versioned tgz's absolute path, click **Install**, then **Enable now**. An existing local package has no separate check-update button; enter another version's package path instead. If DSH asks for a restart or refuses the package, follow that prompt.
+
+On personal Desktop, quit Desktop and switch with the stopped CLI (replace the path and, if needed, `desktop` with the actual profile name):
+
+```sh
+dsh plugin --profile desktop add "/absolute/path/dsh-provider-codexcli-0.3.10.tgz" --offline
+```
+
+Offline installation requires the dependencies to be available locally. Start DSH, check that the bundle is enabled, and open **Settings → Codex CLI** to check the client version, the registration status of `codex-cli` and the available models; a route listed as configured isn't necessarily running. Installation updates the selected profile's dependencies; don't edit the profile or lockfile by hand. Keep the package and don't add a separate symlink or patch.
 
 If you only want chat and don't need dedicated delegation, you can [install the provider manually](#install-the-provider-manually) instead. Choose one installation method.
+
+## Check and download updates
+
+The single-file [dsh-provider-codexcli-update.mjs](https://github.com/MosCloud/dsh-provider-codexcli/blob/main/scripts/dsh-provider-codexcli-update.mjs) uses only Node built-ins. It doesn't need a repository clone, `npm install`, a GitHub login or other dependencies, and contacts official `MosCloud/dsh-provider-codexcli` GitHub Releases only while it runs. It was tested on macOS with Node 26; other platforms weren't tested. There is no official GitHub Release yet: save that file locally and run it. From the first public release onward, it is planned to ship as a standalone GitHub Releases attachment.
+
+```sh
+node dsh-provider-codexcli-update.mjs check --current 0.3.10
+node dsh-provider-codexcli-update.mjs download --current 0.3.10
+```
+
+Replace `0.3.10` with the current version; see `--help` for exact-version and output options. `check` reports `NO_RELEASE` when there is no official release, without claiming an update. `download` checks `SHA256SUMS` and the downloaded digest, then saves to `~/.dsh/plugin-packages/dsh-provider-codexcli/<version>/`; a matching local package is reused and a different file is not overwritten. Install only when the command prints a `Path:` absolute path; when it prints `NO_RELEASE`, `UP_TO_DATE` or another status without a path, don't install. A successful download isn't installed or active yet.
 
 ## Send your first message
 
@@ -153,11 +170,13 @@ Each session reuses its own Codex thread. After a restart, the plugin checks the
 
 ## Upgrade and rollback
 
-1. **Stop DSH first.** Let tasks finish, close all old pages and quit every DSH instance sharing the profile. Back up the old plugin and matching configuration together, including custom routes, tool overrides and any `codex-cli-delegation.json` or `codex-cli-speed.json` files.
-2. **Review the old settings before replacing the plugin.** From 0.3.3 through 0.3.7, keep your routes, speed settings and dedicated defaults. From 0.3.1, keep your routes and speed settings. Existing step records stay as they are. From 0.3.0, keep your routes. Speed starts on Standard unless already set. For earlier versions, recognized factory routes merge into `codex-cli`. Give any custom route using that ID a different name. The plugin won't take over a disabled or customized tool, or one with a conflicting name. [Review settings that need manual changes](docs/DETAIL_EN.md#route-configuration-upgrade), then [install the new version](#install).
-3. **Check before delegating.** Restart DSH and verify registration, enabled models, dedicated defaults and the delegation allowlist. Migration doesn't rewrite old sessions or global defaults. If an old chat prompts you to select a model, choose the model and effort again in the bottom-right menu. After upgrading from 0.3.8, the first request in an existing main session may start a new Codex thread and carry over the recoverable DSH conversation. Existing child sessions can stay in use.
+Keep the verified old tgz and configuration before switching (`cordis.patch.yml`, custom routes and tool overrides, `codex-cli-delegation.json`, `codex-cli-speed.json`). The updater keeps old packages in a stable versioned directory and doesn't overwrite them; keep manual backups in a fixed location too. Let DSH install and roll back; don't edit the profile or lockfile by hand.
 
-**To roll back**, stop DSH again, restore both the old plugin and its matching configuration, then restart and check your selections. Version 0.3.1 may show newer reads, directory listings and searches as generic commands. Version 0.3.0 ignores speed preferences. Earlier versions don't convert v4 settings back automatically. Keep sessions, threads and the records that link them. Check accepted tasks before resubmitting.
+**Personal Desktop: stop DSH first.** Let tasks finish, close old pages and quit Desktop, then run `dsh plugin --profile desktop add "/absolute/path/another-version.tgz" --offline`, start again and check the version, routes, models, dedicated defaults and delegation allowlist. Don't mix old and new versions.
+
+**The isolated DSH 0.3.0-rc.5 Web profile** (HMR enabled, no concurrent tasks or other old pages) was tested: use the page entry in [Install](#install) to choose another version's tgz absolute path, click **Install**, then **Enable now**; repeat with the old path to roll back. No manual uninstall or restart was needed, and existing settings were kept. This applies only to that isolated Web environment, not personal Desktop or other DSH versions. If the page refuses the package or asks for a restart, follow it. The stopped CLI uses `--profile web`.
+
+**Rollback** keeps the old tgz and configuration and uses the old absolute path through the same path. For settings changes from earlier versions, see [plugin details](docs/DETAIL_EN.md#route-configuration-upgrade). Keep sessions, threads and the records that link them; check accepted tasks before resubmitting. After upgrading from 0.3.8, the first request in an existing OpenAI main session may start a new Codex thread and carry over the recoverable DSH conversation; existing child sessions can stay in use.
 
 Old Owner pages can reconnect and still change the shared model list. Refreshing just one page isn't enough. Don't mix old and new clients. **This risk still blocks public release (33B / 8R-C2).**
 

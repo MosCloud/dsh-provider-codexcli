@@ -182,6 +182,8 @@ DSH 收到 OpenAI 主会话或子 Agent 的完整答复后，插件会尝试将�
 
 ### 如何升级或回退？
 
-0.3.9 为个人体验版，仅支持单人停机换版。等任务结束，关闭旧页面并停止使用同一配置的所有 DSH 实例，一起备份插件和配置。不要混用新旧版本。
+0.3.10 为个人体验版，未公开发布；首个公开版计划在 0.4.0。混用新旧页面仍可能改写共享设置。
 
-从 0.3.3 到 0.3.8 升级可保留原设置。更早版本的自定义路由、禁用项和工具覆盖需手动核对，同名自定义路由请改用其他 ID。重启后检查路由、模型列表和委派默认值。从 0.3.8 升级后，已有主会话的首次请求可能新建 Codex 线程，DSH 可恢复的对话会带入新线程，子会话仍可沿用。回退时一并恢复旧插件和配套配置。
+检查或下载新版使用单文件 [dsh-provider-codexcli-update.mjs](https://github.com/MosCloud/dsh-provider-codexcli/blob/main/scripts/dsh-provider-codexcli-update.mjs)：无需克隆仓库、安装依赖或登录 GitHub。`check` 在无正式版时显示 `NO_RELEASE`；`download` 校验清单和摘要后保存到版本化路径，只有打印 `Path:` 时才有可安装的包。下载不等于安装或生效。
+
+个人 Desktop 停机换版：退出 Desktop 后运行 `dsh plugin --profile desktop add "/absolute/path/dsh-provider-codexcli-0.3.10.tgz" --offline`，再启动核对；回退用旧版绝对路径。隔离的 rc.5 Web profile 已实测可在插件页选择另一版本 tgz 并“安装”“立即启用”换版或回退，无需重启且保留原设置；这只限该环境，页面拒绝或提示重启时按提示处理。保留旧 tgz 和配置；从 0.3.3 到 0.3.9 升级保留原设置，更早版本需核对路由、禁用项和工具覆盖；旧版同名自定义路由先改用其他 ID。回退到不识别 v4 配置的版本时，一并恢复备份的配套配置。完整步骤、备份与混版风险见 [README 的升级与回退](https://github.com/MosCloud/dsh-provider-codexcli/blob/main/README.md#升级与回退)。

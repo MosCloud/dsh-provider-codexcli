@@ -4,19 +4,36 @@
 
 主会话和子会话都可以选 **OpenAI (Codex CLI)**。插件使用本机 Codex CLI 已登录的账号，消耗同一份额度，无需另填 API key。
 
-**0.3.9 是个人体验版，未公开发布。** 只支持单人停机换版。已经装过旧版？先看[升级与回退](#升级与回退)，不要直接覆盖或混用新旧页面。
+**0.3.10 是个人体验版，未公开发布。** 首个公开版计划在 0.4.0；混用新旧页面仍可能改写共享设置，公开发布前需继续处理。升级或回退前先读[升级与回退](#升级与回退)。
 
 ## 安装
 
-先安装 DeepSeek Harness（DSH）和 Codex CLI。在终端运行 `codex login status`，确认已登录。插件不会替你登录。兼容基线为 DSH 0.3.0-rc.5。以下示例要求能在终端运行 `dsh` 命令。
+先安装 DeepSeek Harness（DSH）和 Codex CLI。在终端运行 `codex login status`，确认已登录。插件不会替你登录。兼容基线为 DSH 0.3.0-rc.5。
 
 **推荐安装完整插件（Bundle）。** 它包含模型路由、子会话预设和专用工具，装好后既能对话，也能用自然语言或 `/codex-cli` 派发任务。只有源码时，先[构建并打包](#从源码构建)。
 
-1. 在 `dsh-provider-codexcli-0.3.9.tgz` 所在目录打开终端。安装会更新目标 DSH 配置（profile）的依赖。请把示例中的 `web` 换成你实际使用的 profile 名称。
-2. 运行 `dsh plugin --profile web add "$PWD/dsh-provider-codexcli-0.3.9.tgz" --offline`。这条命令要求本机已有安装所需的依赖。保留安装包，不要再加手工链接或补丁。
-3. 启动 DSH，确认插件管理器已启用这个 Bundle。打开 **设置 → Codex CLI**，检查页头的客户端版本、`codex-cli` 的注册状态和可用模型。仅看到「配置中」不表示模型能用。
+首次安装可在 DSH 插件页完成：打开 **插件 → 添加插件下拉菜单 → 安装第三方插件**（英文界面：Plugins → Add plugin dropdown → Install a third-party plugin），粘贴版本化 tgz 的绝对路径，点“安装”，再点“立即启用”。已有本地包没有单独的“检查更新”按钮，换版要填另一个版本的包路径；若 DSH 提示重启或拒绝安装，按提示处理。
+
+个人 Desktop 停机换版：先退出 Desktop，再在终端运行（把路径换成实际文件，其他 profile 把 `desktop` 换成实际名称）：
+
+```sh
+dsh plugin --profile desktop add "/absolute/path/dsh-provider-codexcli-0.3.10.tgz" --offline
+```
+
+这条命令要求本机已有安装依赖。启动 DSH 后确认 Bundle 已启用，并到 **设置 → Codex CLI** 检查客户端版本、`codex-cli` 注册状态和可用模型；仅看到「配置中」不表示模型能用。安装会更新目标 profile 的依赖，不要手改 profile 或锁文件；保留安装包，不要另加链接或补丁。
 
 如果只需要对话，也可以[手工安装模型路由](#手工安装模型路由)。两种方式选一种。
+
+## 检查与下载更新
+
+单文件工具 [dsh-provider-codexcli-update.mjs](https://github.com/MosCloud/dsh-provider-codexcli/blob/main/scripts/dsh-provider-codexcli-update.mjs) 只使用 Node 内置模块，不需要克隆仓库、`npm install`、GitHub 登录或其他依赖；只在运行时请求 `MosCloud/dsh-provider-codexcli` 的正式 Release。本次只在 macOS + Node 26 实测，其他平台未验证。当前还没有正式 GitHub Release，先保存该文件到本地运行；首个公开版起计划由 GitHub Releases 的独立附件提供。
+
+```sh
+node dsh-provider-codexcli-update.mjs check --current 0.3.10
+node dsh-provider-codexcli-update.mjs download --current 0.3.10
+```
+
+把 `0.3.10` 换成当前版本；精确版本、输出目录等选项见 `--help`。`check` 尚无正式版时显示 `NO_RELEASE`，不提示有更新。`download` 核对 `SHA256SUMS` 和实际摘要后保存到 `~/.dsh/plugin-packages/dsh-provider-codexcli/<version>/`，已有同版本且摘要一致时直接复用，不一致的旧包不覆盖。只有命令打印 `Path:` 绝对路径时才可安装；`NO_RELEASE`、`UP_TO_DATE` 等没有路径时不要安装。下载成功不等于已安装或已生效。
 
 ## 发第一条消息
 
@@ -153,11 +170,13 @@ Codex 自己的文件和命令工具在 Codex 沙箱中运行，不经过 DSH �
 
 ## 升级与回退
 
-1. **先停机。** 等任务结束，关闭所有旧页面，退出共用该 profile 的 DSH 实例。备份旧插件和配套配置，包括自定义路由、工具设置和已有的 `codex-cli-delegation.json`、`codex-cli-speed.json`。
-2. **核对旧配置，再换版。** 从 0.3.3 到 0.3.7 升级无需改路由、速度或专用默认值。从 0.3.1 升级无需改路由或速度设置，旧步骤记录保持原样。从 0.3.0 升级也无需改路由，未设置速度时用标准。从更早版本升级，旧版标准路由会合并为 `codex-cli`。同名自定义路由请先改用独立 ID。插件不会接管已禁用、改过配置或同名冲突的旧工具。先[核对需要手工调整的配置](docs/DETAIL.md#route-configuration-upgrade)，再按[安装步骤](#安装)替换插件。
-3. **重启后再派发。** 核对路由是否注册、启用了哪些模型、专用默认值及委派允许列表。迁移不改写旧会话或全局默认值。若旧会话提示「请选择模型」，在右下角重新选择模型和档位。从 0.3.8 升级后，已有主会话的首次请求可能新建 Codex 线程，DSH 可恢复的对话会带入新线程，子会话仍可沿用。
+换版前保留已验证的旧 tgz 和配置（`cordis.patch.yml`、自定义路由和工具设置、`codex-cli-delegation.json`、`codex-cli-speed.json`）。工具保存的旧包在按版本分的稳定目录，不覆盖；手工备份也放固定目录。安装和回退由 DSH 完成，不要手改 profile 或锁文件。
 
-**回退时**也要先停机，同时恢复旧插件和升级前的配置，再重启并核对。回到 0.3.1 后，新版记录的读取、目录浏览和搜索可能只显示为通用命令。0.3.0 不读取速度偏好。回退到更早版本时，旧插件不会自动把 v4 配置改回旧格式。保留会话、线程和两者的绑定记录。已受理的任务先查结果再决定是否重发。
+**个人 Desktop 推荐停机换版。** 等任务结束、关闭旧页面并退出 Desktop 后，用 `dsh plugin --profile desktop add "/absolute/path/另一个版本.tgz" --offline` 安装目标版本，再启动并核对版本、路由、模型、专用默认值和委派允许列表。不要混用新旧版本。
+
+**隔离的 DSH 0.3.0-rc.5 Web profile**（启用 HMR、无并发任务和其他旧页面）实测：按[安装](#安装)里的页面入口选择另一个版本的 tgz 绝对路径，点“安装”→“立即启用”即可换版，回退重复同一路径。无需手工卸载或重启，原设置保留。该结论只限此隔离 Web 环境，不代表个人 Desktop 或其他 DSH 版本；页面拒绝或提示重启时按提示处理。停机 CLI 可用 `--profile web`。
+
+**回退**保留旧 tgz 和配置，用旧版绝对路径走同一路径。更早版本的设置迁移规则见[插件详情](docs/DETAIL.md#route-configuration-upgrade)；保留会话、线程和绑定记录，已受理任务先查结果再决定是否重发。从 0.3.8 升级后，已有 OpenAI 主会话的首次请求可能新建 Codex 线程；DSH 可恢复的对话会带入新线程，已有子会话可沿用。
 
 旧版 Owner 页面重新连接后仍可能修改共享模型范围。只刷新当前页面不够，不能混用新旧客户端。**这一风险仍阻塞公开发布（33B / 8R-C2）。**
 

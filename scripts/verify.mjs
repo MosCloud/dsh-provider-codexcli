@@ -84,9 +84,21 @@ async function runPackageShape(temp) {
     const env = isolatedEnv('offline', temp)
     const expectedVersion = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version
     const result = packAndCheck({ root, outDir: join(packTemp, 'out'), tgzDir: join(packTemp, 'tgz'), expectedVersion, env })
+    let releaseOk = false
+    let releaseLines = []
+    if (result.ok) {
+      try {
+        const { runReleaseUpdateChecks } = await import('../probe/scripts/v0310-release-update-check.mjs')
+        const release = await runReleaseUpdateChecks({ root, result, workDir: join(temp, 'release-update') })
+        releaseOk = release.failed === 0
+        releaseLines = release.lines
+      } catch (error) { releaseLines = [`FAIL release/update regression: ${error instanceof Error ? error.message : String(error)}`] }
+    }
+    const ok = result.ok && releaseOk
     return {
-      status: result.ok ? 'PASS' : 'FAIL',
-      output: [`package shape ${result.ok ? 'PASS' : 'FAIL'}: ${result.files.length} files, ${result.libJs.length} compiled lib JS, sha256 ${result.tgzSha256}`, ...result.errors.map(error => `  ${error.code}: ${error.detail}`)].join('\n'),
+      status: ok ? 'PASS' : 'FAIL',
+      output: [`package shape ${result.ok ? 'PASS' : 'FAIL'}: ${result.files.length} files, ${result.libJs.length} compiled lib JS, sha256 ${result.tgzSha256}`,
+        ...result.errors.map(error => `  ${error.code}: ${error.detail}`), ...releaseLines].join('\n'),
     }
   } catch (error) { return { status: 'FAIL', output: `FAIL: package gate could not run: ${error instanceof Error ? error.message : String(error)}` } }
 }

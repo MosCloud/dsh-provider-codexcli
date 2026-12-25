@@ -1,6 +1,6 @@
 {
   "name": "dsh-provider-codexcli",
-  "version": "0.3.9",
+  "version": "0.3.10",
   "private": true,
   "description": "OpenAI models in DeepSeek Harness through the locally signed-in codex CLI",
   "type": "module",
@@ -48,7 +48,8 @@
     "smoke:client": "node probe/scripts/d0-client-render-smoke.mjs",
     "smoke:policy": "node probe/scripts/e0-model-policy-check.mjs",
     "verify": "node scripts/verify.mjs",
-    "candidate:check": "node scripts/candidate-evidence.mjs"
+    "candidate:check": "node scripts/candidate-evidence.mjs",
+    "release:prepare": "node scripts/prepare-release.mjs"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "^4.2.1",
