@@ -4,7 +4,7 @@
 
 Choose **OpenAI (Codex CLI)** in a main or child session. The plugin uses the account already signed in to the Codex CLI on your computer and draws on the same quota. You don't need another API key.
 
-**0.3.11 is a personal evaluation build, not a public release.** The first public release is planned for 1.0.0. Mixing old and new pages can still overwrite shared settings and remains a public-release blocker. Read [Upgrade and rollback](#upgrade-and-rollback) before switching.
+**0.3.13 is a personal evaluation build, not a public release.** The first public release is planned for 1.0.0. Mixing old and new pages can still overwrite shared settings and remains a public-release blocker. Read [Upgrade and rollback](#upgrade-and-rollback) before switching.
 
 ## Install
 
@@ -17,7 +17,7 @@ For the first install, open **Plugins → Add plugin dropdown → Install a thir
 On personal Desktop, quit Desktop and switch with the stopped CLI (replace the path and, if needed, `desktop` with the actual profile name):
 
 ```sh
-dsh plugin --profile desktop add "/absolute/path/dsh-provider-codexcli-0.3.11.tgz" --offline
+dsh plugin --profile desktop add "/absolute/path/dsh-provider-codexcli-0.3.13.tgz" --offline
 ```
 
 Offline installation requires the dependencies to be available locally. Start DSH, check that the bundle is enabled, and open **Settings → Codex CLI** to check the client version, the registration status of `codex-cli` and the available models; a route listed as configured isn't necessarily running. Installation updates the selected profile's dependencies; don't edit the profile or lockfile by hand. Keep the package and don't add a separate symlink or patch.
@@ -29,11 +29,11 @@ If you only want chat and don't need dedicated delegation, you can [install the 
 The single-file [dsh-provider-codexcli-update.mjs](https://github.com/MosCloud/dsh-provider-codexcli/blob/main/scripts/dsh-provider-codexcli-update.mjs) uses only Node built-ins. It doesn't need a repository clone, `npm install`, a GitHub login or other dependencies, and contacts official `MosCloud/dsh-provider-codexcli` GitHub Releases only while it runs. It was tested on macOS with Node 26; other platforms weren't tested. There is no official GitHub Release yet: save that file locally and run it. From the first public release onward, it is planned to ship as a standalone GitHub Releases attachment.
 
 ```sh
-node dsh-provider-codexcli-update.mjs check --current 0.3.11
-node dsh-provider-codexcli-update.mjs download --current 0.3.11
+node dsh-provider-codexcli-update.mjs check --current 0.3.13
+node dsh-provider-codexcli-update.mjs download --current 0.3.13
 ```
 
-Replace `0.3.11` with the current version; see `--help` for exact-version and output options. `check` reports `NO_RELEASE` when there is no official release, without claiming an update. `download` checks `SHA256SUMS` and the downloaded digest, then saves to `~/.dsh/plugin-packages/dsh-provider-codexcli/<version>/`; a matching local package is reused and a different file is not overwritten. Install only when the command prints a `Path:` absolute path; when it prints `NO_RELEASE`, `UP_TO_DATE` or another status without a path, don't install. A successful download isn't installed or active yet.
+Replace `0.3.13` with the current version; see `--help` for exact-version and output options. `check` reports `NO_RELEASE` when there is no official release, without claiming an update. `download` checks `SHA256SUMS` and the downloaded digest, then saves to `~/.dsh/plugin-packages/dsh-provider-codexcli/<version>/`; a matching local package is reused and a different file is not overwritten. Install only when the command prints a `Path:` absolute path; when it prints `NO_RELEASE`, `UP_TO_DATE` or another status without a path, don't install. A successful download isn't installed or active yet.
 
 ## Send your first message
 
@@ -124,9 +124,18 @@ A running task gets the addition at its next step. An idle task resumes its own 
 
 Enter `/find-subagent` in the composer, then choose **Find delegated subagents** from the menu to open the task picker. Search by task name or main-session title; each row shows the task, current status and owning main session. For example, if two main sessions both delegated "Proofread translation", filter by the main-session title "Release notes" to pick the right one.
 
-"Idle" only means the task isn't running now; it doesn't mean the task is complete. The list includes only local direct child tasks you can access, that aren't archived and that accept follow-ups. Archived main sessions or child tasks don't appear.
+"Idle" only means the task isn't running now; it doesn't mean the task is complete. The list includes local direct child tasks you can access. Archived tasks stay listed after available ones: dimmed, searchable and not continuable. Clicking a gray row, or selecting it with Enter or Tab, only shows the matching restore hint—to unarchive the main session in the workspace, or restore the subtask in its original main session—and doesn't open, restore or send anything. After restoring, the original conversation can still be found by its task name.
 
-Searching for or opening a task does not send a message or call a model. Selecting a task returns to its original child session; follow-up results still go back to the original main session. When using natural-language lookup, the main model can only see tasks in the current session.
+Searching for or opening an ordinary task does not send a message or call a model. Selecting a task returns to its original child session; follow-up results still go back to the original main session. When using natural-language lookup, the main model can only see tasks in the current session; models also cannot find or continue archived tasks.
+
+### Archive, restore and Codex threads
+
+- **Which Codex threads follow**: when you archive a session in DSH, the plugin archives the current Codex threads it still manages—the main session's own and eligible current threads of its child tasks. Archiving one child task affects only that branch; a separately archived child isn't brought back by its parent. Old threads in **DSH · 历史** from normal replacement, threads you moved or took over in Codex, threads you archived manually, and unmanaged threads stay as they are. Archive isn't deletion: deleting a DSH session doesn't delete Codex records.
+- **Restore a single child task**: in the original main session's **Subagents** panel, click the task's restore icon. Hovering or moving keyboard focus to an active task's time reveals the archive icon; the rightmost arrow still opens the sidebar. An archived row is dimmed and keeps **Archived** and a restore icon.
+- **Restore a whole main session**: in the sidebar choose **View options → All conversations (show archived) → the target session → Unarchive session**.
+- **Continue after restoring**: send a new message in the original DSH session; the plugin reconnects the original thread and keeps its history.
+
+Which threads are skipped, how the Codex group name (`threadSection`) affects linkage and the full rules are in [plugin details](docs/DETAIL_EN.md#archive-restore-and-codex-threads).
 
 ### Dispatch with commands
 
@@ -174,7 +183,7 @@ Each turn uses the session's current directory and policy, including when you sw
 
 Models that support images receive images and text; ordinary files are sent only as references or notes. See [plugin details](docs/DETAIL_EN.md#sending-images) for delivery, failure and rebuild behavior.
 
-Each session reuses its own Codex thread. After a restart, the plugin checks the thread before resuming it. If it can't verify the thread, it starts another from the current valid history. Don't write to the same thread from another client at the same time: the plugin may miss the change. Grouping isn't archiving. The plugin never automatically archives or deletes threads. See [thread storage and grouping](docs/DETAIL_EN.md#where-these-threads-show-up-in-the-codex-app).
+Each session reuses its own Codex thread. After a restart, the plugin checks the thread before resuming it; if it can't verify it, it starts another from the current valid history. Don't write to the same thread from another client at the same time. When the plugin replaces a managed thread normally, it only moves the old thread to **DSH · 历史**. That is a group, not archive or deletion; threads are archived only for an archive you perform in DSH, as described above. Deleting a DSH session doesn't delete Codex records either. See [thread storage and grouping](docs/DETAIL_EN.md#where-these-threads-show-up-in-the-codex-app).
 
 ## Upgrade and rollback
 

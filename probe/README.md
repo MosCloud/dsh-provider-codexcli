@@ -109,6 +109,10 @@ The release staging and updater checks in `v0310-release-update-check.mjs` are c
 offline `package-shape` step and do not add a separate schedule entry.
 The v0.3.11 `/find-subagent` client command checks in `v0311-find-subagent-check.mjs` are likewise
 run only through the `agent-route` probe and add no separate schedule entry.
+The v0.3.13 DSH archive-link checks in `v0313-archive-link-check.mjs` (native archive/restore
+follow-up, thread reattach and counterexamples) and `v0313-archive-ui-check.mjs` (native row
+actions, archived finder rows, notices and scoped style) are also imported by that probe and add
+no separate schedule entry.
 
 <!-- probe-index:start (generated from scripts/lib/verify-plan.mjs; manual refresh: node scripts/check-probe-index.mjs --write) -->
 ## 探针索引（单源生成）
@@ -146,7 +150,7 @@ run only through the `agent-route` probe and add no separate schedule entry.
 - `g0-settings-live-check.mjs` — settings-live [live] BLOCKED（Step 25 real lifecycle authorization/isolation not open; live entry remains disabled） deps=version-host,build
 - `g0-settings-live-check.mjs` — settings-live-host-arm [host] 可运行 args=--fake-path deps=version-host
 
-### 独立维护探针（非默认 verify；共 84 个）
+### 独立维护探针（非默认 verify；共 90 个）
 
 - `9b-upgrade-compat-check.mjs`
 - `i6-apply-persistence-check.mjs`
@@ -232,8 +236,14 @@ run only through the `agent-route` probe and add no separate schedule entry.
 - `v030-delegation-check.mjs`
 - `v030-unified-check.mjs`
 - `v031-speed-check.mjs`
+- `v0310-release-update-check.mjs`
+- `v0311-find-subagent-check.mjs`
+- `v0313-archive-link-check.mjs`
+- `v0313-archive-ui-check.mjs`
+- `v038-delegation-call-check.mjs`
+- `v038-delegation-dispatch-check.mjs`
 
-### 历史快照/其他非默认辅助（共 56 个；保留取证用途，不接入默认 verify）
+### 历史快照/其他非默认辅助（共 52 个；保留取证用途，不接入默认 verify）
 
 - `00-framing-probe.mjs`
 - `10-appserver-turn.mjs`
@@ -287,10 +297,6 @@ run only through the `agent-route` probe and add no separate schedule entry.
 - `i3-resume-settings-check.mjs`
 - `i4-turn-policy-check.mjs`
 - `i5-adapter-switch-check.mjs`
-- `v0310-release-update-check.mjs`
-- `v0311-find-subagent-check.mjs`
-- `v038-delegation-call-check.mjs`
-- `v038-delegation-dispatch-check.mjs`
 
 ### 固定夹具/辅助脚本（共 20 个）
 

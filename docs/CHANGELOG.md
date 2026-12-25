@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.13 — Personal evaluation build
+
+**A personal evaluation build, not a public release. Feature scope is frozen; the first public release is still planned for 1.0.0. Manual subagent renaming (0.3.12) was not shipped because DSH 0.3.0-rc.5 doesn't support it.**
+
+- Archiving a DSH session now archives the matching current Codex threads managed by the plugin: the main session's own and eligible child-task threads. Individually archived child branches stay independent; old threads kept in **DSH · 历史**, manually moved or taken-over threads, already manually archived threads and unmanaged threads stay as they are. Archive isn't deletion. If the Codex group name (`threadSection`) is cleared or changed, linkage skips the thread while DSH archive still works.
+- Unarchiving restores only threads linked by that archive that still belong to the original session. Restore one child task from **Subagents** in the original main session, or a whole main session from **View options → All conversations (show archived) → target session → Unarchive session**. The next message continues the original thread and history when it can be verified; otherwise the existing safe rebuild applies.
+- In **Subagents**, hovering or focusing an active task's time reveals the archive icon while the rightmost arrow still opens the sidebar. Running tasks aren't archived or stopped. Archived rows are dimmed with **Archived** and a restore icon; clicking the row or activating its hint button shows a native restore notice, and failed actions don't appear successful.
+- `/find-subagent` keeps archived local tasks listed after available ones: dimmed, searchable and not continuable, with **Archived** and a short restore pointer. Clicking by mouse or selecting with Enter/Tab shows the matching native hint once and performs no action: unarchive the main session in the workspace, or restore the subtask in its original main session. Restoring returns the task to normal lookup and the same original child session. Model-side delegation lists and sends also skip archived children and ask you to restore them first.
+- Mixed-version configuration writes remain an independent public-release blocker. This build was checked with offline probes and isolated rc.5 hosts using fake models/CLIs; it doesn't claim public release or that every real CLI, model or distribution gate has been verified.
+
 ## 0.3.11 — Personal evaluation build
 
 **This is a personal evaluation build, not a public release. The first public release is planned for 1.0.0.**

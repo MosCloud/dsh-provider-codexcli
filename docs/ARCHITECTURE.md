@@ -40,8 +40,9 @@ src/delegation.ts   仅在随包专用工具行注册，依赖内置路由、预
                     实际父作用域定义、执行函数、代次、宿主限制和目录均须吻合
 src/delegation-call.ts  仅内置 OpenAI 在线普通根主会话的委派与继续协作网关：稳定能力说明、
                     动态工具声明（宿主能力不足时回退旧两工具）、按需模型/任务查询、目标与默认值校验、
-                    真实目录/回传关联、送达回执与旧排队标注；资格或宿主能力变化时调整工具，
-                    子会话/辅助/其他路由保持无工具
+                    真实目录/回传关联、送达回执与旧排队标注；`dsh_list_agents` 与发送目标复核读宿主
+                    `archivedSessionIds`，已归档子任务不列出、不递交并提示先恢复；资格或宿主能力
+                    变化时调整工具，子会话/辅助/其他路由保持无工具
 src/delegation-dispatch.ts  命令与自然语言工具共用的 ctx.tools.execute 封装：作用域、
                     审批后复核、原生目标预检、专用交接确认
 src/delegation-selection.ts  单次选型规则、profile 独立记录与条件写入
@@ -51,13 +52,18 @@ src/speed-target.ts 真实选型与会话归属；已卸载子会话只读可续
 src/speed-store.ts  profile 私有的默认与会话意图、原子条件写入和主体摘要
 src/index.ts        Bundle 入口：注册 model route/adapter、解析配置、共享 durable store/
                     coordinator/placement manager 与进程/目录生命周期；对外发布设置与连接状态；
-                    读取宿主 attachments 服务，并仅为自有路由注册投影前新图检查
+                    读取宿主 attachments 服务，并仅为自有路由注册投影前新图检查；在 storageDomain
+                    inject 作用域内建立归档联动组件、订阅宿主归档事件并统一清理
 src/adapter.ts      CodexChatAdapter（LlmAdapter）：模型路由、历史快照/摘要、
                     文件策略与 cwd 解析、线程绑定/重建/辅助隔离、turn 流式、取消/超时、usage；
                     合格主会话的动态工具声明、连接/线程/回合作用域与回调去重；
                     成功提交后按原 revision 异步同步线程已读；每个普通请求读取一次可选的
                     第三方 profile 注入开关快照；图片在 bindThread
-                    实际状态确定后单次准备，readImage 校验字节/媒体类型→去重 image.url，失败/取消不派发
+                    实际状态确定后单次准备，readImage 校验字节/媒体类型→去重 image.url，失败/取消不派发；
+                    `markThreadNeedsResume` 仅把匹配空闲的本地已提交缓存置 restored，供原生取消归档后重走 resume
+src/archive-link.ts 用户主动归档/恢复联动（仅宿主事件驱动）：独立 storageDomain 表按 root 记录本次
+                    原生 thread/archive 成功的当前受管线程；复用 placement/binding 与只读点查核对实际分组、
+                    最后完成回合、忙碌/接管/手动移走；恢复成功只标本地缓存需 resume，不删绑定/线程
 src/request-projection.ts 无 RPC 的请求投影：system/route/subagent 契约、可选第三方 profile
                     精确过滤、runtime/time 动态分区、输入分类与 TurnEnvironment 文案；用户图文 parts
                     保序进入 v3 语义 frontier，历史工具图转纯文本标记
@@ -68,7 +74,8 @@ src/binding-store.ts 绑定+placement ledger 的原子存储、per-session CAS�
 src/placement.ts    持久 placement/scope/pending/journal 类型与严格校验
 src/session-coordinator.ts 共享 session gate、server generation、attemptedDirty 与进程内 clean registry
 src/placement-manager.ts 展示生命周期：section 解析/屏障、候选 H staging、成功提交后 promote、
-                    旧受管线程 retire、不确定 RPC 回读与恢复隔离；不删除/归档
+                    旧受管线程 retire、不确定 RPC 回读与恢复隔离；自身不删除/归档（用户归档联动在 archive-link），
+                    另提供精确 live/archived 线程行与最后回合的只读点查
 src/agent-answer.ts  Work/Agent 共用最终答复收集/选择：按 itemId 聚合 started/completed/delta；
                     相同重放幂等、可证明前缀扩展补齐（更长补齐、更短不截断）、低优先级阶段不覆盖 final；已记录非空 completed 被空 completed 覆盖，或两段非空正文互不为前缀时记 MALFORMED_RESPONSE；仅 full 终态快照权威并按 itemId/phase 合并，summary/notLoaded 非权威；成功终态后选最后 final_answer 或兼容回退，commentary-only 失败
 src/agent-activity.ts 纯归一化：commandExecution/fileChange → 安全受限摘要与状态归约（有限
@@ -96,8 +103,10 @@ src/bindings.ts     v2 绑定类型/规范历史指纹与旧文件兼容工具�
                     生产端持久化与 CAS 统一走 src/binding-store.ts
 client.js           Flat Ledger 设置页：模型逐项开关；专用委派组合单独保存，冲突或回执不明先回读。
                     可选 uiConversation 投影与 conversation.chat.node 以独立回合节点展示进度；
-                    按 session + turn 合并/取消读取；原生 `/find-subagent` 跨主会话任务选择框；
-                    含构建期静态嵌入的 settings runtime 与同步版本号
+                    按 session + turn 合并/取消读取；原生 `/find-subagent` 跨主会话任务选择框，
+                    子任务或所属主会话已归档时仍置灰、置后可搜但不可继续，选中给原生提示；
+                    原生子智能体行尾操作槽保留侧栏箭头，悬停/焦点显示归档图标，归档行显示可聚焦
+                    的已归档提示按钮与恢复图标；含构建期静态嵌入的 settings runtime 与同步版本号
 scripts/embed-client-runtime.mjs 将编译后的四个 settings-*.js 转译为模块局部 CommonJS 嵌入
                     client.js 唯一生成区（无动态 import/eval/外部 require）
 scripts/check-client-runtime.mjs 只读校验嵌入区与当前 TS 源码逐字节同源
@@ -150,8 +159,9 @@ DSH Agent loop
   生效。`approvalPolicy` 固定 `never`，DSH 不参与 Codex 原生工具审批。
 - **线程复用与展示**：同一 DSH session 对应一个持久 Codex thread；`maxThreads` 只移出本进程缓存，
   持久 store 记录不丢；冷恢复会核对 latest turn，匹配后还须通过 v3 projected frontier 与原始
-  assistant 内容摘要校验才复用同 thread，缺失/不匹配/不可验证时新建并重发历史。v0.1.1 不再自动
-  `thread/delete` 或 archive。普通受管候选先在
+  assistant 内容摘要校验才复用同 thread，缺失/不匹配/不可验证时新建并重发历史。插件不会自动
+  `thread/delete`；正常换代、失败或取消时不自动 `thread/archive`，只有你在 DSH 主动归档时才由下文
+  的用户归档联动处理。普通受管候选先在
   `<threadSection> · 历史` staging，完整回答交付且 binding+placement durable ack、回读确认后才
   promote 到配置的 S；换代时仅 clean、completed、精确 turnId 且无用户接管/scope 变化的旧受管线程
   才 retire 到 H。已有受管记录时的失败/取消/未知保留并记未决；首次失败/取消及 legacy 绑定原样
@@ -159,6 +169,28 @@ DSH Agent loop
   latest-turn，不能保证发现其他 Codex 客户端的并发/先行推进，随后本路由成功 append 会成为最新
   记录；外部变化保护仅适用于冷恢复/resume、重载以及 retire 实际校验 latest 且发现异常的场景，
   不是跨客户端锁。
+- **用户归档与恢复联动（0.3.13）**：只响应宿主 `workspace/session-archived` 与
+  `workspace/session-unarchiving`，由 `src/archive-link.ts` 在 `storageDomain` 的 `ctx.inject` 作用域内
+  建立（不依赖 apply 时服务已就绪），无启动扫描、无轮询，也不给普通回合增加 RPC。`session-archived`
+  在宿主写队列中只登记同 root 队尾的后台工作并立即返回；候选为 root 与其 `subagents.listDescendants`
+  的真实 child 行（子会话 header 须 `origin:'subagent'` 且 parent 对应），`archivedSessionIds` 中已
+  独立归档的后代连同分支跳过，独立 fork 不在该目录。归档/恢复共享受管判定：store 可读且未 fence、
+  binding 与 placement `active`/`confirmedCurrent` 的 generation/thread/lastTurn/section 一致、无待处理
+  promotion/retirement/相关 inFlight、当前 `threadSection` 启用且仍等于归档时 scope、coordinator
+  非 busy/非 attemptDirty、宿主 Agent 非 running。归档只按 `thread/list archived:false` 点查当前线程
+  一次，并按 `thread/turns/list` 核对最后 completed 回合等于 `binding.lastTurnId`；实际 section 不符、
+  active/systemError/ephemeral、已被其他客户端推进等均跳过。仅原生 `thread/archive` 成功后，才把
+  `{sessionId,threadId}` 写入按 root 键控的插件私有 storageDomain `codex_cli_archive_links`（表
+  `roots`）；写记录失败会回滚本次原生归档。外部已归档、旧代历史、未受管或忙碌线程不建记录。
+- **恢复与重新接入**：`session-unarchiving` 只等待同 root 在途归档；该 root 没有记录时直接返回，
+  不 `ensureServer`、不等其他 root 的 RPC。逐条确认 DSH 会话仍存在、binding/placement 仍指向同一
+  线程，按 `thread/list archived:true` 点查一次并核对实际分组与最后 completed 回合后调用原生
+  `thread/unarchive`；成功才删对应 link（空 root 记录一并删除），并只通过 `markThreadNeedsResume`
+  把匹配且空闲的 adapter 本地缓存置 `restored=true`，保留 committed/binding。原生取消归档只把线程
+  文件放回，热 app-server 直接 `turn/start` 会报 thread not found（Codex 0.180.0 隔离反例），所以
+  下一轮必须走既有 `bindThread` 的 `thread/resume` → 最新 completed 回合校验 → 复用同线程，核对
+  不上时才按既有安全路径重建。冷实例 `importBindings` 本就 `restored=true`。不直接清绑定，绝不
+  `thread/delete`。手动移走/接管/会话缺失/原生失败逐条保留自己的 link 并给简短 warn，不影响其他项。
 - **上下文投影与每轮环境**：`src/request-projection.ts` 按结构化来源投影 system/runtime/time 与
   角色消息，清理本 route 不可用的 DSH 工具/CUA/PTC/技能目录等说明，保留子代理身份/汇报职责、
   项目/技能/工具结果与未知自定义段；固定 RouteContract 与按真实 Session `origin` 派生的
@@ -190,19 +222,43 @@ DSH Agent loop
   `dsh_send_message` 记录送达信息（任务名、标题、messageId）。普通主会话 Codex 正常结束且没有
   可用正文（含全空白）时，只用这些结构化信息完成中间步骤。已有正文原样保留，普通空答复、查询、
   拒绝、失败和中止保持原语义。旧命令入口、普通对话和非目标路径保持原行为。
-- **跨主会话找回任务（0.3.11）**：客户端原生 `/find-subagent` `popupSelect` 只列 Host 授权列表中
-  真实 `origin:'subagent'` 且父为普通主会话的可续聊直接子行；用 `remoteAccess.source` 核对父
-  `session/follow` 与子 `subagents/prompt`，归档父/子、非当前格式和非 `continuable` 不列出，
-  不把仅由父投影合成的 `list.byId` 行当授权。优先复用摘要已有的 `subagentCatalog`（可为 idle），
-  只有已授权子行缺目录才按需刷新该父投影；不逐条读子历史、不给无任务的主会话额外读投影、
-  不常驻轮询。选中值只用原生子 ID，选中时读取最新列表重新确认关系、权限和归档，再通过
-  `sessions.using(parentId, {source:'workspaceOperation'})` 接入目标主会话并
-  `uiWorkspace.openSession(address)` 打开原来的子会话；查找不激活，选中只接入目标主会话，
-  不发消息或触发推理。追问走既有子会话续聊，结果仍回原直接父会话；原列表、模型工具与委派不变。
+- **跨主会话找回任务（0.3.11，0.3.13 扩展已归档展示）**：客户端原生 `/find-subagent` `popupSelect`
+  只列 Host 授权列表中真实 `origin:'subagent'` 且父为普通主会话的可续聊直接子行；用
+  `remoteAccess.source` 核对父 `session/follow` 与子 `subagents/prompt`，非当前格式和非
+  `continuable` 不列出，不把仅由父投影合成的 `list.byId` 行当授权。父或子已归档的本地可续聊
+  子任务仍保留为可用项之后的灰色、可搜行：业务状态用 `archived` 与稳定的 `archivedReason`
+  （`parent`/`child`/`null`，父子都归档优先主会话），badge 用本地化归档文案，detail 先算共同
+  owner 标题（同名同父需要时含 `#短号`）再拼短恢复指路；对应恢复提示由稳定原因选择，父子都归档
+  优先主会话。纯视觉样式只按选项本地化无障碍标签后缀置灰，不用译文判定业务，不禁用指针；鼠标、
+  Enter 或 Tab 选中灰色项都经宿主正常 settle 到 `onSelect`，用可选的公开
+  `contextMenus.notify(text)` 给一次原生提示后由宿主收起，不导航、不恢复、不发消息。普通项恢复后
+  回到可用列表，按原任务名选中仍打开同一原地址。优先复用摘要已有的 `subagentCatalog`（可为
+  idle），只有已授权子行缺目录才按需刷新该父投影；不逐条读子历史、不给无任务的主会话额外读
+  投影、不常驻轮询。选中值只用原生子 ID，普通项选中时读取最新列表重新确认关系、权限和归档，
+  弹出选择框后才归档仍会拦截；再通过 `sessions.using(parentId, {source:'workspaceOperation'})`
+  接入目标主会话并 `uiWorkspace.openSession(address)` 打开原来的子会话；查找不激活，选中只接入
+  目标主会话，不发消息或触发推理。追问走既有子会话续聊，结果仍回原直接父会话；原列表、模型工具
+  与委派不变。
   客户端贡献提供用途标题「查找已委派子智能体」、次要指令名 `find-subagent` 与右侧提示「跨会话查找并继续子任务」。
   rc.5 服务端 `CommandDescriptor` 只有 `name`/`description`/`input.hint`，不支持 `label`；
   `/codex-cli`、`/delegate` 仍由服务端注册，`description` 分别为右侧提示「交给 OpenAI 模型处理」
-  「指定提供方和模型」，`input.hint` 保留可复制短例。
+  「指定提供方和模型」，`input.hint` 保留可复制短例。模型侧 `dsh_list_agents` 与 `dsh_send_message`
+  也读宿主 `archivedSessionIds`：已归档子任务不列为可继续，点名发送被拒绝并提示先恢复，恢复后可用。
+- **原生子智能体行尾操作（0.3.13）**：客户端在 `conversation.session.panel.activity.item.actions` 以
+  key `subagents`、priority -1 覆盖原生行尾入口，保留原右侧栏打开按钮的 `data-subagent-open-aside`
+  与 `subagentchat` resource 地址；只接管该槽，不接管整行、管理页或全局事件。按真实 `itemId`、
+  子会话 `origin/parentId`、所属主会话 `subagentCatalog` 条目、本地 listed 状态与
+  `remoteAccess.source('session', id, 'workspace/archiveSession'|'workspace/unarchiveSession')`
+  复核；external、缺任务、错父或不可用者不渲染。活动本地任务悬停/键盘焦点时显示原生 Tooltip 与
+  归档图标，平时保留时间；运行中不显示归档且不 `stopActivity`。归档行把本地化归档标签做成可聚焦
+  的提示按钮：仅点击或按 Enter/Space 激活时经可选 `scope.get('contextMenus')` 的公开
+  `notify(text)` 显示一次原生恢复提示，仅聚焦只保留焦点样式，不显示提示。作用域样式只让含归档
+  控件的动作容器改为静态定位，使提示按钮的伪元素以原活动行为包含块覆盖不可交互正文，灰色任务名
+  点击也能触发；恢复按钮保持独立层叠在伪元素之上且可单独点击。不修改宿主 DOM、不挂全局监听、
+  不接管整行、不新增提示系统。动作调用 `uiWorkspace.archiveSession/unarchiveSession`，以 workspace
+  store 为状态真源，不乐观改状态，失败只诊断并复位 busy。图标 primitives 的静态 `require` 与唯一
+  样式的安装/卸载都放在行尾服务的 `ctx.inject` 回调中并经同一 `scope.effect` 管理，服务不可用时
+  不触发；视觉只用公共 data 属性与上述本地化无障碍后缀，无隐形字符、无私有 class、无旧 VM 兜底。
 - **旧排队结果标注**：任务索引在消费父 `user/message` 时复用发送者、任务归属和消息 ID。
   `dsh_send_message` 在审批后、实际交接前快照父实时 `inbox.nextStep` / `inbox.nextTurn` 中属同一
   子任务的既有 `agent-message` / `subagent-settled` 消息 ID，宿主确认送达后才登记。该消息消费时
@@ -312,6 +368,10 @@ DSH Agent loop
   assistant 摘要仍覆盖最终单文本回答。旧 v2-digest binding 仍可 load/resume/verify，摘要不匹配时
   经既有 placement 生命周期安全重建；文件损坏/未知 placement 保留原样并禁用管理。完整原子语义由
   `src/binding-store.ts`、`src/placement.ts` 与对应探针固定。
+- **用户归档联动记录**：仅成功联动后保留最少恢复地址，使用独立 storageDomain `codex_cli_archive_links`
+  的 `roots` 表，按 root 一个值记录 `{rootSessionId, links:[{sessionId,threadId}]}`；不写入 v2 绑定/
+  placement 文件，不改受保护协议与绑定格式。恢复成功/确认不再归档后删对应 link，空记录删除；
+  其他 root 的记录不读取也不修改。
 - **专用新建**：插件持有工具，DSH 持有审批、预设、spawn 和会话。无覆盖只读专用记录；
   显式选择另查宿主允许表，关闭时只允许匹配父当前路由。只给模型也清除原档位。
   `agentOptions.reasoningEffort` 在 Auto 时是自有的 `undefined`，只在交给 manager
@@ -370,9 +430,17 @@ DSH Agent loop
   查询失败非空和缺宿主工具时回退原两工具。隔离 Desktop 浏览器和 npm 交叉验收另存本地证据，
   不是默认 verify 步骤。
   `v0311-find-subagent-check.mjs` 同由该探针导入，覆盖 `/find-subagent` 的授权真实子行筛选、同 label
-  且同父标题短号与准确原地址、归档/权限/陈旧关系负控、摘要 idle 目录复用与缺目录按需单父刷新、
-  查找不激活、选中只接入目标主会话且不发消息或触发推理、冷父 `sessions.using` 顺序及中英文；
-  不新增 verify 调度条目。
+  且同父标题短号与准确原地址、父/子归档灰色置后可搜不可继续及对应原生提示/恢复后原地址、
+  权限/陈旧关系负控、摘要 idle 目录复用与缺目录按需单父刷新、查找不激活、选中只接入目标主会话且
+  不发消息或触发推理、冷父 `sessions.using` 顺序及中英文；不新增 verify 调度条目。
+  `v0313-archive-link-check.mjs`（后端联动）与 `v0313-archive-ui-check.mjs`（原生行尾操作/灰色
+  查找项/作用域样式）也由该路由探针导入，不新增 verify 调度条目：覆盖真实 Cordis 晚到
+  storageDomain 接线、子任务先独立归档/父归档恢复隔离、快速恢复、新实例从 storageDomain 恢复、
+  热缓存 resume 与原线程复用、漏 resume/错误目标负控、关闭 `threadSection` 跳过恢复、外部已归档/
+  手动移组/接管/忙碌/未确认等过滤；界面覆盖 slot/priority、Tooltip/可访问名称、原箭头属性与
+  右栏地址、归档/恢复成功与失败、运行中不归档、权限端点、中英、归档提示按钮及原生通知、
+  样式单次安装与卸载。宿主真实
+  CLI 联动与隔离 rc.5 Web 原生菜单验收另存，不算默认离线门禁已覆盖真实模型或真实 CLI。
   速度菜单、失效提示和恢复由 `v023-ui-react-check.mjs` 覆盖。
   设置页独立探针覆盖控制器、事件、目录刷新与客户端桥接；离线门禁直接运行真实 ReactDOM/jsdom
  的 Flat Ledger 交互、双标签设置集成和目录刷新代际检查。d0 源级烟测不能替代真实交互；
@@ -423,7 +491,8 @@ DSH Agent loop
 
 - `v0.1.1` 在不改变外部路由名称和权限语义的前提下，实现共享 durable store/协调器、辅助请求
   所有权隔离与受管展示生命周期：同一 session 稳定复用/安全换代，成功提交的线程唯一进入 S，
-  旧受管线程按证据退休到 H，且不自动删除/归档；公开高层范围见 [ROADMAP.md](ROADMAP.md)。
+  旧受管线程按证据退休到 H，且不自动删除/归档（用户主动归档联动见 0.3.13 `src/archive-link.ts`）；
+  公开高层范围见 [ROADMAP.md](ROADMAP.md)。
 - `v0.1.2` 已实现请求上下文投影、动态 runtime/time 增量、子代理/路由稳定契约、辅助请求
   read-only/TurnEnvironment 与 `history:v3`（保持 v2 持久化容器）；compaction 裁剪不在本版启用。
 - `v0.2.0` 已实现 `codex-cli-agent`：DSH 本地 Codex CLI 子智能体，使用 Codex 自身原生工具
