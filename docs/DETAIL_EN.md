@@ -1,6 +1,6 @@
 # Use OpenAI models in DSH
 
-Chat through the Codex CLI on your computer, or keep your current model, such as DeepSeek, and delegate a task to an OpenAI child agent. An online OpenAI (Codex CLI) ordinary main session can also ask the main agent for a new DSH child task in natural language. The plugin uses your signed-in Codex account and quota. You don't need a separate API key.
+Chat through the Codex CLI on your computer, or keep your current model, such as DeepSeek, and delegate a task to an OpenAI child agent. An online OpenAI (Codex CLI) ordinary main session can also ask the main agent for a new DSH child task in natural language, or look up and continue a direct child task in that main session. The plugin uses your signed-in Codex account and quota. You don't need a separate API key.
 
 ## Getting started
 
@@ -43,7 +43,7 @@ Anyone with session access can see file and directory names in the summaries. Pa
 
 ## Delegate across models
 
-### Ask for a new task in natural language (0.3.8)
+### Delegate and continue in natural language
 
 In an online **OpenAI (Codex CLI)** ordinary main session, you can describe a task in natural language; the main model decides whether to start a DSH child task and which permitted model to use. For example:
 
@@ -55,9 +55,22 @@ Assess whether this change can be merged; if needed, ask another model to review
 
 The main model interprets the request and chooses the target. Simple tasks may be answered directly. Natural language isn't a precise control surface: to explicitly control whether a task is started, and its provider, model or reasoning effort, use `/codex-cli` or `/delegate` below.
 
-Delegation still follows DSH session permissions, tool approvals, depth and concurrency limits, and permitted models. The main model can only start new independent DSH child tasks and look up permitted models on demand; it can't call other DSH tools. OpenAI targets keep the dedicated defaults and Auto rule: naming only the model uses that model's own default effort. The target model and effort must be permitted and available; the plugin won't silently switch models or lower the effort.
+Delegation still follows DSH session permissions, tool approvals, depth and concurrency limits, and permitted models. The main model can start new independent tasks, look up permitted models on demand, and look up or continue continuable tasks in the current main session. It can't call other DSH tools. OpenAI targets keep the dedicated defaults and Auto rule. Naming only the model uses that model's own default effort. The target model and effort must be permitted and available, and the plugin won't silently switch models or lower the effort.
 
-The main model may first show `已受理 · 选型 · 任务号 · 标题` after you ask it to start a task. This means the task has been created. DSH sends progress and the final result back to the original online main conversation. If the conversation is interrupted, open the child session to check progress before sending it again to avoid creating a duplicate task. To follow up, continue in the child session as well. This version only starts new tasks and doesn't look up or add to an existing child agent; that is planned for 0.3.9.
+The main model may first show `已受理 · 选型 · 任务号 · 标题` after you ask it to start a task. This means the task has been created. DSH sends progress and the final result back to the original online main conversation. If the conversation is interrupted, open the child session to check progress before sending it again to avoid creating a duplicate task. You can also continue the task in the current main session.
+
+### Continue a task in the main conversation
+
+In the same main conversation, you can ask:
+
+```text
+Who is reviewing?
+Ask it to check exception handling too.
+```
+
+The main agent checks continuable tasks in this conversation on demand. Tasks created there through `/delegate`, `/codex-cli` or natural language are eligible. Looking never nudges, wakes, sends to or creates a task. “Delivered” only means the requirement reached the child. It doesn't mean the task was handled or finished.
+
+A running task gets the addition at its next step. An idle task resumes its own conversation. If the reference is unclear, the main agent should first ask which task you mean. The model decides whether to look and how to interpret the request. This version only finds continuable tasks in the current main conversation.
 
 ### Dispatch with commands
 
@@ -95,7 +108,7 @@ Open **Settings → Codex CLI → Codex delegation**, pick a model and reasoning
 
 ### Check the child session
 
-Each accepted command creates a child and keeps your main model unchanged. **An acceptance receipt doesn't mean the task is complete.** Open the child to check progress or follow up. When it finishes, DSH returns the result to the original online parent for its next request. If you disconnect, check the child list before resubmitting. You may have missed the notice.
+Each accepted command creates a child and keeps your main model unchanged. **An acceptance receipt doesn't mean the task is complete.** Continue it in the current main session, or open the child to check progress or follow up. When it finishes, DSH returns the result to the original online parent for its next request. If you disconnect, check the child list before resubmitting. You may have missed the notice.
 
 ## Plugin settings
 
@@ -128,7 +141,7 @@ A manual override under `llm-codex-cli` in `~/.dsh/profiles/<profile>/cordis.pat
 
 ## Permissions and limits
 
-**Codex can run commands and edit files in its own sandbox.** DSH tool approvals and tool logs don't cover these native Codex actions. Natural-language delegation is available only in online OpenAI (Codex CLI) ordinary main sessions: the main agent can start DSH child tasks and look up permitted models on demand, but can't call other DSH tools; child sessions, auxiliary requests and other main sessions can't call DSH delegation tools. Delegation itself still goes through DSH approvals and permission checks. Your conversation, images and content the model reads go to the model provider.
+**Codex can run commands and edit files in its own sandbox.** DSH tool approvals and tool logs don't cover these native Codex actions. Natural-language delegation and continuation are available only in online OpenAI (Codex CLI) ordinary main sessions: the main agent can start, look up and continue direct DSH child tasks of that main session and look up permitted models on demand, but can't call other DSH tools. Child sessions, auxiliary requests and other main sessions can't call these DSH tools. Delegation and delivery still go through DSH approvals and permission checks. Your conversation, images and content the model reads go to the model provider.
 
 | Session policy | File and network access |
 | --- | --- |
@@ -142,7 +155,7 @@ Directory and permission changes apply to the next request. **Stopping a task or
 
 ### History and follow-ups
 
-After a restart, the plugin tries to resume the same Codex thread. If it can't verify the thread, or you edit or compact history, it may resend the current history. The next reply may take longer. Avoid continuing the same thread in two clients at once. The first request that gives an existing OpenAI main session natural-language delegation may start a new Codex thread and carry the conversation DSH can recover into it; that old thread's own runtime state may not carry over. Later turns keep using the new thread.
+After a restart, the plugin tries to resume the same Codex thread. If it can't verify the thread, or you edit or compact history, it may resend the current history. The next reply may take longer. Avoid continuing the same thread in two clients at once. After upgrading from 0.3.8, the first request in an existing OpenAI main session may start a new Codex thread and carry over the recoverable DSH conversation. Existing child sessions can stay in use.
 
 In the Codex app, saved threads usually appear under **DSH**. Replaced threads may move to **DSH · 历史**. Grouping doesn't archive a thread. Deleting a DSH session leaves its Codex records intact.
 
@@ -169,6 +182,6 @@ After DSH receives the complete answer from an OpenAI main session or child agen
 
 ### Upgrade or roll back
 
-Version 0.3.8 is a personal evaluation build for one user switching versions with DSH stopped. Let tasks finish, close old pages and quit all DSH instances sharing the profile. Back up the plugin and configuration together. Don't mix versions.
+Version 0.3.9 is a personal evaluation build for one user switching versions with DSH stopped. Let tasks finish, close old pages and quit all DSH instances sharing the profile. Back up the plugin and configuration together. Don't mix versions.
 
-Keep your settings when upgrading from 0.3.3 through 0.3.7. For earlier versions, check custom routes, disabled entries and tool overrides. Rename any custom route using the built-in ID. After restarting, check registration, enabled models and delegation defaults. To roll back, restore the old plugin and its matching settings together.
+Keep your settings when upgrading from 0.3.3 through 0.3.8. For earlier versions, check custom routes, disabled entries and tool overrides. Rename any custom route using the built-in ID. After restarting, check registration, enabled models and delegation defaults. After upgrading from 0.3.8, the first request in an existing main session may start a new Codex thread and carry over the recoverable DSH conversation. Existing child sessions can stay in use. To roll back, restore the old plugin and its matching settings together.

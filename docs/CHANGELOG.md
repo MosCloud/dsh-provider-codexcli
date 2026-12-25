@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.9 — Personal evaluation build
+
+**For one user switching versions with DSH stopped. This is not a public release.**
+
+- In an eligible online OpenAI (Codex CLI) ordinary main session, you can ask which child tasks can continue, ask how one is doing, add a requirement to a running child, or wake an idle child for a follow-up. Tasks created by `/delegate`, `/codex-cli` or natural language are included. Looking is read-only and never wakes or sends. An ambiguous reference asks you to choose by task name and title before anything is sent or created. Delivery only means the message reached the child. A new result still comes back through DSH.
+- A result that was already waiting before a follow-up is marked as queued before that send, so it isn't mistaken for the new result. If the host lacks the new continuation tools, the existing two-tool creation path remains.
+- The capability prefix and declared tools change when continuation is available. After upgrading from 0.3.8, the first request in an existing OpenAI main session may start a new Codex thread and carry over the recoverable DSH conversation. Existing child sessions can stay in use.
+
 ## 0.3.8 — Personal evaluation build
 
 **For one user switching versions with DSH stopped. This is not a public release.**

@@ -1,8 +1,8 @@
 /** v0.3.8 S1: OpenAI main-session delegation capability, callbacks and dispatch. No CLI/model/host. */
 import assert from 'node:assert/strict'
-import { projectChatRequest, DELEGATION_ROUTE_CAPABILITIES } from '../../lib/request-projection.js'
+import { projectChatRequest, DELEGATION_ROUTE_CAPABILITIES, DELEGATION_BASE_ROUTE_CAPABILITIES } from '../../lib/request-projection.js'
 import { CodexChatAdapter } from '../../lib/adapter.js'
-import { DELEGATION_TOOLS } from '../../lib/delegation-call.js'
+import { DELEGATION_TOOLS, DELEGATION_BASE_TOOLS, DELEGATION_CONTINUATION_TOOLS } from '../../lib/delegation-call.js'
 import { directTaskName, DIRECT_TASK_NAME, readTasks } from '../../lib/delegation-task.js'
 
 const pass = name => console.log('PASS s1-delegation: ' + name)
@@ -15,26 +15,38 @@ const request = { messages: [{ role: 'user', content: [{ type: 'text', text: 'TA
 const tick = () => new Promise(resolve => setTimeout(resolve, 5))
 
 // 1. Stable capability and declared tools: eligible ordinary main session only.
-await test('stable capability names only the eligible delegation tools', async () => {
-  assert.deepEqual(DELEGATION_TOOLS.map(tool => tool.name), ['dsh_delegate', 'dsh_list_subagent_models'])
-  assert(DELEGATION_ROUTE_CAPABILITIES.length < 1200, 'stable prefix stays concise')
-  assert(DELEGATION_ROUTE_CAPABILITIES.includes('never substitute a Codex-native subagent'))
+await test('stable capability distinguishes new, list, send and fallback tools', async () => {
+  assert.deepEqual(DELEGATION_TOOLS.map(tool => tool.name), ['dsh_delegate', 'dsh_list_subagent_models', 'dsh_list_agents', 'dsh_send_message'])
+  assert.deepEqual(DELEGATION_BASE_TOOLS.map(tool => tool.name), ['dsh_delegate', 'dsh_list_subagent_models'])
+  assert.deepEqual(DELEGATION_CONTINUATION_TOOLS.map(tool => tool.name), ['dsh_list_agents', 'dsh_send_message'])
+  assert(DELEGATION_ROUTE_CAPABILITIES.length < 1900, 'stable prefix stays concise')
+  assert(DELEGATION_BASE_ROUTE_CAPABILITIES.includes('Acceptance means dispatched, not finished'))
   assert(DELEGATION_ROUTE_CAPABILITIES.includes('Acceptance means dispatched, not finished'))
+  assert(DELEGATION_ROUTE_CAPABILITIES.includes('when the user names another model for the work'))
+  assert(DELEGATION_ROUTE_CAPABILITIES.includes('base the final reply only on that task’s delivered content and settlement'))
+  for (const phrase of ['never substitute a Codex-native subagent', 'messageId confirms delivery only', 'queued before the send', 'ask briefly using task names and labels']) {
+    assert(DELEGATION_ROUTE_CAPABILITIES.includes(phrase), phrase)
+  }
   const ordinary = projectChatRequest(request, { route: 'unified', sessionRole: 'ordinary' })
   assert(!ordinary.history.baseInstructions.includes('dsh_delegate'), 'ineligible session must not advertise delegation')
   for (const [label, context] of Object.entries({
-    delegated: { route: 'unified', sessionRole: 'ordinary', delegation: true },
-    subagent: { route: 'unified', sessionRole: 'subagent', delegation: true },
-    agent: { route: 'agent', sessionRole: 'ordinary', delegation: true },
+    continuation: { route: 'unified', sessionRole: 'ordinary', delegation: true, continuation: true },
+    fallback: { route: 'unified', sessionRole: 'ordinary', delegation: true, continuation: false },
+    defaultFull: { route: 'unified', sessionRole: 'ordinary', delegation: true },
+    subagent: { route: 'unified', sessionRole: 'subagent', delegation: true, continuation: true },
+    agent: { route: 'agent', sessionRole: 'ordinary', delegation: true, continuation: true },
   })) {
     const base = projectChatRequest(request, context).history.baseInstructions
-    if (label === 'delegated') {
+    if (label === 'continuation' || label === 'defaultFull') {
       assert(base.endsWith(DELEGATION_ROUTE_CAPABILITIES))
       for (const name of DELEGATION_TOOLS.map(tool => tool.name)) assert(base.includes('`' + name + '`'))
-      assert(!base.includes('send_message') && !base.includes('list_agents'), 'only delegation tools are described')
+    } else if (label === 'fallback') {
+      assert(base.endsWith(DELEGATION_BASE_ROUTE_CAPABILITIES))
+      assert(!base.includes('`dsh_list_agents`') && !base.includes('`dsh_send_message`'))
     } else {
       assert(!base.includes('dsh_delegate'), label + ' must keep ordinary capabilities')
       assert(!base.includes('dsh_list_subagent_models'), label + ' must keep ordinary capabilities')
+      assert(!base.includes('dsh_list_agents') && !base.includes('dsh_send_message'), label + ' must not advertise continuation')
     }
   }
 })
@@ -120,7 +132,7 @@ function makeServer() {
   return server
 }
 
-function adapterFixture({ role = 'ordinary', builtin = true, mode = 'chat', provider = 'codex-cli', startTurn = 7 } = {}) {
+function adapterFixture({ role = 'ordinary', builtin = true, mode = 'chat', provider = 'codex-cli', startTurn = 7, continuation = true } = {}) {
   let server = makeServer()
   const rows = [{ id: MODEL, name: 'GPT-6.3-Astra', efforts: ['low', 'high'], defaultEffort: 'low' }]
   const catalog = {
@@ -131,11 +143,13 @@ function adapterFixture({ role = 'ordinary', builtin = true, mode = 'chat', prov
   }
   const dshSession = { header: { origin: role }, isOwnSeq: () => true, readEvents: async () => [] }
   let turn = startTurn, enabled = true, valid = true, receivedOwnsTurn
-  let delegateSucceeds = true, acceptedSummary
+  let delegateSucceeds = true, sendSucceeds = true, acceptedSummary
   const invokeCalls = [], turnChecks = []
   const acceptedText = '已受理 · HuoShan · DeepSeek V4.1 Flash · Auto · dsh-abcdef123456 · 复核当前分支'
+  const sendReceipt = '已送达 · dsh-abcdef123456 · 评审 · msg-send-123'
   const access = {
-    tools: DELEGATION_TOOLS,
+    tools: continuation ? DELEGATION_TOOLS : DELEGATION_BASE_TOOLS,
+    continuation,
     acceptedText: () => acceptedSummary,
     verify() {
       const owned = receivedOwnsTurn === undefined ? undefined : receivedOwnsTurn()
@@ -147,6 +161,12 @@ function adapterFixture({ role = 'ordinary', builtin = true, mode = 'chat', prov
       if (tool === 'dsh_delegate') {
         if (!delegateSucceeds) return { success: false, errorMessage: 'delegation refused' }
         acceptedSummary = acceptedText
+      } else if (tool === 'dsh_send_message') {
+        if (!sendSucceeds) return { success: false, errorMessage: 'delivery refused' }
+        acceptedSummary = sendReceipt
+        return { success: true, contentItems: [{ type: 'inputText', text: sendReceipt + '。当前状态：已送达，新的处理结果尚未确认。' }] }
+      } else if (tool === 'dsh_list_agents') {
+        return { success: true, contentItems: [{ type: 'inputText', text: '当前主会话可直接继续协作的子 Agent：\n- dsh-abcdef123456 [inactive] — 评审' }] }
       }
       return { success: true, contentItems: [{ type: 'inputText', text: 'ACCEPTED ' + callId }] }
     },
@@ -185,7 +205,8 @@ function adapterFixture({ role = 'ordinary', builtin = true, mode = 'chat', prov
     get server() { return server }, adapter, start, invokeCalls, turnChecks,
     setServer: next => { server = next },
     setTurn: value => { turn = value }, setEnabled: value => { enabled = value }, setValid: value => { valid = value },
-    setDelegateSucceeds: value => { delegateSucceeds = value }, acceptedSummary: () => acceptedSummary,
+    setDelegateSucceeds: value => { delegateSucceeds = value }, setSendSucceeds: value => { sendSucceeds = value },
+    acceptedSummary: () => acceptedSummary, sendReceipt,
     get lookups() { return delegationLookups }, get ownsTurn() { return receivedOwnsTurn },
   }
 }
@@ -195,7 +216,7 @@ const reverseCall = (active, overrides = {}) => ({
 })
 
 // 4. Declaration only for eligible requests, with the same stable capability.
-await test('adapter declares only the two tools for eligible ordinary root sessions', async () => {
+await test('adapter declares all four tools for eligible ordinary root sessions', async () => {
   const f = adapterFixture()
   const run = await f.start([{ role: 'user', text: 'hello' }])
   const started = f.server.requests.filter(r => r.method === 'thread/start')
@@ -206,6 +227,20 @@ await test('adapter declares only the two tools for eligible ordinary root sessi
   assert.ifError(done.error)
   assert.equal(done.chunks.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'DONE')
   assert.equal(f.server.requests.filter(r => r.method === 'turn/start').length, 1)
+})
+
+await test('missing continuation host tools keep the base two-tool declaration and prefix', async () => {
+  const f = adapterFixture({ continuation: false })
+  const run = await f.start([{ role: 'user', text: 'BASE_ONLY' }])
+  const started = f.server.requests.filter(r => r.method === 'thread/start')
+  assert.deepEqual(started[0].p.dynamicTools, DELEGATION_BASE_TOOLS)
+  assert(started[0].p.baseInstructions.endsWith(DELEGATION_BASE_ROUTE_CAPABILITIES))
+  const refused = await f.server.reverseRequest('item/tool/call', reverseCall(run.active, {
+    callId: 'exec-undeclared-list', tool: 'dsh_list_agents', arguments: {},
+  }))
+  assert.equal(refused.success, false)
+  assert.equal(f.invokeCalls.length, 0, 'an undeclared continuation tool is never invoked')
+  await run.finish('BASE_DONE')
 })
 
 await test('no tools for subagent, side, rewind, custom route, agent mode, auxiliary or sessionless', async () => {
@@ -229,6 +264,7 @@ await test('no tools for subagent, side, rewind, custom route, agent mode, auxil
       assert.equal(s.p.dynamicTools, undefined, label + ' declared tools')
       assert(!s.p.baseInstructions?.includes('dsh_delegate'), label + ' capability')
       assert(!s.p.baseInstructions?.includes('dsh_list_subagent_models'), label + ' capability')
+      assert(!s.p.baseInstructions?.includes('dsh_list_agents') && !s.p.baseInstructions?.includes('dsh_send_message'), label + ' continuation capability')
     }
     await run.finish('DONE')
     assert.equal(f.invokeCalls.length, 0, label + ' invoked delegation')
@@ -318,6 +354,31 @@ await test('reverse item/tool/call accepts once per internal callId and rejects 
   assert.equal(f.invokeCalls.length, 2, 'late callback after terminal never invokes')
 })
 
+await test('continuation reverse calls share scope checks and return only a delivery receipt', async () => {
+  const f = adapterFixture()
+  const run = await f.start([{ role: 'user', text: 'CONTINUE_EXISTING' }])
+  const listed = await f.server.reverseRequest('item/tool/call', reverseCall(run.active, {
+    callId: 'exec-list-agents', tool: 'dsh_list_agents', arguments: {},
+  }))
+  assert.equal(listed.success, true, JSON.stringify(listed))
+  assert.equal(f.invokeCalls.at(-1).tool, 'dsh_list_agents')
+  assert.deepEqual(f.invokeCalls.at(-1).args, {})
+  assert.equal(f.acceptedSummary(), undefined, 'querying agents is not delivery')
+  const sent = await f.server.reverseRequest('item/tool/call', reverseCall(run.active, {
+    callId: 'exec-send-existing', tool: 'dsh_send_message', arguments: { agent: 'dsh-abcdef123456', message: '再看取消操作' },
+  }))
+  assert.equal(sent.success, true, JSON.stringify(sent))
+  assert.equal(f.invokeCalls.at(-1).tool, 'dsh_send_message')
+  assert.deepEqual(f.invokeCalls.at(-1).args, { agent: 'dsh-abcdef123456', message: '再看取消操作' })
+  assert.equal(f.acceptedSummary(), f.sendReceipt)
+  assert(!f.acceptedSummary().includes('完成') && !f.acceptedSummary().includes('已处理'))
+  const body = '已送达，等待该任务回传新结果'
+  const done = await run.finish(body)
+  assert.ifError(done.error)
+  const delta = done.chunks.filter(c => c.type === 'text-delta').map(c => c.text).join('')
+  assert.equal(delta, body, 'meaningful model text is preserved')
+})
+
 await test('same identifiers on a new connection: only the live connection reaches the adapter scope', async () => {
   const f = adapterFixture()
   const first = await f.start([{ role: 'user', text: 'OLD_CONNECTION' }])
@@ -396,6 +457,25 @@ await test('accepted dsh_delegate preserves existing final text', async () => {
   assert(!delta.includes('已受理'))
 })
 
+await test('accepted send_message + empty/whitespace final uses only the delivery receipt', async () => {
+  for (const whitespace of ['', ' \n\t ', '\u3000']) {
+    const f = adapterFixture()
+    const run = await f.start([{ role: 'user', text: 'SEND_THEN_EMPTY' }])
+    const reply = await f.server.reverseRequest('item/tool/call', reverseCall(run.active, {
+      callId: 'exec-send-empty', tool: 'dsh_send_message', arguments: { agent: 'dsh-abcdef123456', message: '继续检查' },
+    }))
+    assert.equal(reply.success, true, JSON.stringify(reply))
+    assert.equal(f.acceptedSummary(), f.sendReceipt)
+    const done = await run.finish(whitespace)
+    assert.ifError(done.error)
+    const delta = done.chunks.filter(c => c.type === 'text-delta').map(c => c.text).join('')
+    assert.equal(delta, f.sendReceipt, 'fallback is the confirmed delivery receipt only')
+    assert.equal(done.chunks.filter(c => c.type === 'finish').length, 1)
+    assert.equal(done.chunks.find(c => c.type === 'finish').reason.kind, 'stop')
+    assert(!delta.includes('完成') && !delta.includes('已处理') && !delta.includes('已受理'))
+  }
+})
+
 await test('ordinary empty, query-only, refused delegate and failed/interrupted turns keep their semantics', async () => {
   // Ordinary empty response without any accepted delegation.
   {
@@ -413,6 +493,31 @@ await test('ordinary empty, query-only, refused delegate and failed/interrupted 
       callId: 'exec-query', tool: 'dsh_list_subagent_models', arguments: { provider: 'huoshan' },
     }))
     assert.equal(reply.success, true, JSON.stringify(reply))
+    assert.equal(f.acceptedSummary(), undefined)
+    const done = await run.finish('')
+    assert.equal(done.error?.code, 'EMPTY_RESPONSE')
+  }
+  // Listing continuation targets is also read-only and supplies no receipt.
+  {
+    const f = adapterFixture()
+    const run = await f.start([{ role: 'user', text: 'LIST_AGENTS_ONLY' }])
+    const reply = await f.server.reverseRequest('item/tool/call', reverseCall(run.active, {
+      callId: 'exec-list-only', tool: 'dsh_list_agents', arguments: {},
+    }))
+    assert.equal(reply.success, true, JSON.stringify(reply))
+    assert.equal(f.acceptedSummary(), undefined)
+    const done = await run.finish('')
+    assert.equal(done.error?.code, 'EMPTY_RESPONSE')
+  }
+  // A refused send never supplies a delivery receipt.
+  {
+    const f = adapterFixture()
+    f.setSendSucceeds(false)
+    const run = await f.start([{ role: 'user', text: 'REFUSED_SEND' }])
+    const reply = await f.server.reverseRequest('item/tool/call', reverseCall(run.active, {
+      callId: 'exec-refused-send', tool: 'dsh_send_message', arguments: { agent: 'dsh-abcdef123456', message: '继续' },
+    }))
+    assert.equal(reply.success, false)
     assert.equal(f.acceptedSummary(), undefined)
     const done = await run.finish('')
     assert.equal(done.error?.code, 'EMPTY_RESPONSE')
