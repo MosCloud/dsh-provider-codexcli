@@ -1,6 +1,14 @@
 # 修复推进记录（逐点验收）
 
-规则：每点实现 → `npm run verify` → 三位评审（Kimi / GLM / MiniMax）确认 → 记录 → 才做下一点。
+历史规则（早期阶段记录，不适用于当前流程）：每点实现 → `npm run verify` → 三位评审（Kimi / GLM / MiniMax）确认 → 记录 → 才做下一点。
+
+## 1.0.0：模型范围保护、停机换装恢复与发布文档（2026-12-25）
+
+- **S1 模型范围写入保护**：保留同一份 `models` 设置、显式 `[]` 与缺省继承的原始属性含义。新增 `src/model-scope.ts` 在插件自己的 fiber 上监听 `internal/config`：原始 `models` 变化没有本次实例许可时直接拒绝，`authorizeOwner` 的 guard 放在许可内并在校验点复核；新版页面通过 `codexCliModelScope/save` 的明确 `set models` 写回，复用原生 settings 的持久化、冲突和回读语义。离线负控确认旧通用入口的 `mutate`/`update`/`replace`/`unset` 改不了有效范围，排队期间取消不会提交；新入口成功保存显式 `[]` 和恢复列表，旧配置与回退保留。永久覆盖见 `v100-model-scope-check.mjs` 及更新后的 bridge/UI/CLI 夹具。
+- **S2 隔离 Desktop 停机换装与备份回退**：使用真实 Desktop 自带 DSH 0.3.0-rc.5 的 `initProfile` 与 `plugin add --offline`，在隔离合成 Desktop profile 中验证 `0.3.13 → 0.3.99` 安装文件逐文件摘要一致、6 类配置/数据不变；模拟候选配置/数据漂移后，仅重装旧包仍保留漂移，随后用备份旧包与备份文件完整恢复，版本、依赖、安装树与原配置/数据回到基线。未启动图形 Desktop、真实 CLI 或线上推理；业务功能由独立验收另行覆盖。
+- **S3 版本、许可证与文档**：仓库版本与 `package-lock.json` 根包对齐 `1.0.0`，`client.js` 版本常量由构建同步；新增标准 MIT `LICENSE`，`package.json`/lock 根包 `license=MIT` 且保持 `private: true`，包白名单与形态门禁要求 `LICENSE`；独立更新器脚本携带 MIT 声明且不改逻辑。`v024-delegation-defaults-wiring-check.mjs` 去掉 `0.3.4` 硬编码，保留 lazy guard/preset-tracker 接线断言并新增非 lazy/缺 guard 负控。中英文 README、插件详情、CHANGELOG、ROADMAP、ARCHITECTURE、MAINTAINER-GUIDE、CONTRIBUTING 与 KNOWN-ISSUES 同步；CHANGELOG 1.0.0 仅保留面向使用者的中文与简短英文发布说明。
+- **S3 独立评审结论与边界**：统一路由下，旧版通用写入对 1.0.0 服务的有效模型范围已被阻止；主会话和子会话中被禁用的模型均零派发。历史宿主能否全面撤销旧连接仍未证实，不改旧判定器，也不把结论外推到其他设置或未来使用相同专用接口的版本。`model-policy`、`thread-filing`、`settings-live` 三条 verify 继续 `BLOCKED`。独立评审已分别跑过 e0 合成目录、9a 合成线程、g0 fake-path、接线探针和 S1 新探针，均通过；本轮不重复运行或修改这些门禁。
+- **本阶段验证**：`npm run typecheck`、`npm run build`、`d0-client-render-smoke.mjs`、`v023-ui-react-check.mjs`、`v024-package-gate-check.mjs`、`v0310-release-update-check.mjs`、`v024-delegation-defaults-wiring-check.mjs`、`check-client-runtime.mjs`、`check-probe-index.mjs`、`v024-probe-index-check.mjs` 均通过；用户文档链接/双语/许可证检查和 `releaseNotesFrom('1.0.0')` 检查通过。未执行真实 CLI、真实推理或完整 live/full 验证，不宣称所有门禁已通过。
 
 ## 0.3.13 个人体验版：会话归档联动与原生已归档任务界面（2026-12-25）
 

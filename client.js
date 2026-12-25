@@ -1676,7 +1676,7 @@ function snapshotFromEntry(entry, ns, writable) {
     const cliOrigin = user === undefined ? 'unknown' : Object.hasOwn(user, 'codexBin') ? (typeof user['codexBin'] === 'string' ? 'explicit' : 'unknown') : 'unset';
     return { ns, revision: entry.revision, writable, value, modelsOrigin: modelsOriginOf(entry), ...(baseCodexBin === undefined ? {} : { baseCodexBin }), ...(userCodexBin === undefined ? {} : { userCodexBin }), cliOrigin };
 }
-function createSettingsHost(face, ns) {
+function createSettingsHost(face, ns, modelScope) {
     return {
         async describe() {
             try {
@@ -1696,8 +1696,16 @@ function createSettingsHost(face, ns) {
         async mutate(nsArg, ops, revision) {
             if (nsArg !== ns)
                 return { ok: false, error: { code: 'settings/missing-namespace', message: nsArg } };
+            const touchesModels = ops.some(op => op.path[0] === 'models');
+            const modelSet = ops.length === 1 && ops[0]?.op === 'set' && ops[0].path.length === 1 && ops[0].path[0] === 'models';
+            if (touchesModels && !modelSet)
+                return { ok: false, error: { code: 'settings/rejected', message: 'Model scope writes require the owner model-scope settings' } };
             try {
-                const reply = await face.mutate(ns, ops, revision);
+                const reply = modelSet
+                    ? (modelScope === undefined
+                        ? { ok: false, error: { code: 'settings/rejected', message: 'Model scope owner writer is unavailable' } }
+                        : await modelScope.save({ revision, models: ops[0].value }, undefined))
+                    : await face.mutate(ns, ops, revision);
                 if (reply.ok !== true)
                     return { ok: false, error: remoteError(reply.error) };
                 const snapshot = snapshotFromEntry(reply.value, ns, true);
@@ -1986,7 +1994,7 @@ exports.CatalogViewGate = CatalogViewGate;
     /** The row id this bundle's patch declares; the Host keys its settings entry by it. */
     const ROW_ID = 'llm-codex-cli'
     // @sync package.json version
-    const PLUGIN_VERSION = '0.3.13'
+    const PLUGIN_VERSION = '1.0.0'
 
     const zh = {
       speedTitle: '回答速度', speedDefault: '默认速度', speedStandard: '标准',
@@ -2421,6 +2429,22 @@ exports.CatalogViewGate = CatalogViewGate;
           codec: strictCodec('SpeedRequest'), strictCodec: strictCodec('SpeedRequest') }],
         result: strictCodec('SpeedResult'),
       })),
+    }
+
+    const MODEL_SCOPE_SERVICE = 'codexCliModelScope'
+    const MODEL_SCOPE_REMOTE = {
+      package: NS + '-model-scope',
+      descriptors: [{
+        ...AGENT_ACTIVITY_REMOTE.descriptors[0],
+        id: NS + '#' + MODEL_SCOPE_SERVICE + '/save',
+        service: MODEL_SCOPE_SERVICE,
+        namespace: MODEL_SCOPE_SERVICE,
+        method: 'save',
+        description: 'Set this plugin model scope (owner only).',
+        parameters: [{ name: 'request', source: 'json', wire: 'request',
+          codec: strictCodec('ModelScopeRequest'), strictCodec: strictCodec('ModelScopeRequest') }],
+        result: strictCodec(`${NS}#SettingsNamespaceView`),
+      }],
     }
 
     // One live snapshot per target, shared by the composer marker, menu and pane.
@@ -3383,7 +3407,7 @@ exports.CatalogViewGate = CatalogViewGate;
         const contextKeyOf = snapshot => publicIdsOf(snapshot).slice().sort().join(',') + '|' + String(snapshot?.value?.codexBin ?? '')
         const selectionKeyOf = snapshot => JSON.stringify(Array.isArray(snapshot?.value?.models) ? snapshot.value.models : [])
         eng.contextKeyOf = contextKeyOf
-        eng.host = runtime.bridge.createSettingsHost(props.settings, ROW_ID)
+        eng.host = runtime.bridge.createSettingsHost(props.settings, ROW_ID, props.modelScope)
         eng.getPublicIds = () => publicIdsOf(eng.controller?.getState().snapshot)
         const liveTtlMs = runtime.catalogClient?.DEFAULT_CATALOG_TTL_MS ?? 5_000
         const liveGate = typeof props.readCatalog === 'function' && runtime.catalogClient !== undefined
@@ -5027,6 +5051,30 @@ exports.CatalogViewGate = CatalogViewGate;
           }
           ctx.effect(() => () => { face = undefined; release(); unplug?.(); unmount?.() }, 'codex-cli delegation view')
         }
+        let modelScope
+        if (typeof ctx.remote?.$mount === 'function' && typeof ctx.inject === 'function') {
+          let face, release, unmount, unplug
+          const ready = new Promise(resolve => { release = resolve })
+          void ctx.remote.$mount(MODEL_SCOPE_REMOTE).then(dispose => {
+            if (disposedClient) { dispose?.(); return }
+            unmount = dispose
+            unplug = ctx.inject(['remote.' + MODEL_SCOPE_SERVICE], scope => {
+              face = scope.remote[MODEL_SCOPE_SERVICE]
+              release()
+            })
+          }).catch(() => release())
+          modelScope = {
+            async save(request, signal) {
+              await ready
+              if (signal?.aborted) throw signal.reason ?? new Error('aborted')
+              if (!face || typeof face.save !== 'function') {
+                return { ok: false, error: { code: 'settings/rejected', message: 'Model scope owner writer is unavailable' } }
+              }
+              return await face.save(request, signal)
+            },
+          }
+          ctx.effect(() => () => { face = undefined; release(); unplug?.(); unmount?.() }, 'codex-cli model scope writer')
+        }
         ctx.effect(() => () => {
           disposedClient = true
           activityFace = undefined
@@ -5077,7 +5125,7 @@ exports.CatalogViewGate = CatalogViewGate;
           // The client half cannot see the Host plugin's variables: provider
           // ids come from the settings value, not from `config`.
           inject: () => ({
-            speed, t, generation, delegation, settings: settingsFace, models: modelsFace, ...(readCatalog === undefined ? {} : { readCatalog }),
+            speed, t, generation, delegation, modelScope, settings: settingsFace, models: modelsFace, ...(readCatalog === undefined ? {} : { readCatalog }),
             onSettingsUpdated: handler => {
               try {
                 if (typeof ctx.remote?.$on === 'function') return ctx.remote.$on('settings/document-updated', (ns, revision) => { if (ns === ROW_ID) handler(revision) })

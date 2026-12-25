@@ -7,11 +7,15 @@ const ns = 'llm-codex-cli'
 const entry = (extra = {}) => ({ ns, revision: 3, value: { models: ['a'], refreshToken: 0 }, user: { models: ['a'] }, ...extra })
 const view = rows => ({ writable: true, namespaces: rows })
 const face = { async describe() { return { ok: true, value: view([{ ns: 'other', revision: 1, value: {}, user: {} }, entry()]) } }, async mutate(namespace, ops, expected) { if (namespace !== ns || expected !== 3) return { ok: false, error: { code: 'settings/conflict' } }; return { ok: true, value: entry({ revision: 4, value: { models: ops[0].value, refreshToken: 0 } }) } } }
-const host = createSettingsHost(face, ns); const d = await host.describe()
+const modelCalls = []
+const modelScope = { async save(request) { modelCalls.push(structuredClone(request)); return { ok: true, value: entry({ revision: 4, value: { models: request.models, refreshToken: 0 } }) } } }
+const host = createSettingsHost(face, ns, modelScope); const d = await host.describe()
 check(d.ok && d.value.ns === ns && d.value.revision === 3 && d.value.writable === true && d.value.modelsOrigin === 'explicit', 'bridge finds exact namespace, revision/writable and explicit user models origin')
 check(modelsOriginOf({ user: {} }) === 'unset' && modelsOriginOf({}) === 'unknown' && modelsOriginOf({ user: { models: 'bad' } }) === 'unknown', 'origin distinguishes explicit [] from unset and unknown without guessing')
 const m = await host.mutate(ns, [{ op: 'set', path: ['models'], value: ['b'] }], 3)
-check(m.ok && m.value.revision === 4 && m.value.value.models[0] === 'b' && m.value.modelsOrigin === 'explicit', 'successful mutate produces admitted snapshot without inventing root state')
+check(m.ok && m.value.revision === 4 && m.value.value.models[0] === 'b' && m.value.modelsOrigin === 'explicit'
+  && modelCalls.length === 1 && modelCalls[0].revision === 3 && modelCalls[0].models.join() === 'b',
+  'explicit models set uses the owner writer and produces admitted snapshot without inventing root state')
 check(findNamespace(view([entry()]), ns)?.revision === 3 && (await createSettingsHost({ describe: async () => ({ ok: false, error: { code: 'transport/x' } }), mutate: async () => ({ ok: false }) }, ns).describe()).ok === false, 'missing/malformed namespace and remote failure are typed errors')
 const conflict = await createSettingsHost({ ...face, mutate: async () => ({ ok: false, error: { code: 'settings/conflict' } }) }, ns).mutate(ns, [], 3)
 check(conflict.ok === false && conflict.error.code === 'settings/conflict', 'remote conflict error is preserved')
@@ -51,10 +55,26 @@ check(missing.ok === false, 'missing models face reports catalogue unavailable r
 // Real Remote namespace shape (extra schema/secrets/applies fields) is accepted.
 {
   const realEntry = { autoGenerate: false, ns, schema: { type: 'object' }, value: { models: ['a'], refreshToken: 0 }, user: { models: ['a'] }, applies: 'live', secrets: [], revision: 7 }
-  const host = createSettingsHost({ describe: async () => ({ ok: true, value: { writable: true, hasDocument: true, namespaces: [realEntry] } }), mutate: async () => ({ ok: true, value: { ...realEntry, revision: 8 } }) }, ns)
+  const host = createSettingsHost({ describe: async () => ({ ok: true, value: { writable: true, hasDocument: true, namespaces: [realEntry] } }), mutate: async () => ({ ok: true, value: { ...realEntry, revision: 8 } }) }, ns, { async save(request) { return { ok: true, value: { ...realEntry, revision: 8, value: { ...realEntry.value, models: request.models } } } } })
   const described = await host.describe(); const mutated = await host.mutate(ns, [{ op: 'set', path: ['models'], value: ['a'] }], 7)
   check(described.ok && described.value.revision === 7 && described.value.modelsOrigin === 'explicit' && mutated.ok && mutated.value.revision === 8,
     'real Remote describe/mutate namespace shape maps to the bridge snapshot', { described, mutated })
+}
+// Model writes never fall back to generic settings: combined ops, unset, missing owner writer and writer failures fail closed.
+{
+  let genericCalls = 0
+  const countingFace = { ...face, async mutate(...args) { genericCalls += 1; return face.mutate(...args) } }
+  const writer = createSettingsHost(countingFace, ns, modelScope)
+  const unset = await writer.mutate(ns, [{ op: 'unset', path: ['models'] }], 3)
+  const combined = await writer.mutate(ns, [{ op: 'set', path: ['models'], value: [] }, { op: 'set', path: ['refreshToken'], value: 1 }], 3)
+  const nested = await writer.mutate(ns, [{ op: 'set', path: ['models', '0'], value: 'b' }], 3)
+  const missing = await createSettingsHost(countingFace, ns).mutate(ns, [{ op: 'set', path: ['models'], value: [] }], 3)
+  const failed = await createSettingsHost(countingFace, ns, { async save() { return { ok: false, error: { code: 'settings/conflict', message: 'stale' } } } }).mutate(ns, [{ op: 'set', path: ['models'], value: [] }], 3)
+  const other = await writer.mutate(ns, [{ op: 'set', path: ['refreshToken'], value: 1 }], 3)
+  check(!unset.ok && !combined.ok && !nested.ok && !missing.ok && missing.error.code === 'settings/rejected'
+    && failed.error.code === 'settings/conflict' && other.ok && genericCalls === 1,
+    'models combinations, unset, nested path and missing/failed owner writer never fall back to generic settings',
+    { unset, combined, nested, missing, failed, other, genericCalls })
 }
 // Catalog failures, custom public routes and zero public routes.
 {

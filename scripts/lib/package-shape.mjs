@@ -22,7 +22,7 @@ export const DECLARED_CONTRACT = Object.freeze({
   fixedFiles: Object.freeze([
     'client.js', 'cordis.patch.yml', 'icon.svg', 'package.json',
     'locale/en.json', 'locale/zh.json', 'README.md', 'README.en.md',
-    'docs/DETAIL.md', 'docs/DETAIL_EN.md', 'docs/CHANGELOG.md',
+    'LICENSE', 'docs/DETAIL.md', 'docs/DETAIL_EN.md', 'docs/CHANGELOG.md',
   ]),
   removedCommands: Object.freeze(['purge-probe-threads', 'file-existing-threads']),
   requiredRuntimeDeps: Object.freeze(['lib/index.js', 'lib/appserver.js', 'lib/agent-answer.js']),
@@ -117,6 +117,7 @@ export function checkPackedFiles({ files, expected, expectedVersion }) {
   try { pkg = JSON.parse(readText(map, 'package.json') ?? '') } catch { fail('package-json-invalid', 'cannot parse package.json') }
   if (pkg !== undefined) {
     if (expectedVersion !== undefined && pkg.version !== expectedVersion) fail('version-mismatch', `${String(pkg.version)} != ${String(expectedVersion)}`)
+    if (pkg.license !== 'MIT') fail('license-metadata', String(pkg.license))
     const exportsKeys = Object.keys(pkg.exports ?? {}).sort()
     const expectedKeys = Object.keys(expected.exports).sort()
     if (JSON.stringify(exportsKeys) !== JSON.stringify(expectedKeys)) fail('exports-keys', JSON.stringify(exportsKeys))

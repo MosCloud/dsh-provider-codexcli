@@ -7,6 +7,9 @@ export interface RemoteSettingsFace {
   describe(): Promise<RemoteReply<{ readonly writable?: boolean; readonly namespaces?: readonly RemoteNamespace[] }>>
   mutate(ns: string, ops: readonly { readonly op: 'set' | 'unset'; readonly path: readonly string[]; readonly value?: unknown }[], revision: number): Promise<RemoteReply<RemoteNamespace>>
 }
+export interface RemoteModelScopeFace {
+  save(request: { readonly revision: number; readonly models: unknown }, signal?: AbortSignal): Promise<RemoteReply<RemoteNamespace>>
+}
 export interface RemoteNamespace {
   readonly ns?: unknown
   readonly namespace?: unknown
@@ -60,7 +63,7 @@ export function snapshotFromEntry(entry: RemoteNamespace, ns: string, writable: 
   return { ns, revision: entry.revision, writable, value, modelsOrigin: modelsOriginOf(entry), ...(baseCodexBin === undefined ? {} : { baseCodexBin }), ...(userCodexBin === undefined ? {} : { userCodexBin }), cliOrigin }
 }
 
-export function createSettingsHost(face: RemoteSettingsFace, ns: string): SettingsHost {
+export function createSettingsHost(face: RemoteSettingsFace, ns: string, modelScope?: RemoteModelScopeFace): SettingsHost {
   return {
     async describe() {
       try {
@@ -76,8 +79,15 @@ export function createSettingsHost(face: RemoteSettingsFace, ns: string): Settin
     },
     async mutate(nsArg, ops, revision) {
       if (nsArg !== ns) return { ok: false, error: { code: 'settings/missing-namespace', message: nsArg } }
+      const touchesModels = ops.some(op => op.path[0] === 'models')
+      const modelSet = ops.length === 1 && ops[0]?.op === 'set' && ops[0].path.length === 1 && ops[0].path[0] === 'models'
+      if (touchesModels && !modelSet) return { ok: false, error: { code: 'settings/rejected', message: 'Model scope writes require the owner model-scope settings' } }
       try {
-        const reply = await face.mutate(ns, ops, revision)
+        const reply = modelSet
+          ? (modelScope === undefined
+            ? { ok: false as const, error: { code: 'settings/rejected', message: 'Model scope owner writer is unavailable' } }
+            : await modelScope.save({ revision, models: ops[0].value }, undefined))
+          : await face.mutate(ns, ops, revision)
         if (reply.ok !== true) return { ok: false, error: remoteError(reply.error) }
         // A successful mutate response proves the profile is writable enough for
         // this write; root writable changes arrive through the next describe/event.

@@ -113,6 +113,8 @@ The v0.3.13 DSH archive-link checks in `v0313-archive-link-check.mjs` (native ar
 follow-up, thread reattach and counterexamples) and `v0313-archive-ui-check.mjs` (native row
 actions, archived finder rows, notices and scoped style) are also imported by that probe and add
 no separate schedule entry.
+The v1.0.0 model-scope guard and owner Remote checks in `v100-model-scope-check.mjs` are likewise
+imported by the `agent-route` probe and add no separate schedule entry.
 
 <!-- probe-index:start (generated from scripts/lib/verify-plan.mjs; manual refresh: node scripts/check-probe-index.mjs --write) -->
 ## 探针索引（单源生成）
@@ -150,7 +152,7 @@ no separate schedule entry.
 - `g0-settings-live-check.mjs` — settings-live [live] BLOCKED（Step 25 real lifecycle authorization/isolation not open; live entry remains disabled） deps=version-host,build
 - `g0-settings-live-check.mjs` — settings-live-host-arm [host] 可运行 args=--fake-path deps=version-host
 
-### 独立维护探针（非默认 verify；共 90 个）
+### 独立维护探针（非默认 verify；共 91 个）
 
 - `9b-upgrade-compat-check.mjs`
 - `i6-apply-persistence-check.mjs`
@@ -242,6 +244,7 @@ no separate schedule entry.
 - `v0313-archive-ui-check.mjs`
 - `v038-delegation-call-check.mjs`
 - `v038-delegation-dispatch-check.mjs`
+- `v100-model-scope-check.mjs`
 
 ### 历史快照/其他非默认辅助（共 52 个；保留取证用途，不接入默认 verify）
 

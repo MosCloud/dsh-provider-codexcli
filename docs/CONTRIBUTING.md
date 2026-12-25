@@ -1,6 +1,6 @@
 # 贡献与离线复现入口 / Contribution and offline reproduction
 
-本页是新人从全新环境到提交可复核改动的单一路径；安装形态与使用说明仍见 [`../README.md`](../README.md) / [`../README.en.md`](../README.en.md)。许可证选择和 CI 平台属于维护者决策，不在此自动设定；提交 PR 前遵循仓库 `AGENTS.md` 的评审与非破坏规则。
+本页是新人从全新环境到提交可复核改动的单一路径；安装形态与使用说明仍见 [`../README.md`](../README.md) / [`../README.en.md`](../README.en.md)。本项目采用 MIT 许可证（见 [`../LICENSE`](../LICENSE)）；CI 平台属于维护者决策，不在此自动设定；提交 PR 前遵循仓库 `AGENTS.md` 的评审与非破坏规则。
 
 ## 1. 新建环境与依赖
 

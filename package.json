@@ -1,7 +1,8 @@
 {
   "name": "dsh-provider-codexcli",
-  "version": "0.3.13",
+  "version": "1.0.0",
   "private": true,
+  "license": "MIT",
   "description": "OpenAI models in DeepSeek Harness through the locally signed-in codex CLI",
   "type": "module",
   "engines": {
@@ -36,6 +37,7 @@
     "docs/CHANGELOG.md",
     "README.md",
     "README.en.md",
+    "LICENSE",
     "icon.svg"
   ],
   "scripts": {

@@ -25,7 +25,7 @@ export function buildProbeInventory(root = process.cwd()) {
   const v023Independent = v023.filter(name => !byScript.has(name))
   const v020 = files.filter(name => /^v020-/.test(name) && !fixtures.includes(name))
   const v020Default = v020.filter(name => byScript.has(name))
-  const maintained = nonDefault.filter(name => /^(v0(11|12|20|23|24|30|31|38)-|v031[013]-|9[bde]-|i[67]-)/.test(name))
+  const maintained = nonDefault.filter(name => /^(v0(11|12|20|23|24|30|31|38)-|v031[013]-|v100-|9[bde]-|i[67]-)/.test(name))
   const remain = nonDefault.filter(name => !maintained.includes(name))
   return { files, byScript, missingFiles, defaultFiles, fixtures, nonDefault, v023, v023Default, v023Independent, v020, v020Default, maintained, remain }
 }

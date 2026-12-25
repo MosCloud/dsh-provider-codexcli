@@ -28,8 +28,8 @@ writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'synthetic', pri
 const patchPath = join(dir, 'cordis.patch.yml')
 // Explicit overlay equal to the base: active codexBin equals base, but the override is still explicit.
 writeFileSync(patchPath, stringify([
-  { insert: [{ id, name: 'dsh-provider-codexcli', config: { codexBin: bin, routes: {}, routeDefaultsVersion: 3 } }] },
-  { id, name: 'dsh-provider-codexcli', config: { codexBin: bin, routes: {}, routeDefaultsVersion: 3 } },
+  { insert: [{ id, name: 'dsh-provider-codexcli', config: { codexBin: bin, routes: {}, routeDefaultsVersion: 4 } }] },
+  { id, name: 'dsh-provider-codexcli', config: { codexBin: bin, routes: {}, routeDefaultsVersion: 4 } },
 ]))
 const blank = join(dir, 'blank.yml'); writeFileSync(blank, '[]\n')
 const profileContext = { dir, home: join(T,'home'), patchPath, name: 'synthetic', cwd: dir, overlayPaths: [], startedBundles: [], installAnchor: '/Applications/DeepSeek Harness.app/Contents/Resources/app/dsh/node_modules/@deepseek-ai/dsh/package.json', telemetryDisabledEnv: '1' }
@@ -70,13 +70,13 @@ const log=[], events=[], operations=[]
 const entered=Promise.withResolvers(), release=Promise.withResolvers()
 const start=Promise.withResolvers(),receipt=Promise.withResolvers()
 const show=(tag)=>{ const st=ctl.getState(); log.push([tag,'rev',st.snapshot.revision,'kind',cliRestoreKind(st.snapshot),'val',pathName(st.snapshot.value.codexBin),'draft',pathName(st.cliDraft),'pending',!!st.pending.cli,'err',st.errors.cli?.code]) }
-if(!equal) await reader.mutate(id,[{op:'set',path:['models'],value:['a']},...opsSet(typed)],(await row()).revision)
+if(!equal) await reader.mutate(id,[{op:'set',path:['idleRecycleMinutes'],value:21},...opsSet(typed)],(await row()).revision)
 const deliver=async()=>{ const rev=events.at(-1);const r=await host.describe(); if(!r.ok || rev!==r.value.revision)throw Error('absent event for rev '+rev+' current '+r.value.revision); ctl.acceptExternal(r.value); show('event') }
 const face={
   async describe(){const d=await reader.describe();return{ok:true,value:Array.isArray(d)?{writable:true,namespaces:d}:d}},
   async mutate(ns,ops,rev){
     operations.push([ops[0].op==='unset'?'unset':pathName(ops[0].value),rev])
-    if(retry&&operations.length===1)await reader.mutate(id,[{op:'set',path:['models'],value:['c']}],rev)
+    if(retry&&operations.length===1)await reader.mutate(id,[{op:'set',path:['idleRecycleMinutes'],value:23}],rev)
     const current=operations.length===(retry?2:1)
     if(current){entered.resolve();await release.promise}
     if(current&&reject)await reader.mutate(id,opsSet(want),rev)
@@ -87,7 +87,7 @@ const face={
     }catch(e){if(!e.code)throw e;result={ok:false,error:{code:e.code,message:e.message}}}
     if(current){
       if(!noEvent&&!mode.includes('collapse'))await deliver()
-      if(stale||third){await reader.mutate(id,third?opsSet(typed):[{op:'set',path:['models'],value:['b']}],(await row()).revision);await deliver();if(mode.includes('collapse'))await deliver()}
+      if(stale||third){await reader.mutate(id,third?opsSet(typed):[{op:'set',path:['idleRecycleMinutes'],value:22}],(await row()).revision);await deliver();if(mode.includes('collapse'))await deliver()}
       start.resolve();await receipt.promise
       if(mode.includes('lost'))result={ok:false,error:{code:'gateway/internal'}}
     }
@@ -114,14 +114,14 @@ if(!reject&&!third)expected.push(pathName(next))
 const state=ctl.getState()
 const ok=final.value.codexBin===target&&JSON.stringify(operations.map(x=>x[0]))===JSON.stringify(expected)&&!!state.errors.cli===(reject||third)&&!state.pending.cli&&(!reject||log.some(x=>x[0]==='reject'&&x[1]==='settings/conflict'))
 if(ok) passed+=1; else { failed+=1; process.exitCode=1 }
-console.log(`${ok?'PASS':'FAIL'}  R6 real ${mode}  ${JSON.stringify({operations,actual:pathName(final.value.codexBin),expectedOps:expected,sibling:final.user?.models,err:state.errors.cli?.code})}`)
+console.log(`${ok?'PASS':'FAIL'}  R6 real ${mode}  ${JSON.stringify({operations,actual:pathName(final.value.codexBin),expectedOps:expected,sibling:final.user?.idleRecycleMinutes,err:state.errors.cli?.code})}`)
 off();ctl.dispose()
 }
 // R7 real rc.5 matrix: same-value source change, third-value stale receipt, unrelated predecessor.
 {
   const pathX = join(T, 'X.mjs'); writeFileSync(pathX, readFileSync(bin)); chmodSync(pathX, 0o755)
   const pathC = join(T, 'C.mjs'); writeFileSync(pathC, readFileSync(bin)); chmodSync(pathC, 0o755)
-  const resetState = async () => { const r = await row(); await reader.mutate(id, [{ op: 'set', path: ['models'], value: ['a'] }, ...opsSet(typed)], r.revision) }
+  const resetState = async () => { const r = await row(); await reader.mutate(id, [{ op: 'set', path: ['idleRecycleMinutes'], value: 21 }, ...opsSet(typed)], r.revision) }
   const deliver = async (ctl, host, events) => { const rev = events.at(-1); const pulled = await host.describe(); if (!pulled.ok || rev !== pulled.value.revision) throw Error(`absent event ${rev}`); ctl.acceptExternal(pulled.value) }
   const faceOf = (operations, onFirst) => ({
     async describe() { const d = await reader.describe(); return { ok: true, value: Array.isArray(d) ? { writable: true, namespaces: d } : d } },
@@ -151,18 +151,18 @@ off();ctl.dispose()
       return { ctl, host, events, operations, final: await row(), state: ctl.getState() }
     } finally { off(); ctl.dispose() }
   }
-  for (const mode of ['source-change', 'models-only', 'after-second']) {
+  for (const mode of ['source-change', 'idleRecycleMinutes-only', 'after-second']) {
     const { operations, final, state } = await runCase(mode, async ({ ctl, host, events, entered, release, deliver, setFirst }) => {
       setFirst(async (ns, ops, rev) => { try { const entry = await reader.mutate(ns, ops, rev); return { ok: true, value: entry } } catch (error) { return { ok: false, error: { code: error.code, message: error.message } } } })
       await ctl.start(); ctl.restoreCliInherited(); await entered.promise
       await reader.mutate(id, opsSet(bin), (await row()).revision); await deliver(ctl, host, events)
       if (mode === 'after-second') {
-        await reader.mutate(id, [{ op: 'unset', path: ['models'] }, { op: 'unset', path: ['codexBin'] }], (await row()).revision); await deliver(ctl, host, events)
+        await reader.mutate(id, [{ op: 'unset', path: ['idleRecycleMinutes'] }, { op: 'unset', path: ['codexBin'] }], (await row()).revision); await deliver(ctl, host, events)
         ctl.editCli(pathB); ctl.commitCli()
       } else {
         ctl.editCli(pathB)
-        if (mode === 'models-only') await reader.mutate(id, [{ op: 'set', path: ['models'], value: ['b'] }], (await row()).revision)
-        else await reader.mutate(id, [{ op: 'unset', path: ['models'] }, { op: 'unset', path: ['codexBin'] }], (await row()).revision)
+        if (mode === 'idleRecycleMinutes-only') await reader.mutate(id, [{ op: 'set', path: ['idleRecycleMinutes'], value: 22 }], (await row()).revision)
+        else await reader.mutate(id, [{ op: 'unset', path: ['idleRecycleMinutes'] }, { op: 'unset', path: ['codexBin'] }], (await row()).revision)
         await deliver(ctl, host, events); ctl.commitCli()
       }
       release.resolve()

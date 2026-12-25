@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.0.0
+
+### 中文
+
+通过本机已登录的 Codex CLI 在 DeepSeek Harness 中使用 OpenAI 模型，无需另填 API key。支持主会话和子会话对话、图片、模型与推理强度选择、标准/Fast/Ultrafast 速度、自然语言委派、`/codex-cli`、`/delegate`、`/find-subagent`，以及 DSH 归档/恢复联动 Codex 线程。
+
+- **下载与校验**：从 GitHub Releases 下载 `dsh-provider-codexcli-1.0.0.tgz` 和 `SHA256SUMS`，用 `shasum -a 256` 比对摘要。
+- **确认可用**：安装完整 Bundle 后，在 DSH 0.3.0-rc.5 与 Codex CLI 0.180.0 上打开 **设置 → Codex CLI**，确认 `codex-cli` 已注册、获取可用模型并至少启用一个模型，再在会话中选择模型并发送一句话。详见[中文 README](https://github.com/MosCloud/dsh-provider-codexcli/blob/main/README.md)和[插件详情](https://github.com/MosCloud/dsh-provider-codexcli/blob/main/docs/DETAIL.md)。
+- **旧用户注意**：升级后原有会话、绑定、归档和配置继续保留；如果旧设置页改不了可用模型，重新打开设置页后再选即可。换版前先等主会话、子任务和结果回传全部结束并备份旧安装包和配置；Desktop 先退出再换版，Web 在空闲时通过插件页换版，进行中的任务可能中断；更新器只下载校验，不安装或激活。
+
+### English
+
+Use OpenAI models in DeepSeek Harness through the locally signed-in Codex CLI, with no separate API key. It supports chat and images in main and child sessions, model and reasoning effort selection, Standard/Fast/Ultrafast speed, natural-language delegation, `/codex-cli`, `/delegate`, `/find-subagent`, and DSH archive/restore linkage with Codex threads.
+
+- **Download and verify:** get `dsh-provider-codexcli-1.0.0.tgz` and `SHA256SUMS` from GitHub Releases and compare the SHA-256 digest with `shasum -a 256`.
+- **Confirm it works:** after installing the full bundle on DSH 0.3.0-rc.5 and Codex CLI 0.180.0, open **Settings → Codex CLI**, confirm `codex-cli` is registered, fetch and enable at least one available model, then select it in a session and send a message. See the [English README](https://github.com/MosCloud/dsh-provider-codexcli/blob/main/README.en.md) and [plugin details](https://github.com/MosCloud/dsh-provider-codexcli/blob/main/docs/DETAIL_EN.md).
+- **For existing users:** sessions, bindings, archives and settings are kept when upgrading. If an old settings page can't change available models, reopen the settings page and select again. Before switching, wait until all main sessions, child tasks and result delivery have finished, and back up the old package and settings. Quit Desktop before upgrading there; on Web, switch from the Plugins page while idle. Running tasks may be interrupted. The updater only downloads and verifies—it doesn't install or activate.
+
 ## 0.3.13 — Personal evaluation build
 
 **A personal evaluation build, not a public release. Feature scope is frozen; the first public release is still planned for 1.0.0. Manual subagent renaming (0.3.12) was not shipped because DSH 0.3.0-rc.5 doesn't support it.**
