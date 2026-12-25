@@ -3,7 +3,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { scopeOf, scopeParentOf } from '@deepseek-ai/dsh-scope'
 import { delegationDepthOf } from '@deepseek-ai/dsh-subagent'
 import type { ToolCallId } from '@deepseek-ai/dsh-llm'
-import type { ToolDefinition, ToolExecution } from '@deepseek-ai/dsh-tools'
+import type { ToolDefinition, ToolExecution, ToolExecutionResult } from '@deepseek-ai/dsh-tools'
 import type { DelegationSource } from './delegation.ts'
 import type { ProviderRow } from './delegation-shortcut.ts'
 
@@ -97,6 +97,19 @@ export interface DelegationCall {
   readonly onNative?: (args: { reasoning_effort?: string }) => void
 }
 
+export interface DelegationInvocation {
+  readonly tool: ToolDefinition
+  readonly toolName: 'list_agents' | 'send_message'
+  readonly agent: Parent
+  readonly signal: AbortSignal
+  readonly callId: ToolCallId
+  readonly args: Record<string, unknown>
+  /** Exact live parent/tool/target checks, run before and again after approval. */
+  readonly verify: () => void
+  /** Async target checks after approval, before the host tool body runs. */
+  readonly beforeDispatch?: () => void | Promise<void>
+}
+
 /** Owns `ctx.tools.execute`, the post-approval recheck and confirmation of one submitted task. */
 export class DelegationDispatch {
   private readonly pending = new Map<string, (exec: ToolExecution) => Promise<void>>()
@@ -109,6 +122,33 @@ export class DelegationDispatch {
       if (check) await check(exec)
       return next()
     })
+  }
+
+  /** Run one existing host tool with the same exact scope, approval and target checks. */
+  async execute(call: DelegationInvocation): Promise<ToolExecutionResult> {
+    const { tool, toolName, agent, signal, callId, args, verify } = call
+    let dispatched = false
+    try {
+      verify()
+      this.pending.set(callId, async exec => {
+        if (dispatched || exec.agent !== agent || exec.definition !== tool) throw new Error('工具调用作用域已变更。')
+        await call.beforeDispatch?.()
+        verify()
+        dispatched = true
+      })
+      signal.throwIfAborted()
+      const batch = await this.ctx.tools.execute({
+        agent, signal, calls: [{ type: 'tool-call', id: callId, name: toolName, arguments: JSON.stringify(args) }],
+      })
+      const entry = batch.results[0]
+      if (batch.results.length !== 1 || entry?.callId !== callId || !dispatched) {
+        if (entry?.result?.isError) throw new Error(entry.result.error.message)
+        throw new Error('宿主工具未执行或返回不匹配。')
+      }
+      return entry.result
+    } finally {
+      this.pending.delete(callId)
+    }
   }
 
   async submit(call: DelegationCall) {

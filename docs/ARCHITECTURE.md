@@ -14,11 +14,13 @@
 - 把 DSH 的 `LlmAdapter.stream()` 请求翻译成 `codex app-server --listen stdio://` 的 NDJSON
   JSON-RPC；
 - 它是**模型路由**，不读取 `options.tools`/`toolHistory`；只有符合条件的内置 `codex-cli`
-  在线普通根主会话在 `thread/start.dynamicTools` 声明两个专用委派工具
-  `dsh_delegate`（新建 DSH 子任务）和 `dsh_list_subagent_models`（只读选型查询），
-  并只处理这两个声明的 `item/tool/call`。其他请求不声明工具；不给通用工具、现有 Agent
-  查找或追问入口。Codex CLI 自己的原生命令工具仍可能在 Codex 沙箱里运行，且不进入 DSH
-  审批/会话工具日志。
+  在线普通根主会话在 `thread/start.dynamicTools` 声明委派与继续协作工具。宿主同时提供
+  `list_agents` / `send_message` 时声明四个：`dsh_delegate`（新建 DSH 子任务）、
+  `dsh_list_subagent_models`（只读选型查询）、`dsh_list_agents`（只读列出当前父可续聊的直接
+  子任务）和 `dsh_send_message`（向指定直接子任务追加要求）；缺少继续协作所需宿主工具时保留原
+  两个工具与旧能力前缀。只处理当前实际声明的 `item/tool/call`；其他请求不声明工具，不给通用
+  工具或任意 Agent 路径，查找与发送只限当前父可续聊的直接子任务。Codex CLI 自己的原生命令工具
+  仍可能在 Codex 沙箱里运行，且不进入 DSH 审批/会话工具日志。
 - 固定委派需要支持 DSH 工具的父模型或用户显式提交的 `/codex-cli` 命令，以及
   `subagent_codex_local`、本地 spawn 和 `codex-agent` preset。其他 Codex CLI 父模型请求
   仍不能直接调用 DSH 工具。固定工具等待预设服务和经迁移证据
@@ -36,9 +38,10 @@
 ```text
 src/delegation.ts   仅在随包专用工具行注册，依赖内置路由、预设、工具与子会话服务；
                     实际父作用域定义、执行函数、代次、宿主限制和目录均须吻合
-src/delegation-call.ts  仅内置 OpenAI 在线普通根主会话的自然语言委派网关：稳定能力说明、
-                    两个动态工具声明、按需模型查询、目标/默认值校验、真实目录与回传关联；
-                    能力与工具随请求资格变化，子会话/辅助/其他路由保持无工具
+src/delegation-call.ts  仅内置 OpenAI 在线普通根主会话的委派与继续协作网关：稳定能力说明、
+                    动态工具声明（宿主能力不足时回退旧两工具）、按需模型/任务查询、目标与默认值校验、
+                    真实目录/回传关联、送达回执与旧排队标注；资格或宿主能力变化时调整工具，
+                    子会话/辅助/其他路由保持无工具
 src/delegation-dispatch.ts  命令与自然语言工具共用的 ctx.tools.execute 封装：作用域、
                     审批后复核、原生目标预检、专用交接确认
 src/delegation-selection.ts  单次选型规则、profile 独立记录与条件写入
@@ -156,21 +159,38 @@ DSH Agent loop
   SubagentContract 进入 base。当前 cwd/文件策略/网络限制只进入 `turn/start.input` 的 TurnEnvironment；
   runtime/time 只在有效变化时按 raw 边界交付，重建只带最新有效状态，均不进入 v3 digest。
   只有提醒而无新任务的尾部在任何 server/RPC 前被拒绝；畸形快照成为状态屏障并强制安全重建。
-- **自然语言委派**：仅内置 `codex-cli` 在线普通根主会话在存在真实 DSH 回合且当前
-  `ownsTurn()` 时取得 `DelegationAccess`；能力说明与两个工具声明绑定同一稳定前缀，不含实时
-  目录、选型或任务状态。线程复用沿用 v3 前缀摘要：旧线程首次获得能力或资格变化时按需新建并
-  带入历史，之后复用新线程，`thread/resume` 不追加工具。每个活动回合记录连接、线程、回合、
-  父 Agent 与作用域；`item/tool/call` 按内部 `callId` 同步认领去重，核对当前连接、线程、
-  Codex 回合、原 DSH 回合及实时权限，重复/错连接/过期/撤权均零创建。`dsh_delegate` 复用
-  0.3.7 选型、专用默认值和 Auto：OpenAI 目标走内置 `subagent_codex_local`，其他获准提供方走
-  原生 `subagent`；`dsh_list_subagent_models` 只读走宿主 `list_subagent_models`。所有调用经
-  `ctx.tools.execute` 走宿主审批、策略、限额和取消，并在审批后及交接前复核。受理只返回任务名、
-  实际选型和未完成状态，不等待、不轮询、不伪造命令或事件；结果由 DSH 在同回合下一步或后续
-  回合自动送回原在线父会话。当前请求内已确认的 `dsh_delegate` 记录结构化受理信息（选型、
-  任务号、标题）；普通主会话 Codex 正常结束且没有可用正文（含全空白）时，只用它完成中间
-  步骤，已有正文原样保留，普通空答复、查询、拒绝、失败和中止保持原语义。最终结果仍由 DSH
-  后续结算回传；这只处理正常空结束，不承诺全局去重，其他重试机制仍可能重放已受理后的失败
-  请求。旧命令入口、普通对话和非目标路径保持原行为。
+- **自然语言委派与继续协作**：仅内置 `codex-cli` 在线普通根主会话在存在真实 DSH 回合且当前
+  `ownsTurn()` 时取得 `DelegationAccess`。能力说明与实际声明的工具集绑定同一稳定前缀，不含实时
+  目录、选型或任务状态。宿主同时提供 `list_agents` / `send_message` 时声明四个工具并使用相应
+  稳定前缀。缺少任一宿主工具时保留 0.3.8 的两个工具、旧能力前缀和行为。线程复用沿用 v3 前缀
+  摘要：旧线程首次获得或改变工具集能力时按需新建并带入历史，之后复用新线程，
+  `thread/resume` 不追加工具。每个活动回合记录连接、线程、回合、父 Agent 与作用域。
+  `item/tool/call` 按内部 `callId` 同步认领去重，核对当前连接、线程、Codex 回合、原 DSH 回合、
+  当前声明工具集及实时权限，重复、错连接、过期、撤权均不调用。
+  `dsh_delegate` 复用 0.3.7 选型、专用默认值和 Auto：OpenAI 目标走内置 `subagent_codex_local`，
+  其他获准提供方走原生 `subagent`。`dsh_list_subagent_models` 只读走宿主 `list_subagent_models`；
+  请求明确 provider 时，结果回传前只对 `Reasoning efforts:` 之前的模型行去掉一次精确的同
+  `provider/` 展示前缀，保留真实 ID 中的 `/` 和渠道，不改提供方列表、档位行、授权与派发匹配。
+  `dsh_list_agents` 按需经 `ctx.tools.execute` 调真实 `list_agents`，
+  再与当前父任务索引按 name 取交集，排除自身、非直接、未按 0.3.8 规则归属及不可用的项，只读
+  不唤醒不发送，查询或解析失败明确返回失败。`dsh_send_message` 只收准确任务名与非空正文，先由
+  任务索引 `continuation` / `matches` 确认直接归属，再由宿主 `resolveName` 对照真实子会话 ID，
+  审批后及实际交接前复核，经宿主 `send_message` 发送。只有单条批次、同调用 ID、实际走过宿主
+  工具且返回非空 `messageId` 才登记送达，失败、拒绝或无确认不报送达。所有调用经
+  `ctx.tools.execute` 走宿主审批、策略、限额和取消，不等待、不轮询、不伪造命令或事件。
+  `dsh_delegate` 成功只返回任务名、实际选型和未完成状态；`dsh_send_message` 成功只返回送达回执
+  与 `messageId`，不代表处理或完成，结果仍由 DSH 在同回合下一步或后续回合自动送回原在线父会话。
+  当前请求内已确认的 `dsh_delegate` 记录结构化受理信息（选型、任务号、标题），已确认的
+  `dsh_send_message` 记录送达信息（任务名、标题、messageId）。普通主会话 Codex 正常结束且没有
+  可用正文（含全空白）时，只用这些结构化信息完成中间步骤。已有正文原样保留，普通空答复、查询、
+  拒绝、失败和中止保持原语义。旧命令入口、普通对话和非目标路径保持原行为。
+- **旧排队结果标注**：任务索引在消费父 `user/message` 时复用发送者、任务归属和消息 ID。
+  `dsh_send_message` 在审批后、实际交接前快照父实时 `inbox.nextStep` / `inbox.nextTurn` 中属同一
+  子任务的既有 `agent-message` / `subagent-settled` 消息 ID，宿主确认送达后才登记。该消息消费时
+  按同消息 ID 与发送者一次性标为「发送前已排队」并移出待消费集合，旧消息正文保留且标记不随
+  后续发送改变。其他反馈和结算仍按实际发送者、任务索引、宿主消息顺序和内容判断，不按任务文本
+  猜测，不承诺每条异步结果与新要求一一对应。无新增任务库、持久表或轮询。进程重启后未消费的旧
+  排队标注不保留，已消费记录和正文不重写。
 - **图片能力与原生派发**：目录只对 `model/list` 明确声明 `image` 且当前可读附件的模型开放图片，
   同 ID 模态缺失/冲突收紧为纯文本；`listModels`/`resolveModel` 与派发前校验一致。模型支持时，
   适配器用宿主 `readImage(ref, signal)` 的校验后字节和实际媒体类型构造内联 `image.url`，不传本机路径、
@@ -266,8 +286,8 @@ DSH Agent loop
 - 图片只在模型明确声明支持且 DSH 附件可读时作为原生图片输入发送，支持主会话与可续聊子会话的纯图、图文混排、多图、重复图及移除。文本模型或模态缺失/冲突时不开放图片：新增图片由宿主/插件在投影或派发前拒绝并保留草稿，不静默降级；旧图在纯文本模型下由宿主换成省略说明，仍可纯文字续聊，切回支持图片的模型时按当前有效历史恢复。普通文件仍不发送原始字节，只以文件引用或文字说明处理；辅助请求含图片拒绝。宿主已省略/卸载的旧图不补回，历史恢复与重建只使用当前有效历史。图片不写入插件绑定、设置或活动摘要。
 - CLI 协议不提供采样参数（`temperature`/`top_p`/`max_tokens`/`stop`）；推理内容不透传。
 - 原生工具执行不受 DSH 审批/日志管理；`danger-full-access` 包含 `~/.codex/auth.json`。
-- DSH 的 `options.tools` 当前不发送给 Codex；只有插件自有的两个委派动态工具在合格主会话声明。
-  DSH UI/上下文估算仍会记录并统计宿主工具定义。
+- DSH 的 `options.tools` 当前不发送给 Codex；只有插件自有的委派与继续协作动态工具在合格主会话
+  声明。宿主缺少继续协作工具时保留原两个声明；DSH UI/上下文估算仍会记录并统计宿主工具定义。
 - 当前持久化容器仍是 **v2**（`PersistedBinding` 字段与顶层 placement ledger 不变）；合法 v1 文件经严格校验后以空绑定起步，首次写前独占保存原字节至 `${file}.legacy-v1.orig`（0600、sync、读回比对、源字节复核），成功后仅写 v2；任何坏行/半套扩展/未知版本整表阻断，迁移失败或未知结果进入实例永久写围栏并需重启重载，备份不自动回滚；前沿摘要使用
   投影后的 `dsh-provider-codexcli:history:v3`（含 policyVersion、projected base/messages），
   assistant 摘要仍覆盖最终单文本回答。旧 v2-digest binding 仍可 load/resume/verify，摘要不匹配时
@@ -294,7 +314,10 @@ DSH Agent loop
   `dsh-<12 hex>` 允许直接匹配真实 continuable 目录项，普通原生子任务不归属；冷恢复重建，
   无额外持久表。仅内置普通父的输入投影在
   指纹计算前为匹配通知标注原短标题、任务名、事件序号和结算状态，不另发消息。
-  子主动发言不是终态；已建立的关联不因迟到的失败回执而丢失。
+  同一索引为继续协作提供 `continuation` / `continuationTasks`，只返回当前父可续聊的直接任务。
+  `rememberQueuedNotices` 仅保存发送时父实时收件箱中同子任务的既有反馈/结算消息 ID，消费时按
+  同消息 ID 与发送者标旧一次并删除；不新增任务库。子主动发言不是终态，已建立的关联不因迟到的
+  失败回执而丢失。
 - **配置边界**：`profileContext.dir/codex-cli-delegation.json` 为单一私有记录，
   未配置才用出厂值；保存意图而非当前默认档。跨进程文件锁内复核版本、归属和授权并原子替换。
   写后由同一派发逻辑重新解析，未确认不能报生效。通用 settings 不持有该记录，仍能改变模型范围。
@@ -323,7 +346,10 @@ DSH Agent loop
   `v031-speed-check.mjs` 以及自然语言委派探针 `v038-delegation-call-check.mjs`（另导入
   `v038-delegation-dispatch-check.mjs`）：覆盖能力前缀/工具声明、旧线程按需重建、连接/线程/
   回合/callId 去重与 `ownsTurn()`、HuoShan 基础 Flash、Terra low、默认值与审批后复核、真实目录
-  与回传归属；隔离 Desktop 浏览器和 npm 交叉验收另存本地证据，不是默认 verify 步骤。
+  与回传归属；同时覆盖同主会话继续协作的列表交集与只读、准确任务名/身份核对、审批后及交接前
+  复核、送达回执与空结束回退、旧排队消息按实时收件箱 ID 标旧及文本保留、错误目标/其他父零发送、
+  查询失败非空和缺宿主工具时回退原两工具。隔离 Desktop 浏览器和 npm 交叉验收另存本地证据，
+  不是默认 verify 步骤。
   速度菜单、失效提示和恢复由 `v023-ui-react-check.mjs` 覆盖。
   设置页独立探针覆盖控制器、事件、目录刷新与客户端桥接；离线门禁直接运行真实 ReactDOM/jsdom
  的 Flat Ledger 交互、双标签设置集成和目录刷新代际检查。d0 源级烟测不能替代真实交互；

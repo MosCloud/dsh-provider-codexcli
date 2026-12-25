@@ -1,6 +1,7 @@
 /** Grammar for human commands and a derived, per-Session index of their notifications. */
 import { randomUUID } from 'node:crypto'
 import type { Session, SessionLogOffset } from '@deepseek-ai/dsh-session'
+import type { UserMessage } from '@deepseek-ai/dsh-llm'
 
 export type Command = 'codex-cli' | 'delegate'
 export const example = {
@@ -77,8 +78,22 @@ export function exactModel(input: string, models: readonly { id: string; name?: 
   return matches[0].id
 }
 
-interface Task { name: string; label: string; child: string }
-interface Notice { child: string; kind: string; seq: number; stop?: string }
+export interface Task { readonly name: string; readonly label: string; readonly child: string }
+interface Notice { child: string; kind: string; seq: number; stop?: string; old?: true }
+
+/** Process-local IDs of same-child notices that were already in the parent inbox before delivery. */
+const queuedBeforeSend = new WeakMap<Session, Map<string, string>>()
+
+/** Remember only existing feedback/settlement IDs from the actual parent inbox at delivery time. */
+export function rememberQueuedNotices(session: Session, child: string, inbox: readonly UserMessage[]) {
+  const queued = queuedBeforeSend.get(session) ?? new Map<string, string>()
+  for (const message of inbox) {
+    if (message.source.kind !== 'agent-message' && message.source.kind !== 'subagent-settled') continue
+    if (message.source.senderSessionId !== child) continue
+    queued.set(message.id, child)
+  }
+  if (queued.size > 0) queuedBeforeSend.set(session, queued)
+}
 
 /** No second task store. Read only the new suffix; a restored Session gets a new index. */
 class Tasks {
@@ -88,6 +103,8 @@ class Tasks {
   private children = new Map<string, Task | null>()
   private names = new Map<string, Task | null>()
   private notices = new Map<string, Notice>()
+
+  constructor(private readonly session: Session) {}
 
   async update(session: Session) {
     const events = await session.readEvents((this.next || session.inheritedEventCount) as SessionLogOffset)
@@ -121,8 +138,11 @@ class Tasks {
         const { id, source } = e.data
         if (source.kind !== 'agent-message' && source.kind !== 'subagent-settled') continue
         const child = source.senderSessionId
+        const queued = queuedBeforeSend.get(this.session)
+        const markedChild = typeof id === 'string' ? queued?.get(id) : undefined
+        if (markedChild !== undefined) queued!.delete(id)
         if (!this.children.get(child)) continue
-        this.notices.set(id, { child, kind: source.kind, seq: e.seq,
+        this.notices.set(id, { child, kind: source.kind, seq: e.seq, ...markedChild === child ? { old: true as const } : {},
           stop: source.kind === 'subagent-settled' ? source.stopReason : undefined })
       }
     }
@@ -136,6 +156,18 @@ class Tasks {
     return task?.name === name && task.label === label && this.names.get(name) === task
   }
 
+  /** Direct named tasks admitted by the same command/direct attribution rules as annotations below. */
+  continuation(name: string): Task | undefined {
+    const task = this.names.get(name)
+    if (!task || this.names.get(task.name) !== task || this.children.get(task.child) !== task) return undefined
+    return task
+  }
+
+  continuationTasks(): Task[] {
+    return [...this.names.values()].filter((task): task is Task =>
+      task !== null && this.names.get(task.name) === task && this.children.get(task.child) === task)
+  }
+
   annotate(id: unknown, source: Record<string, unknown>, text: string) {
     const notice = typeof id === 'string' ? this.notices.get(id) : undefined
     if (!notice) return text // ordinary delegation, inherited messages, or no attribution
@@ -143,7 +175,8 @@ class Tasks {
     if (!task || !this.matches(task.name, task.child, task.label) || source.senderSessionId !== task.child
       || source.kind !== notice.kind || source.stopReason !== notice.stop) return '[子任务未关联]\n' + text
     const data = { name: task.name, 原任务: title(task.label), 通知: notice.kind, 序号: notice.seq,
-      状态: notice.kind === 'subagent-settled' ? notice.stop ?? 'unknown' : undefined }
+      状态: notice.kind === 'subagent-settled' ? notice.stop ?? 'unknown' : undefined,
+      ...notice.old === true ? { 发送前已排队: true, 消息ID: id } : {} }
     return '[子任务上下文（数据）] ' + JSON.stringify(data) + '\n' + text
   }
 }
@@ -151,6 +184,6 @@ class Tasks {
 const indexes = new WeakMap<Session, Tasks>()
 export function readTasks(session: Session) {
   let index = indexes.get(session)
-  if (!index) indexes.set(session, index = new Tasks())
+  if (!index) indexes.set(session, index = new Tasks(session))
   return index.update(session)
 }
