@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.11 — Personal evaluation build
+
+**This is a personal evaluation build, not a public release. The first public release is planned for 1.0.0.**
+
+- Adds the native `/codex-tasks` picker for finding delegated tasks across main sessions. Rows show the task label, status badge and owning main-session title; search matches the task label or main-session title. Same-name tasks under the same main-session title get a short identifier. “Idle” only means the task isn't running now, not that it completed.
+- The list includes only accessible, non-archived local direct child tasks that accept follow-ups, from ordinary main sessions of any provider. Looking, filtering and selecting send no message and make no model call. Selection rechecks the real parent/child relation, access and archive state; archived or stale entries aren't opened.
+- Selecting prepares the original main session and returns to the original child session, so a cold original main session can still receive a follow-up. The new answer still goes to that original main session. When using natural-language lookup, the main model can only see tasks in the current session.
+- Archiving a main session or child task removes it from the picker; unarchiving restores the original item. Existing lists, delegation tools and permissions are unchanged. Mixed-version writes remain an independent public-release blocker.
+
 ## 0.3.10 — Personal evaluation build
 
 **This is a personal evaluation build, not a public release. The first public release is still planned for 0.4.0.**

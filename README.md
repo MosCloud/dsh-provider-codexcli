@@ -4,7 +4,7 @@
 
 主会话和子会话都可以选 **OpenAI (Codex CLI)**。插件使用本机 Codex CLI 已登录的账号，消耗同一份额度，无需另填 API key。
 
-**0.3.10 是个人体验版，未公开发布。** 首个公开版计划在 0.4.0；混用新旧页面仍可能改写共享设置，公开发布前需继续处理。升级或回退前先读[升级与回退](#升级与回退)。
+**0.3.11 是个人体验版，未公开发布。** 首个公开版计划在 1.0.0；混用新旧页面仍可能改写共享设置，公开发布前需继续处理。升级或回退前先读[升级与回退](#升级与回退)。
 
 ## 安装
 
@@ -17,7 +17,7 @@
 个人 Desktop 停机换版：先退出 Desktop，再在终端运行（把路径换成实际文件，其他 profile 把 `desktop` 换成实际名称）：
 
 ```sh
-dsh plugin --profile desktop add "/absolute/path/dsh-provider-codexcli-0.3.10.tgz" --offline
+dsh plugin --profile desktop add "/absolute/path/dsh-provider-codexcli-0.3.11.tgz" --offline
 ```
 
 这条命令要求本机已有安装依赖。启动 DSH 后确认 Bundle 已启用，并到 **设置 → Codex CLI** 检查客户端版本、`codex-cli` 注册状态和可用模型；仅看到「配置中」不表示模型能用。安装会更新目标 profile 的依赖，不要手改 profile 或锁文件；保留安装包，不要另加链接或补丁。
@@ -29,11 +29,11 @@ dsh plugin --profile desktop add "/absolute/path/dsh-provider-codexcli-0.3.10.tg
 单文件工具 [dsh-provider-codexcli-update.mjs](https://github.com/MosCloud/dsh-provider-codexcli/blob/main/scripts/dsh-provider-codexcli-update.mjs) 只使用 Node 内置模块，不需要克隆仓库、`npm install`、GitHub 登录或其他依赖；只在运行时请求 `MosCloud/dsh-provider-codexcli` 的正式 Release。本次只在 macOS + Node 26 实测，其他平台未验证。当前还没有正式 GitHub Release，先保存该文件到本地运行；首个公开版起计划由 GitHub Releases 的独立附件提供。
 
 ```sh
-node dsh-provider-codexcli-update.mjs check --current 0.3.10
-node dsh-provider-codexcli-update.mjs download --current 0.3.10
+node dsh-provider-codexcli-update.mjs check --current 0.3.11
+node dsh-provider-codexcli-update.mjs download --current 0.3.11
 ```
 
-把 `0.3.10` 换成当前版本；精确版本、输出目录等选项见 `--help`。`check` 尚无正式版时显示 `NO_RELEASE`，不提示有更新。`download` 核对 `SHA256SUMS` 和实际摘要后保存到 `~/.dsh/plugin-packages/dsh-provider-codexcli/<version>/`，已有同版本且摘要一致时直接复用，不一致的旧包不覆盖。只有命令打印 `Path:` 绝对路径时才可安装；`NO_RELEASE`、`UP_TO_DATE` 等没有路径时不要安装。下载成功不等于已安装或已生效。
+把 `0.3.11` 换成当前版本；精确版本、输出目录等选项见 `--help`。`check` 尚无正式版时显示 `NO_RELEASE`，不提示有更新。`download` 核对 `SHA256SUMS` 和实际摘要后保存到 `~/.dsh/plugin-packages/dsh-provider-codexcli/<version>/`，已有同版本且摘要一致时直接复用，不一致的旧包不覆盖。只有命令打印 `Path:` 绝对路径时才可安装；`NO_RELEASE`、`UP_TO_DATE` 等没有路径时不要安装。下载成功不等于已安装或已生效。
 
 ## 发第一条消息
 
@@ -118,7 +118,15 @@ DSH 收到 OpenAI 主会话或子 Agent 的完整答复后，插件会尝试将�
 
 主 Agent 会按需查看这个主会话里能继续的子任务。通过 `/delegate`、`/codex-cli` 或自然语言交给 DSH 的当前任务都可用。查看不会催问、唤醒或新建任务。收到“已送达”只说明要求已交给子任务，不代表已经处理或完成。
 
-任务还在运行，要求会在下一步收到。任务已经空闲，会在原会话里接着做。指代不清时，主 Agent 应先问是哪一个。主模型会自行判断是否查看以及如何理解指代。本版只找当前主会话里能继续的任务。
+任务还在运行，要求会在下一步收到。任务已经空闲，会在原会话里接着做。指代不清时，主 Agent 应先问是哪一个。主模型会自行判断是否查看以及如何理解指代。
+
+### 跨主会话找回任务
+
+在输入框输入 `/codex-tasks`，再从菜单选「Codex 任务」，打开任务选择框。按任务名或所属主会话标题查找，每行显示任务名、当前状态和所属主会话。比如两个主会话都委派了「校对翻译」，可以按主会话标题「发布说明」筛出对应那一条。
+
+「空闲」只表示任务当前没有运行，不代表已经完成。列表只包含你有权限、未归档且能继续的本地直接子任务；归档的主会话或子任务不会出现。
+
+查找和打开任务不会发消息或调用模型。选中后回到原来的子会话，追问结果仍发回原主会话。用自然语言查找时，主模型只能看到当前会话的任务。
 
 ### 用命令派发
 

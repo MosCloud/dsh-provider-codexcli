@@ -96,7 +96,8 @@ src/bindings.ts     v2 绑定类型/规范历史指纹与旧文件兼容工具�
                     生产端持久化与 CAS 统一走 src/binding-store.ts
 client.js           Flat Ledger 设置页：模型逐项开关；专用委派组合单独保存，冲突或回执不明先回读。
                     可选 uiConversation 投影与 conversation.chat.node 以独立回合节点展示进度；
-                    按 session + turn 合并/取消读取；含构建期静态嵌入的 settings runtime 与同步版本号
+                    按 session + turn 合并/取消读取；原生 `/codex-tasks` 跨主会话任务选择框；
+                    含构建期静态嵌入的 settings runtime 与同步版本号
 scripts/embed-client-runtime.mjs 将编译后的四个 settings-*.js 转译为模块局部 CommonJS 嵌入
                     client.js 唯一生成区（无动态 import/eval/外部 require）
 scripts/check-client-runtime.mjs 只读校验嵌入区与当前 TS 源码逐字节同源
@@ -189,6 +190,15 @@ DSH Agent loop
   `dsh_send_message` 记录送达信息（任务名、标题、messageId）。普通主会话 Codex 正常结束且没有
   可用正文（含全空白）时，只用这些结构化信息完成中间步骤。已有正文原样保留，普通空答复、查询、
   拒绝、失败和中止保持原语义。旧命令入口、普通对话和非目标路径保持原行为。
+- **跨主会话找回任务（0.3.11）**：客户端原生 `/codex-tasks` `popupSelect` 只列 Host 授权列表中
+  真实 `origin:'subagent'` 且父为普通主会话的可续聊直接子行；用 `remoteAccess.source` 核对父
+  `session/follow` 与子 `subagents/prompt`，归档父/子、非当前格式和非 `continuable` 不列出，
+  不把仅由父投影合成的 `list.byId` 行当授权。优先复用摘要已有的 `subagentCatalog`（可为 idle），
+  只有已授权子行缺目录才按需刷新该父投影；不逐条读子历史、不给无任务的主会话额外读投影、
+  不常驻轮询。选中值只用原生子 ID，选中时读取最新列表重新确认关系、权限和归档，再通过
+  `sessions.using(parentId, {source:'workspaceOperation'})` 接入目标主会话并
+  `uiWorkspace.openSession(address)` 打开原来的子会话；查找不激活，选中只接入目标主会话，
+  不发消息或触发推理。追问走既有子会话续聊，结果仍回原直接父会话；原列表、模型工具与委派不变。
 - **旧排队结果标注**：任务索引在消费父 `user/message` 时复用发送者、任务归属和消息 ID。
   `dsh_send_message` 在审批后、实际交接前快照父实时 `inbox.nextStep` / `inbox.nextTurn` 中属同一
   子任务的既有 `agent-message` / `subagent-settled` 消息 ID，宿主确认送达后才登记。该消息消费时
@@ -355,6 +365,10 @@ DSH Agent loop
   复核、送达回执与空结束回退、旧排队消息按实时收件箱 ID 标旧及文本保留、错误目标/其他父零发送、
   查询失败非空和缺宿主工具时回退原两工具。隔离 Desktop 浏览器和 npm 交叉验收另存本地证据，
   不是默认 verify 步骤。
+  `v0311-codex-tasks-check.mjs` 同由该探针导入，覆盖 `/codex-tasks` 的授权真实子行筛选、同 label
+  且同父标题短号与准确原地址、归档/权限/陈旧关系负控、摘要 idle 目录复用与缺目录按需单父刷新、
+  查找不激活、选中只接入目标主会话且不发消息或触发推理、冷父 `sessions.using` 顺序及中英文；
+  不新增 verify 调度条目。
   速度菜单、失效提示和恢复由 `v023-ui-react-check.mjs` 覆盖。
   设置页独立探针覆盖控制器、事件、目录刷新与客户端桥接；离线门禁直接运行真实 ReactDOM/jsdom
  的 Flat Ledger 交互、双标签设置集成和目录刷新代际检查。d0 源级烟测不能替代真实交互；

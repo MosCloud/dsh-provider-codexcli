@@ -1,6 +1,6 @@
 {
   "name": "dsh-provider-codexcli",
-  "version": "0.3.10",
+  "version": "0.3.11",
   "private": true,
   "description": "OpenAI models in DeepSeek Harness through the locally signed-in codex CLI",
   "type": "module",
