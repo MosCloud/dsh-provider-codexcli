@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// v0.3.11 S1: native /codex-tasks client command contract. No DSH/CLI/model/network.
+// v0.3.11: native /find-subagent client command contract. No DSH/CLI/model/network.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -201,9 +201,10 @@ const ctx = {
   remote: { settings: undefined, models: undefined },
 }
 mod.apply(ctx)
-const command = registrations.find(item => item.name === 'codex-tasks')
+const command = registrations.find(item => item.name === 'find-subagent')
 check(command !== undefined && command.ui?.kind === 'popupSelect' && command.available?.({ sessionId: 'root-a' }) === true,
-  'native popupSelect command registers through ctx.commandUi for ordinary sessions')
+  'native /find-subagent popupSelect registers through ctx.commandUi for ordinary sessions')
+check(!registrations.some(item => item.name === 'codex-tasks'), 'the old /codex-tasks lookup command is no longer registered')
 if (command === undefined) process.exit(1)
 
 const optionsOf = async (signal = new AbortController().signal) => await command.ui.options({ sessionId: 'root-a' }, signal)
@@ -228,14 +229,14 @@ await (async () => {
   const a2 = options.find(option => option.id === 'child-a2')
   check(a1?.detail === '发布说明 · #child-a1' && a2?.detail === '发布说明 · #child-a2',
     'only same task label plus same owner title gets the fixed 8-character short id', `${a1?.detail} | ${a2?.detail}`)
-  check(command.label() === 'Codex 任务' && command.description() === '查找可继续的已委派任务'
+  check(command.label() === '查找已委派子智能体' && command.description() === '跨会话查找并继续子任务'
     && command.ui.searchLabels().placeholder === '搜索任务名或主会话标题…'
     && !command.ui.searchLabels().placeholder.includes('状态'),
   'zh labels and search hint name only searchable task/owner fields')
 
   state.lang = 'en'
   const enOptions = await optionsOf()
-  check(command.label() === 'Codex tasks' && command.description() === 'Find delegated tasks you can continue'
+  check(command.label() === 'Find delegated subagents' && command.description() === 'Find and continue tasks across sessions'
     && command.ui.searchLabels().placeholder === 'Search task or main session title…'
     && enOptions.find(option => option.id === 'child-b1')?.badge === 'Idle'
     && enOptions.find(option => option.id === 'child-prov')?.badge === 'Running',

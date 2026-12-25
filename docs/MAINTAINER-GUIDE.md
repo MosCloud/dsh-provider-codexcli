@@ -45,7 +45,7 @@
   仅单条同 callId 批次真正执行且返回非空 `messageId` 才回送达。旧回报只按确认送达时父实时
   `inbox.nextStep`/`inbox.nextTurn` 中同子任务的既有消息 ID 判旧，消费一次后移出，原文和已消费
   标记稳定。不按父消息消费顺序或任务文本猜，不新增任务库、持久表或轮询。
-- **`/codex-tasks` 只查真实授权且可续聊的本地直接子任务。** 候选来自 Host 授权列表中
+- **`/find-subagent` 只查真实授权且可续聊的本地直接子任务。** 候选来自 Host 授权列表中
   `origin:'subagent'`、`parentId` 为普通主会话的真实子行，并用 `remoteAccess.source` 复核父
   `session/follow`、子 `subagents/prompt`；归档父/子、非当前格式、非 `continuable` 不列出，
   不把仅由父投影合成的 `list.byId` 行当授权。优先复用摘要已有的 `subagentCatalog`（可为 idle），
@@ -53,7 +53,12 @@
   原生子 ID，选中时取一次最新列表重新确认关系/权限/归档，再用
   `sessions.using(parentId,{source:'workspaceOperation'})` 检查 `openError/openState` 后
   `uiWorkspace.openSession(address)`；查找不激活，选中只接入目标主会话，不发消息或触发推理。真实冷父直接追问曾报
-  `subagent/delivery-unavailable`，父准备顺序由 `v0311-codex-tasks-check.mjs` 永久回归锁定。
+  `subagent/delivery-unavailable`，父准备顺序由 `v0311-find-subagent-check.mjs` 永久回归锁定。
+- **rc.5 服务端指令没有 `label`。** `dsh-commands` 的 `CommandDefinition`/`CommandDescriptor`
+  只有 `name`、`description`、`input.hint`，规范化会丢弃额外字段；`/` 菜单的「用途主标题 + 次要
+  指令名」样式只由客户端 `commandUi.register` 的 `label` 支持。`/codex-cli`、`/delegate` 是
+  服务端指令，不要把其菜单标题写成已支持 `label`；它们用 `description` 显示右侧提示，
+  `input.hint` 仍保留可选命令后的可复制短例。客户端查找贡献才是 `/find-subagent` 的用途标题来源。
 - **区分受理、送达、模型步骤结束与最终交付。** 受理只表示本次 `dsh_delegate` 已实际成功并确认
   目录，结构化记录选型、任务号和标题；送达只表示本次 `dsh_send_message` 已实际成功并返回
   `messageId`，结构化记录任务名、标题和 messageId。两者都不能当完成。模型步骤正常结束但无

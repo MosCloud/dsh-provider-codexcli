@@ -2116,8 +2116,8 @@ exports.CatalogViewGate = CatalogViewGate;
       stepStateCompleted: '已完成',
       stepStateFailed: '未成功',
       turnStateUnknown: '结果未知',
-      tasksCommandLabel: 'Codex 任务',
-      tasksCommandDescription: '查找可继续的已委派任务',
+      tasksCommandLabel: '查找已委派子智能体',
+      tasksCommandDescription: '跨会话查找并继续子任务',
       tasksSearchPlaceholder: '搜索任务名或主会话标题…',
       tasksSearchEmpty: '没有可继续的已委派任务',
       tasksSearchNoResults: '没有匹配的任务或主会话',
@@ -2270,8 +2270,8 @@ exports.CatalogViewGate = CatalogViewGate;
       stepStateCompleted: 'done',
       stepStateFailed: 'not completed',
       turnStateUnknown: 'outcome unknown',
-      tasksCommandLabel: 'Codex tasks',
-      tasksCommandDescription: 'Find delegated tasks you can continue',
+      tasksCommandLabel: 'Find delegated subagents',
+      tasksCommandDescription: 'Find and continue tasks across sessions',
       tasksSearchPlaceholder: 'Search task or main session title…',
       tasksSearchEmpty: 'No delegated tasks available to continue',
       tasksSearchNoResults: 'No matching tasks or main sessions',
@@ -4682,7 +4682,7 @@ exports.CatalogViewGate = CatalogViewGate;
     }
 
     const CODEX_TASK_MODE = 'continuable'
-    const CODEX_TASK_COMMAND = 'codex-tasks'
+    const FIND_SUBAGENT_COMMAND = 'find-subagent'
 
     function codexTaskOwnerTitle(root) {
       const title = typeof root?.title === 'string' ? root.title.trim() : ''
@@ -5064,7 +5064,7 @@ exports.CatalogViewGate = CatalogViewGate;
             || workspaces === undefined || uiWorkspace === undefined || remoteAccess === undefined) return
           const services = { sessions, workspaces, uiWorkspace, remoteAccess }
           scope.effect(() => commandUi.register({
-            name: CODEX_TASK_COMMAND,
+            name: FIND_SUBAGENT_COMMAND,
             label: () => t('tasksCommandLabel'),
             description: () => t('tasksCommandDescription'),
             available: () => true,

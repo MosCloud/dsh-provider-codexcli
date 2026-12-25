@@ -122,7 +122,7 @@ A running task gets the addition at its next step. An idle task resumes its own 
 
 ### Find a task across main sessions
 
-Enter `/codex-tasks` in the composer, then choose **Codex tasks** from the menu to open the task picker. Search by task name or main-session title; each row shows the task, current status and owning main session. For example, if two main sessions both delegated "Proofread translation", filter by the main-session title "Release notes" to pick the right one.
+Enter `/find-subagent` in the composer, then choose **Find delegated subagents** from the menu to open the task picker. Search by task name or main-session title; each row shows the task, current status and owning main session. For example, if two main sessions both delegated "Proofread translation", filter by the main-session title "Release notes" to pick the right one.
 
 "Idle" only means the task isn't running now; it doesn't mean the task is complete. The list includes only local direct child tasks you can access, that aren't archived and that accept follow-ups. Archived main sessions or child tasks don't appear.
 
@@ -130,7 +130,7 @@ Searching for or opening a task does not send a message or call a model. Selecti
 
 ### Dispatch with commands
 
-Enter these commands in the composer. You submit each one, and it asks DSH to start a new child. `/codex-cli` works in any online main session, including DeepSeek and other non-OpenAI models, without switching the main model. `/delegate` is only for an OpenAI (Codex CLI) main session and delegates to another permitted provider.
+Enter these commands in the composer. You submit each one, and it asks DSH to start a new child. `/codex-cli` works in any online main session, including DeepSeek and other non-OpenAI models, without switching the main model. `/delegate` is only for an OpenAI (Codex CLI) main session and delegates to another permitted provider. The `/` menu shows a short hint beside each command name: for `/codex-cli` it says the task goes to an OpenAI model, and for `/delegate` it says to choose a provider and model.
 
 ```text
 /codex-cli Terra low Review the current branch

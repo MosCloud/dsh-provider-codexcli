@@ -216,6 +216,10 @@ try {
   ctx.fiber.entry = entry
   apply(ctx)
   registerCommands(ctx, source)
+  const menuRows = Object.fromEntries(ctx.commands.list(agent).map(row => [row.name, row]))
+  assert.equal(menuRows['codex-cli']?.description, '交给 OpenAI 模型处理')
+  assert.equal(menuRows.delegate?.description, '指定提供方和模型')
+  pass('host command menu hints describe OpenAI delegation and explicit provider/model selection')
   ctx.on('tools/execute', (exec, next) => { tools.push(exec); return next() })
 
   async function dispatch(enabled, line, command = 'codex-cli', target = agent) {
