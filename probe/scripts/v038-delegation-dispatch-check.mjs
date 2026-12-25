@@ -196,6 +196,7 @@ await test('gateway: eligible root gets tools; list is read-only; eligible state
     const access = h.gateway.begin('parent', h.ownsTurn)
     assert(access && access.verify())
     assert.deepEqual(access.tools, DELEGATION_TOOLS)
+    assert.equal(access.acceptedText(), undefined)
     const listed = await access.invoke('dsh_list_subagent_models', {}, signal, 'list-0')
     assert.equal(listed.success, true, JSON.stringify(listed))
     assert.match(listed.contentItems[0].text, /huoshan/)
@@ -207,6 +208,7 @@ await test('gateway: eligible root gets tools; list is read-only; eligible state
     assert.deepEqual(h.listCalls.at(-1).args, { provider: 'huoshan', model: h.hsBase })
     const bad = await access.invoke('dsh_list_subagent_models', { model: h.hsBase }, signal, 'list-bad')
     assert.equal(bad.success, false)
+    assert.equal(access.acceptedText(), undefined, 'model queries are not accepted tasks')
     assert.equal(h.starts.length, 0)
     h.setParent('huoshan', h.hsBase)
     assert.equal(access.verify(), false)
@@ -233,6 +235,9 @@ await test('gateway → native subagent: HuoShan base Flash, real catalog, no fo
     const name = /(dsh-[0-9a-f]{12})/.exec(text)[1]
     assert(DIRECT_TASK_NAME.test(name))
     assert.equal(h.starts.length, 1)
+    const freshAccess = h.gateway.begin('parent', h.ownsTurn)
+    assert.equal(freshAccess.acceptedText(), undefined, 'acceptance summary is per request/turn access')
+    assert.equal(access.acceptedText(), '已受理 · HuoShan · DeepSeek V4.1 Flash · Auto · ' + name + ' · 复核路由')
     const req = h.starts[0]
     assert.equal(req.name, name)
     assert.equal(req.parent, h.agent)
@@ -286,6 +291,7 @@ await test('gateway → native subagent: selection, effort and denial keep zero 
       assert.equal(reply.success, false, label)
       assert.equal(h.starts.length, 0, label + ' created')
     }
+    assert.equal(access.acceptedText(), undefined, 'refused delegations do not create acceptance summaries')
     const auto = await call({ provider: 'HuoShan', model: 'DeepSeek V4.1 Flash', reasoning_effort: 'auto' }, 'auto-flash')
     assert.equal(auto.success, true, JSON.stringify(auto))
     assert.match(auto.contentItems[0].text, /^已受理 · HuoShan · DeepSeek V4\.1 Flash · Auto · /)
@@ -297,6 +303,10 @@ await test('gateway → native subagent: selection, effort and denial keep zero 
     assert.deepEqual(h.starts.at(-1).agentOptions, { provider: 'huoshan', model: h.hsBase, reasoningEffort: 'low' })
     assert.equal(h.starts.length, 2)
     assert.notEqual(h.starts[0].name, h.starts[1].name)
+    const twoTasks = access.acceptedText()
+    assert.equal(twoTasks, '已受理 · HuoShan · DeepSeek V4.1 Flash · Auto · ' + h.starts[0].name + ' · 复核\n'
+      + '已受理 · HuoShan · DeepSeek V4.1 Flash · low · ' + h.starts[1].name + ' · 复核')
+    assert.equal(twoTasks.split('\n').length, 2, 'distinct accepted calls are not deduplicated by task text')
     const unknownTool = await access.invoke('dsh_unknown', {}, signal, 'unknown')
     assert.equal(unknownTool.success, false)
     assert.equal((await access.invoke('dsh_list_subagent_models', { provider: 1 }, signal, 'list-bad-type')).success, false)
@@ -313,6 +323,7 @@ await test('gateway → OpenAI dedicated: defaults, explicit Terra low, saved de
     assert.equal(def.success, true, JSON.stringify(def))
     assert.match(def.contentItems[0].text, /^已受理 · Astra · Auto · dsh-[0-9a-f]{12} · 只回复 Ready/)
     assert.equal(h.starts.length, 1)
+    assert.equal(access.acceptedText(), '已受理 · Astra · Auto · ' + h.starts[0].name + ' · 只回复 Ready')
     assert.equal(h.starts[0].agentPreset, 'codex-agent')
     assert.equal(h.starts[0].provider, 'spawn')
     assert.equal(h.starts[0].delivery, 'parent')

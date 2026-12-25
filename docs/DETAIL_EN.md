@@ -57,7 +57,7 @@ The main model interprets the request and chooses the target. Simple tasks may b
 
 Delegation still follows DSH session permissions, tool approvals, depth and concurrency limits, and permitted models. The main model can only start new independent DSH child tasks and look up permitted models on demand; it can't call other DSH tools. OpenAI targets keep the dedicated defaults and Auto rule: naming only the model uses that model's own default effort. The target model and effort must be permitted and available; the plugin won't silently switch models or lower the effort.
 
-The acceptance information the main model receives contains the task name, actual selection and unfinished state; it isn't completion. It is for the main model to keep working with and may not appear separately to the user. When the child gives feedback or settles, DSH delivers it automatically to the original online main conversation. To check progress or follow up, open the child session yourself. This version only starts new tasks and doesn't look up or add to an existing child agent; that is planned for 0.3.9.
+The main model may first show `已受理 · 选型 · 任务号 · 标题` after you ask it to start a task. This means the task has been created. DSH sends progress and the final result back to the original online main conversation. If the conversation is interrupted, open the child session to check progress before sending it again to avoid creating a duplicate task. To follow up, continue in the child session as well. This version only starts new tasks and doesn't look up or add to an existing child agent; that is planned for 0.3.9.
 
 ### Dispatch with commands
 

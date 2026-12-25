@@ -28,6 +28,8 @@ export interface DelegationAccess {
   verify(): boolean
   /** Execute one already-authenticated tool call for this parent. */
   invoke(tool: string, args: unknown, signal: AbortSignal, callId: string): Promise<DelegationReply>
+  /** Short summary built from structured acceptance facts of this request, if any. */
+  acceptedText?(): string | undefined
 }
 
 export const DELEGATION_TOOLS: readonly DynamicToolSpec[] = Object.freeze([
@@ -75,6 +77,16 @@ interface ParsedArgs {
   readonly effort?: string
 }
 interface Owner { owns(tool: ToolDefinition | undefined): boolean }
+export interface DelegationAcceptance {
+  readonly selection: string
+  readonly name: string
+  readonly label: string
+}
+interface DelegationOutcome {
+  readonly reply: DelegationReply
+  readonly submitted: boolean
+  readonly acceptance?: DelegationAcceptance
+}
 
 const ALLOWED_KEYS = new Set(['task', 'description', 'provider', 'model', 'reasoning_effort'])
 const fail = (error: unknown): DelegationReply => ({ success: false, errorMessage: messageOf(error) })
@@ -86,6 +98,10 @@ const accepted = (selection: string, name: string, label: string): DelegationRep
       + '。当前状态：已受理，子任务尚未完成；DSH 会在收到反馈或结算时自动送达本会话，请结束当前步骤，不要轮询或重复派发。',
   }],
 })
+function acceptanceText(tasks: readonly DelegationAcceptance[]) {
+  if (tasks.length === 0) return undefined
+  return tasks.map(task => '已受理 · ' + task.selection + ' · ' + task.name + ' · ' + task.label).join('\n')
+}
 
 function parseArgs(raw: unknown): ParsedArgs {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('参数必须是对象。')
@@ -188,7 +204,7 @@ export function createDelegationGateway(ctx: Context, source: DelegationSource) 
     return { success: true, contentItems: [{ type: 'inputText', text: result.value }] }
   }
 
-  async function codexDelegate(snap: Snapshot, parsed: ParsedArgs, signal: AbortSignal, callId: string, name: string): Promise<{ reply: DelegationReply; submitted: boolean }> {
+  async function codexDelegate(snap: Snapshot, parsed: ParsedArgs, signal: AbortSignal, callId: string, name: string): Promise<DelegationOutcome> {
     const { agent } = snap
     const tool = snap.dedicated
     if (!tool) throw new Error('当前会话未启用内置 OpenAI 专用委派工具。')
@@ -221,14 +237,15 @@ export function createDelegationGateway(ctx: Context, source: DelegationSource) 
       const actual = handoff?.model ?? model ?? ''
       const selection = describeCodexModel(actual, source.snapshot().catalog.visibleRows) + ' · '
         + effortText(handoff?.effort ?? parsed.effort)
-      return { reply: accepted(selection, name, parsed.label), submitted: outcome.submitted }
+      const acceptance = { selection, name, label: parsed.label }
+      return { reply: accepted(selection, name, parsed.label), submitted: outcome.submitted, acceptance }
     } catch (error) {
       const message = '受理待核对，请先查看子任务目录，勿重复提交。' + messageOf(error)
       return { reply: { success: false, errorMessage: message }, submitted: outcome.submitted }
     }
   }
 
-  async function nativeDelegate(snap: Snapshot, parsed: ParsedArgs, signal: AbortSignal, callId: string, name: string): Promise<{ reply: DelegationReply; submitted: boolean }> {
+  async function nativeDelegate(snap: Snapshot, parsed: ParsedArgs, signal: AbortSignal, callId: string, name: string): Promise<DelegationOutcome> {
     const { agent } = snap
     const tool = snap.native
     if (!tool) throw new Error('当前会话未启用原生本地委派工具。')
@@ -281,7 +298,8 @@ export function createDelegationGateway(ctx: Context, source: DelegationSource) 
       if (!(await readTasks(agent.session)).matches(name, child, parsed.label)) throw new Error('子任务目录尚未确认。')
       const effortText = (value?: string) => !value || value === 'auto' ? 'Auto' : value
       const selection = describeProvider(provider, providerRows(ctx)) + ' · ' + displayModel + ' · ' + effortText(receivedEffort)
-      return { reply: accepted(selection, name, parsed.label), submitted: outcome.submitted }
+      const acceptance = { selection, name, label: parsed.label }
+      return { reply: accepted(selection, name, parsed.label), submitted: outcome.submitted, acceptance }
     } catch (error) {
       const message = '受理待核对，请先查看子任务目录，勿重复提交。' + messageOf(error)
       return { reply: { success: false, errorMessage: message }, submitted: outcome.submitted }
@@ -292,9 +310,11 @@ export function createDelegationGateway(ctx: Context, source: DelegationSource) 
     begin(sessionId: string, ownsTurn?: () => boolean): DelegationAccess | undefined {
       const snap = snapshot(sessionId, ownsTurn)
       if (!snap) return undefined
+      const acceptedTasks: DelegationAcceptance[] = []
       return {
         tools: DELEGATION_TOOLS,
         verify: () => verifySnapshot(snap),
+        acceptedText: () => acceptanceText(acceptedTasks),
         async invoke(tool, args, signal, callId): Promise<DelegationReply> {
           let submitted = false
           try {
@@ -309,6 +329,7 @@ export function createDelegationGateway(ctx: Context, source: DelegationSource) 
               ? await codexDelegate(snap, parsed, signal, callId, name)
               : await nativeDelegate(snap, parsed, signal, callId, name)
             submitted = result.submitted
+            if (result.acceptance !== undefined) acceptedTasks.push(result.acceptance)
             return result.reply
           } catch (error) {
             const pending = submitted || (error instanceof DelegationSubmitError && error.submitted)

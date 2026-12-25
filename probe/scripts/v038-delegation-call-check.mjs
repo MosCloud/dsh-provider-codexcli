@@ -102,9 +102,11 @@ function makeServer() {
       if (method === 'turn/interrupt' || method === 'thread/name/set') return {}
       throw new Error('unexpected fake RPC ' + method)
     },
-    completeTurn(active, answer = 'RESULT') {
-      this.emit('item/completed', { threadId: active.threadId, turnId: active.turnId, item: { type: 'agentMessage', id: 'm', text: answer, phase: 'final_answer' } })
-      this.emit('turn/completed', { threadId: active.threadId, turnId: active.turnId, turn: { id: active.turnId, status: 'completed', items: [] } })
+    completeTurn(active, answer = 'RESULT', status = 'completed') {
+      if (status === 'completed') {
+        this.emit('item/completed', { threadId: active.threadId, turnId: active.turnId, item: { type: 'agentMessage', id: 'm', text: answer, phase: 'final_answer' } })
+      }
+      this.emit('turn/completed', { threadId: active.threadId, turnId: active.turnId, turn: { id: active.turnId, status, items: [] } })
       this.active = null
     },
     async reverseRequest(method, params) {
@@ -129,9 +131,12 @@ function adapterFixture({ role = 'ordinary', builtin = true, mode = 'chat', prov
   }
   const dshSession = { header: { origin: role }, isOwnSeq: () => true, readEvents: async () => [] }
   let turn = startTurn, enabled = true, valid = true, receivedOwnsTurn
+  let delegateSucceeds = true, acceptedSummary
   const invokeCalls = [], turnChecks = []
+  const acceptedText = '已受理 · HuoShan · DeepSeek V4.1 Flash · Auto · dsh-abcdef123456 · 复核当前分支'
   const access = {
     tools: DELEGATION_TOOLS,
+    acceptedText: () => acceptedSummary,
     verify() {
       const owned = receivedOwnsTurn === undefined ? undefined : receivedOwnsTurn()
       turnChecks.push(owned)
@@ -139,6 +144,10 @@ function adapterFixture({ role = 'ordinary', builtin = true, mode = 'chat', prov
     },
     async invoke(tool, args, signal, callId) {
       invokeCalls.push({ tool, args, signal, callId })
+      if (tool === 'dsh_delegate') {
+        if (!delegateSucceeds) return { success: false, errorMessage: 'delegation refused' }
+        acceptedSummary = acceptedText
+      }
       return { success: true, contentItems: [{ type: 'inputText', text: 'ACCEPTED ' + callId }] }
     },
   }
@@ -169,13 +178,14 @@ function adapterFixture({ role = 'ordinary', builtin = true, mode = 'chat', prov
     await tick()
     return {
       active, chunks, get error() { return error }, get ownsTurn() { return receivedOwnsTurn },
-      finish: async (answer = 'RESULT') => { server.completeTurn(active, answer); await started; return { chunks, error } },
+      finish: async (answer = 'RESULT', status = 'completed') => { server.completeTurn(active, answer, status); await started; return { chunks, error } },
     }
   }
   return {
     get server() { return server }, adapter, start, invokeCalls, turnChecks,
     setServer: next => { server = next },
     setTurn: value => { turn = value }, setEnabled: value => { enabled = value }, setValid: value => { valid = value },
+    setDelegateSucceeds: value => { delegateSucceeds = value }, acceptedSummary: () => acceptedSummary,
     get lookups() { return delegationLookups }, get ownsTurn() { return receivedOwnsTurn },
   }
 }
@@ -340,6 +350,94 @@ await test('same identifiers on a new connection: only the live connection reach
   assert.equal(againOld.success, false)
   assert.equal(f.invokeCalls.length, 1)
   await second.finish('NEW_ANSWER')
+})
+
+// 7. A normal empty final_answer after an actually accepted dsh_delegate uses
+// the real short acceptance summary for the intermediate step. Everything
+// else keeps its existing empty/failure/abort semantics.
+await test('accepted dsh_delegate + normal empty final uses real acceptance summary', async () => {
+  const f = adapterFixture()
+  const run = await f.start([{ role: 'user', text: 'DISPATCH_EMPTY_FINAL' }])
+  const reply = await f.server.reverseRequest('item/tool/call', reverseCall(run.active, { callId: 'exec-accepted-empty' }))
+  assert.equal(reply.success, true, JSON.stringify(reply))
+  assert.equal(f.acceptedSummary(), '已受理 · HuoShan · DeepSeek V4.1 Flash · Auto · dsh-abcdef123456 · 复核当前分支')
+  const done = await run.finish('')
+  assert.ifError(done.error)
+  const delta = done.chunks.filter(c => c.type === 'text-delta').map(c => c.text).join('')
+  assert.equal(delta, f.acceptedSummary(), 'fallback is the real structured acceptance summary, not parsed tool text')
+  assert.equal(done.chunks.filter(c => c.type === 'finish').length, 1)
+  assert.equal(done.chunks.find(c => c.type === 'finish').reason.kind, 'stop')
+  assert(!delta.includes('尚未完成') && !delta.includes('等待') && !delta.includes('不要'), 'user-facing receipt only, no unfinished claim or model instruction')
+})
+
+await test('accepted dsh_delegate + whitespace-only final is treated as empty', async () => {
+  for (const whitespace of ['   ', '\n\t  \n', '\u3000']) {
+    const f = adapterFixture()
+    const run = await f.start([{ role: 'user', text: 'DISPATCH_WHITESPACE_FINAL' }])
+    const reply = await f.server.reverseRequest('item/tool/call', reverseCall(run.active, { callId: 'exec-accepted-whitespace' }))
+    assert.equal(reply.success, true, JSON.stringify(reply))
+    const done = await run.finish(whitespace)
+    assert.ifError(done.error)
+    const delta = done.chunks.filter(c => c.type === 'text-delta').map(c => c.text).join('')
+    assert.equal(delta, f.acceptedSummary(), 'whitespace-only accepted completion falls back to receipt')
+  }
+})
+
+await test('accepted dsh_delegate preserves existing final text', async () => {
+  const f = adapterFixture()
+  const run = await f.start([{ role: 'user', text: 'DISPATCH_WITH_BODY' }])
+  const reply = await f.server.reverseRequest('item/tool/call', reverseCall(run.active, { callId: 'exec-accepted-body' }))
+  assert.equal(reply.success, true, JSON.stringify(reply))
+  const original = '  MODEL_FINAL_BODY\n第二行  '
+  const done = await run.finish(original)
+  assert.ifError(done.error)
+  const delta = done.chunks.filter(c => c.type === 'text-delta').map(c => c.text).join('')
+  assert.equal(delta, original, 'meaningful original text, including surrounding whitespace, is preserved')
+  assert(!delta.includes('已受理'))
+})
+
+await test('ordinary empty, query-only, refused delegate and failed/interrupted turns keep their semantics', async () => {
+  // Ordinary empty response without any accepted delegation.
+  {
+    const f = adapterFixture()
+    const run = await f.start([{ role: 'user', text: 'ORDINARY_EMPTY' }])
+    const done = await run.finish('')
+    assert.equal(done.error?.code, 'EMPTY_RESPONSE')
+    assert.equal(done.chunks.filter(c => c.type === 'text-delta').length, 0)
+  }
+  // A successful read-only model query does not count as an accepted task.
+  {
+    const f = adapterFixture()
+    const run = await f.start([{ role: 'user', text: 'QUERY_ONLY' }])
+    const reply = await f.server.reverseRequest('item/tool/call', reverseCall(run.active, {
+      callId: 'exec-query', tool: 'dsh_list_subagent_models', arguments: { provider: 'huoshan' },
+    }))
+    assert.equal(reply.success, true, JSON.stringify(reply))
+    assert.equal(f.acceptedSummary(), undefined)
+    const done = await run.finish('')
+    assert.equal(done.error?.code, 'EMPTY_RESPONSE')
+  }
+  // A refused dsh_delegate never supplies an acceptance summary.
+  {
+    const f = adapterFixture()
+    f.setDelegateSucceeds(false)
+    const run = await f.start([{ role: 'user', text: 'REFUSED' }])
+    const reply = await f.server.reverseRequest('item/tool/call', reverseCall(run.active, { callId: 'exec-refused' }))
+    assert.equal(reply.success, false)
+    assert.equal(f.acceptedSummary(), undefined)
+    const done = await run.finish('')
+    assert.equal(done.error?.code, 'EMPTY_RESPONSE')
+  }
+  // Accepted task, but the Codex turn itself fails or is interrupted: no fallback.
+  for (const [status, code] of [['failed', 'SERVER'], ['interrupted', 'ABORTED']]) {
+    const f = adapterFixture()
+    const run = await f.start([{ role: 'user', text: 'ACCEPTED_THEN_' + status }])
+    const reply = await f.server.reverseRequest('item/tool/call', reverseCall(run.active, { callId: 'exec-' + status }))
+    assert.equal(reply.success, true, JSON.stringify(reply))
+    const done = await run.finish('', status)
+    assert.equal(done.error?.code, code, status)
+    assert.equal(done.chunks.filter(c => c.type === 'text-delta').length, 0)
+  }
 })
 
 await import('./v038-delegation-dispatch-check.mjs')
