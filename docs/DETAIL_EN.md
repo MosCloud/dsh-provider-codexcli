@@ -70,7 +70,15 @@ Ask it to check exception handling too.
 
 The main agent checks continuable tasks in this conversation on demand. Tasks created there through `/delegate`, `/codex-cli` or natural language are eligible. Looking never nudges, wakes, sends to or creates a task. “Delivered” only means the requirement reached the child. It doesn't mean the task was handled or finished.
 
-A running task gets the addition at its next step. An idle task resumes its own conversation. If the reference is unclear, the main agent should first ask which task you mean. The model decides whether to look and how to interpret the request. This version only finds continuable tasks in the current main conversation.
+A running task gets the addition at its next step. An idle task resumes its own conversation. If the reference is unclear, the main agent should first ask which task you mean. The model decides whether to look and how to interpret the request.
+
+### Find a task across main sessions
+
+Enter `/codex-tasks` in the composer, then choose **Codex tasks** from the menu to open the native task picker. Search by task name or owning main-session title; each row shows the task, its status and owning main session. For example, if two main sessions both delegated "Proofread translation", filter by the main-session title "Release notes".
+
+"Idle" only means the task isn't running now; it doesn't mean the task is complete. Only local direct child tasks you can access, that aren't archived and that accept follow-ups are listed. Archived main sessions or child tasks don't appear. Selection checks access, relation and archive state again, so stale or archived entries aren't opened.
+
+Searching for or opening a task does not send a message or call a model. Selecting a task returns to its original child session; follow-up results still go back to the original main session. When using natural-language lookup, the main model can only see tasks in the current session.
 
 ### Dispatch with commands
 
@@ -182,8 +190,8 @@ After DSH receives the complete answer from an OpenAI main session or child agen
 
 ### Upgrade or roll back
 
-Version 0.3.10 is a personal evaluation build, not a public release; the first public release is planned for 0.4.0. Mixing old and new pages can still overwrite shared settings.
+Version 0.3.11 is a personal evaluation build, not a public release; the first public release is planned for 1.0.0. Mixing old and new pages can still overwrite shared settings.
 
 Use the single-file [dsh-provider-codexcli-update.mjs](https://github.com/MosCloud/dsh-provider-codexcli/blob/main/scripts/dsh-provider-codexcli-update.mjs) to check or download: no repository clone, dependency install or GitHub login. `check` reports `NO_RELEASE` when no official release exists; `download` verifies checksums and digest before saving to a versioned path, and only a printed `Path:` means an installable package exists. A download isn't installed or active.
 
-On personal Desktop, quit Desktop and run `dsh plugin --profile desktop add "/absolute/path/dsh-provider-codexcli-0.3.10.tgz" --offline`, then start and check; roll back with the old absolute path. The isolated rc.5 Web profile was tested switching or rolling back on the plugin page by choosing another version's tgz, then Install and Enable now, without a restart and with existing settings kept; this applies only to that environment, so follow any refusal or restart prompt. Keep the old tgz and configuration; upgrading from 0.3.3 through 0.3.9 keeps settings, and earlier versions need routes, disabled entries and tool overrides checked; rename any custom route using the built-in ID first. When rolling back to a version that doesn't recognize v4 settings, restore the backed-up matching configuration together. Full steps, backups and the mixed-version risk are in [README: Upgrade and rollback](https://github.com/MosCloud/dsh-provider-codexcli/blob/main/README.en.md#upgrade-and-rollback).
+On personal Desktop, quit Desktop and run `dsh plugin --profile desktop add "/absolute/path/dsh-provider-codexcli-0.3.11.tgz" --offline`, then start and check; roll back with the old absolute path. The isolated rc.5 Web profile was tested switching or rolling back on the plugin page by choosing another version's tgz, then Install and Enable now, without a restart and with existing settings kept; this applies only to that environment, so follow any refusal or restart prompt. Keep the old tgz and configuration; upgrading from 0.3.3 through 0.3.9 keeps settings, and earlier versions need routes, disabled entries and tool overrides checked; rename any custom route using the built-in ID first. When rolling back to a version that doesn't recognize v4 settings, restore the backed-up matching configuration together. Full steps, backups and the mixed-version risk are in [README: Upgrade and rollback](https://github.com/MosCloud/dsh-provider-codexcli/blob/main/README.en.md#upgrade-and-rollback).

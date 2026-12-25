@@ -2,6 +2,14 @@
 
 规则：每点实现 → `npm run verify` → 三位评审（Kimi / GLM / MiniMax）确认 → 记录 → 才做下一点。
 
+## 0.3.11 个人体验版：跨主会话找回任务（2026-12-25）
+
+- **冷父直接追问失败**：真实隔离 rc.5 Web 中，从主会话 A 选中冷主会话 B 的原有子任务时，子页能打开并显示旧上下文，但直接追问返回 `subagent follow-up is temporarily unavailable (subagent/delivery-unavailable)`，没有模型调用且草稿保留。修复只在选中时通过 `sessions.using(parentSessionId, {source:'workspaceOperation'})` 接入目标主会话，检查 `openError`/`openState` 后再 `uiWorkspace.openSession` 打开真实子页；不发送消息、不切换预热其他主会话。
+- **资格与缓存**：`/codex-tasks` 只用 Host 授权列表里的真实 `origin:'subagent'` 子行，父须为普通主会话；以 `remoteAccess.source` 复核父 `session/follow` 与子 `subagents/prompt`，排除归档父/子、非当前格式、非 `continuable` 及仅父投影合成行。优先复用摘要已有的 `subagentCatalog`（可为 idle），只有已授权子行缺目录时才按需刷新该父投影；不给无任务的主会话额外读投影，不逐条读子历史、不常驻轮询。选中值只用原生子 ID，选中时取一次最新列表重新确认关系、权限、归档后再打开。
+- **永久回归**：新增 `probe/scripts/v0311-codex-tasks-check.mjs`，由 `v020-agent-route-check.mjs` 汇入离线 `agent-route` 步骤，不增加 verify 调度条目。覆盖重名/同父标题短号与准确原地址、其他提供方、权限与归档过滤、无任务主会话零额外投影读取、缺目录只刷新一个父、查找不激活，选中只接入目标主会话，不发消息或触发推理、冷恢复 `sessions.using` 顺序、宿主错误/陈旧关系/非续聊/伪造地址等负控、中英文；成功时不写 `process.exitCode=0`，预置失败码导入仍为 `1`。
+- **隔离联验**：隔离 DSH 0.3.0-rc.5 Web 加载真实插件 `client.js`/`lib`，假模型响应；重启后只打开 A，从 `/codex-tasks` 按主会话标题筛到 B 的同名任务，显示/筛选/打开无新增发信或推理。只向 B 的原有子会话发一条追问，假模型核对到旧上下文和旧答复，返回子回复特有值；原父 B 收到一次结算，A 零新增调用/事件，无新子任务目录事件。原生归档 B 后列表不再可选，取消归档后原项恢复。宿主 `codexCliBuiltin` 等待警告来自隔离夹具关闭内置路由，属预期配置。
+- **版本与文档**：`package.json`/`package-lock.json` 对齐 0.3.11，`lib/` 与 `client.js` 由构建同步；中英文 README、插件详情、当前架构、维护指南、路线图、变更与本记录同步。首个正式公开版路线改为 1.0.0，混版写入风险仍是独立阻塞项。本次仅做离线与隔离宿主验证，未调用真实 CLI/模型。
+
 ## 0.3.10 个人体验版：发布与升级工具（2026-12-25）
 
 - **发布整理的混版修复**：初稿从工作区读取版本说明和工具，可能把候选 A 的 tgz 与工作区 B 的说明或工具混在一起。现在只使用已核验候选 tgz，核对 `candidate.json` 的成功状态、版本、候选 SHA、包文件名/清单/大小和实际摘要；`package.json`、`docs/CHANGELOG.md`、单文件工具从候选 SHA 用 `git show` 读取，不读工作区。输出固定四文件，非空目录拒绝覆盖；只打印指向候选提交的草稿命令，不执行远端写。

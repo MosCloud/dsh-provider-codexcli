@@ -1971,7 +1971,7 @@ exports.CatalogViewGate = CatalogViewGate;
     /** The row id this bundle's patch declares; the Host keys its settings entry by it. */
     const ROW_ID = 'llm-codex-cli'
     // @sync package.json version
-    const PLUGIN_VERSION = '0.3.10'
+    const PLUGIN_VERSION = '0.3.11'
 
     const zh = {
       speedTitle: '回答速度', speedDefault: '默认速度', speedStandard: '标准',
@@ -2116,6 +2116,16 @@ exports.CatalogViewGate = CatalogViewGate;
       stepStateCompleted: '已完成',
       stepStateFailed: '未成功',
       turnStateUnknown: '结果未知',
+      tasksCommandLabel: 'Codex 任务',
+      tasksCommandDescription: '查找可继续的已委派任务',
+      tasksSearchPlaceholder: '搜索任务名或主会话标题…',
+      tasksSearchEmpty: '没有可继续的已委派任务',
+      tasksSearchNoResults: '没有匹配的任务或主会话',
+      tasksStatusRunning: '运行中',
+      tasksStatusIdle: '空闲',
+      tasksUnavailable: '该任务当前不可继续，请重新打开列表。',
+      tasksArchived: '该任务或其主会话已归档，无法继续。',
+      tasksNotReady: '会话列表尚未准备好，请稍后重试。',
     }
     const en = {
       speedTitle: 'Response speed', speedDefault: 'Default speed', speedStandard: 'Standard',
@@ -2260,6 +2270,16 @@ exports.CatalogViewGate = CatalogViewGate;
       stepStateCompleted: 'done',
       stepStateFailed: 'not completed',
       turnStateUnknown: 'outcome unknown',
+      tasksCommandLabel: 'Codex tasks',
+      tasksCommandDescription: 'Find delegated tasks you can continue',
+      tasksSearchPlaceholder: 'Search task or main session title…',
+      tasksSearchEmpty: 'No delegated tasks available to continue',
+      tasksSearchNoResults: 'No matching tasks or main sessions',
+      tasksStatusRunning: 'Running',
+      tasksStatusIdle: 'Idle',
+      tasksUnavailable: 'This task is no longer available to continue. Reopen the list.',
+      tasksArchived: 'This task or its main session is archived and cannot be continued.',
+      tasksNotReady: 'Sessions are not ready yet. Try again shortly.',
     }
 
     /**
@@ -4661,6 +4681,164 @@ exports.CatalogViewGate = CatalogViewGate;
           errorBox('cli')))])
     }
 
+    const CODEX_TASK_MODE = 'continuable'
+    const CODEX_TASK_COMMAND = 'codex-tasks'
+
+    function codexTaskOwnerTitle(root) {
+      const title = typeof root?.title === 'string' ? root.title.trim() : ''
+      if (title !== '') return title
+      const display = typeof root?.displayTitle === 'string' ? root.displayTitle.trim() : ''
+      if (display !== '') return display
+      return String(root?.id ?? '')
+    }
+
+    function codexTaskSource(services, id, action) {
+      try {
+        return services.remoteAccess?.source?.('session', id, action)?.getSnapshot?.() === true
+      } catch {
+        return false
+      }
+    }
+
+    function codexTaskPairs(snapshot, archivedSessionIds, services) {
+      const archived = new Set(archivedSessionIds ?? [])
+      const listed = new Set(snapshot.ids)
+      const parentAccess = new Map()
+      const pairs = new Map()
+      for (const id of snapshot.ids) {
+        const child = snapshot.byId[id]
+        if (child === undefined || child.origin !== 'subagent'
+          || typeof child.parentId !== 'string' || child.parentId === '') continue
+        if (child.formatStatus !== undefined && child.formatStatus !== 'current') continue
+        if (archived.has(child.id) || !listed.has(child.parentId)) continue
+        const parent = snapshot.byId[child.parentId]
+        if (parent === undefined || parent.blank === true || parent.origin === 'subagent' || parent.origin === 'side') continue
+        if (parent.formatStatus !== undefined && parent.formatStatus !== 'current') continue
+        if (archived.has(parent.id)) continue
+        let parentAllowed = parentAccess.get(parent.id)
+        if (parentAllowed === undefined) {
+          parentAllowed = codexTaskSource(services, parent.id, 'session/follow')
+          parentAccess.set(parent.id, parentAllowed)
+        }
+        if (!parentAllowed || !codexTaskSource(services, child.id, 'subagents/prompt')) continue
+        const list = pairs.get(parent.id)
+        if (list === undefined) pairs.set(parent.id, [{ parent, child }])
+        else list.push({ parent, child })
+      }
+      return pairs
+    }
+
+    async function codexTaskRows(snapshot, archivedSessionIds, services) {
+      const pairs = codexTaskPairs(snapshot, archivedSessionIds, services)
+      const missing = []
+      for (const parentId of pairs.keys()) {
+        const projection = snapshot.projectionsBySession?.[parentId]
+        if (!Array.isArray(projection?.values?.subagentCatalog)) missing.push(parentId)
+      }
+      if (missing.length > 0) {
+        await Promise.all(missing.map(parentId => Promise.resolve(
+          services.sessions.refreshProjections(parentId),
+        ).catch(() => {})))
+      }
+      const current = services.sessions.list.getSnapshot()
+      const rows = []
+      for (const [parentId, pairList] of pairs) {
+        const projection = current.projectionsBySession?.[parentId]
+        if (projection?.state === 'error' || projection?.state === 'migration-required') continue
+        const catalog = projection?.values?.subagentCatalog
+        if (!Array.isArray(catalog)) continue
+        const allowed = new Map(pairList.map(pair => [pair.child.id, pair]))
+        for (const entry of catalog) {
+          if (entry === null || typeof entry !== 'object' || entry.mode !== CODEX_TASK_MODE) continue
+          const pair = typeof entry.id === 'string' ? allowed.get(entry.id) : undefined
+          if (pair === undefined) continue
+          const label = typeof entry.label === 'string' && entry.label.trim() !== ''
+            ? entry.label.trim()
+            : (typeof entry.name === 'string' && entry.name.trim() !== '' ? entry.name.trim() : entry.id)
+          rows.push({
+            parentSessionId: parentId,
+            childSessionId: entry.id,
+            label,
+            ownerTitle: codexTaskOwnerTitle(pair.parent),
+            running: pair.child.running === true,
+            updatedAt: Number.isFinite(pair.child.updatedAt) ? pair.child.updatedAt : 0,
+          })
+        }
+      }
+      rows.sort((left, right) => right.updatedAt - left.updatedAt
+        || String(left.childSessionId).localeCompare(String(right.childSessionId)))
+      return rows
+    }
+
+    function codexTaskOptions(rows, t) {
+      const counts = new Map()
+      for (const row of rows) {
+        const key = row.label + '\u0000' + row.ownerTitle
+        counts.set(key, (counts.get(key) ?? 0) + 1)
+      }
+      return rows.map(row => ({
+        id: row.childSessionId,
+        label: row.label,
+        badge: row.running ? t('tasksStatusRunning') : t('tasksStatusIdle'),
+        detail: (counts.get(row.label + '\u0000' + row.ownerTitle) ?? 0) > 1
+          ? `${row.ownerTitle} · #${String(row.childSessionId).slice(0, 8)}`
+          : row.ownerTitle,
+      }))
+    }
+
+    async function loadCodexTaskOptions(services, t, signal) {
+      const { sessions, workspaces } = services
+      await sessions.refresh()
+      signal?.throwIfAborted?.()
+      const workspace = workspaces.list.getSnapshot()
+      if (workspace.phase !== 'ready' || workspace.state === 'error') {
+        throw new Error(workspace.error?.message ?? t('tasksNotReady'))
+      }
+      const rows = await codexTaskRows(sessions.list.getSnapshot(), workspace.archivedSessionIds ?? [], services)
+      signal?.throwIfAborted?.()
+      return codexTaskOptions(rows, t)
+    }
+
+    async function selectCodexTask(option, services, t) {
+      const childId = typeof option?.id === 'string' ? option.id : ''
+      if (childId === '') throw new Error(t('tasksUnavailable'))
+      const { sessions, workspaces, uiWorkspace } = services
+      await sessions.refresh()
+      const workspace = workspaces.list.getSnapshot()
+      if (workspace.phase !== 'ready' || workspace.state === 'error') {
+        throw new Error(workspace.error?.message ?? t('tasksNotReady'))
+      }
+      const snapshot = sessions.list.getSnapshot()
+      const child = snapshot.ids.includes(childId) ? snapshot.byId[childId] : undefined
+      const archived = new Set(workspace.archivedSessionIds ?? [])
+      if (archived.has(childId) || (child?.parentId !== undefined && archived.has(child.parentId))) {
+        throw new Error(t('tasksArchived'))
+      }
+      const rows = await codexTaskRows(snapshot, workspace.archivedSessionIds ?? [], services)
+      const row = rows.find(candidate => candidate.childSessionId === childId)
+      if (row === undefined) throw new Error(t('tasksUnavailable'))
+      const target = {
+        parentSessionId: row.parentSessionId,
+        childSessionId: row.childSessionId,
+        mode: CODEX_TASK_MODE,
+      }
+      await sessions.using(target.parentSessionId, { source: 'workspaceOperation' }, (reference) => {
+        const open = reference.binding.session.getSnapshot()
+        if (open.openError !== null && open.openError !== undefined) throw open.openError
+        if (open.openState !== 'open') throw new Error(t('tasksUnavailable'))
+        const latest = workspaces.list.getSnapshot()
+        const latestArchived = new Set(latest.archivedSessionIds ?? [])
+        if (latestArchived.has(target.parentSessionId) || latestArchived.has(target.childSessionId)) {
+          throw new Error(t('tasksArchived'))
+        }
+        if (!codexTaskSource(services, target.parentSessionId, 'session/follow')
+          || !codexTaskSource(services, target.childSessionId, 'subagents/prompt')) {
+          throw new Error(t('tasksUnavailable'))
+        }
+        uiWorkspace.openSession(target)
+      })
+    }
+
     return {
       // `remote` supplies the service itself; `remote.settings` is a separate
       // injection key. Listing only the sub-namespace made the slot's inject
@@ -4873,6 +5051,34 @@ exports.CatalogViewGate = CatalogViewGate;
               inject: sessionId => ({ sessionId, progressT: t, generation, readActivity }),
             }, TurnActivity)
           })
+        })
+
+        ctx.inject?.(['commandUi', 'sessions', 'workspaces', 'uiWorkspace', 'remoteAccess'], scope => {
+          const service = name => typeof scope.get === 'function' ? scope.get(name) : scope[name]
+          const commandUi = service('commandUi')
+          const sessions = service('sessions')
+          const workspaces = service('workspaces')
+          const uiWorkspace = service('uiWorkspace')
+          const remoteAccess = service('remoteAccess')
+          if (typeof commandUi?.register !== 'function' || sessions === undefined
+            || workspaces === undefined || uiWorkspace === undefined || remoteAccess === undefined) return
+          const services = { sessions, workspaces, uiWorkspace, remoteAccess }
+          scope.effect(() => commandUi.register({
+            name: CODEX_TASK_COMMAND,
+            label: () => t('tasksCommandLabel'),
+            description: () => t('tasksCommandDescription'),
+            available: () => true,
+            ui: {
+              kind: 'popupSelect',
+              searchLabels: () => ({
+                placeholder: t('tasksSearchPlaceholder'),
+                empty: t('tasksSearchEmpty'),
+                noResults: t('tasksSearchNoResults'),
+              }),
+              options: (_session, signal) => loadCodexTaskOptions(services, t, signal),
+              onSelect: (option, _session) => selectCodexTask(option, services, t),
+            },
+          }), 'codex-cli tasks command')
         })
       },
     }

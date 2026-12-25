@@ -4,7 +4,7 @@
 
 Choose **OpenAI (Codex CLI)** in a main or child session. The plugin uses the account already signed in to the Codex CLI on your computer and draws on the same quota. You don't need another API key.
 
-**0.3.10 is a personal evaluation build, not a public release.** The first public release is planned for 0.4.0. Mixing old and new pages can still overwrite shared settings and remains a public-release blocker. Read [Upgrade and rollback](#upgrade-and-rollback) before switching.
+**0.3.11 is a personal evaluation build, not a public release.** The first public release is planned for 1.0.0. Mixing old and new pages can still overwrite shared settings and remains a public-release blocker. Read [Upgrade and rollback](#upgrade-and-rollback) before switching.
 
 ## Install
 
@@ -17,7 +17,7 @@ For the first install, open **Plugins → Add plugin dropdown → Install a thir
 On personal Desktop, quit Desktop and switch with the stopped CLI (replace the path and, if needed, `desktop` with the actual profile name):
 
 ```sh
-dsh plugin --profile desktop add "/absolute/path/dsh-provider-codexcli-0.3.10.tgz" --offline
+dsh plugin --profile desktop add "/absolute/path/dsh-provider-codexcli-0.3.11.tgz" --offline
 ```
 
 Offline installation requires the dependencies to be available locally. Start DSH, check that the bundle is enabled, and open **Settings → Codex CLI** to check the client version, the registration status of `codex-cli` and the available models; a route listed as configured isn't necessarily running. Installation updates the selected profile's dependencies; don't edit the profile or lockfile by hand. Keep the package and don't add a separate symlink or patch.
@@ -29,11 +29,11 @@ If you only want chat and don't need dedicated delegation, you can [install the 
 The single-file [dsh-provider-codexcli-update.mjs](https://github.com/MosCloud/dsh-provider-codexcli/blob/main/scripts/dsh-provider-codexcli-update.mjs) uses only Node built-ins. It doesn't need a repository clone, `npm install`, a GitHub login or other dependencies, and contacts official `MosCloud/dsh-provider-codexcli` GitHub Releases only while it runs. It was tested on macOS with Node 26; other platforms weren't tested. There is no official GitHub Release yet: save that file locally and run it. From the first public release onward, it is planned to ship as a standalone GitHub Releases attachment.
 
 ```sh
-node dsh-provider-codexcli-update.mjs check --current 0.3.10
-node dsh-provider-codexcli-update.mjs download --current 0.3.10
+node dsh-provider-codexcli-update.mjs check --current 0.3.11
+node dsh-provider-codexcli-update.mjs download --current 0.3.11
 ```
 
-Replace `0.3.10` with the current version; see `--help` for exact-version and output options. `check` reports `NO_RELEASE` when there is no official release, without claiming an update. `download` checks `SHA256SUMS` and the downloaded digest, then saves to `~/.dsh/plugin-packages/dsh-provider-codexcli/<version>/`; a matching local package is reused and a different file is not overwritten. Install only when the command prints a `Path:` absolute path; when it prints `NO_RELEASE`, `UP_TO_DATE` or another status without a path, don't install. A successful download isn't installed or active yet.
+Replace `0.3.11` with the current version; see `--help` for exact-version and output options. `check` reports `NO_RELEASE` when there is no official release, without claiming an update. `download` checks `SHA256SUMS` and the downloaded digest, then saves to `~/.dsh/plugin-packages/dsh-provider-codexcli/<version>/`; a matching local package is reused and a different file is not overwritten. Install only when the command prints a `Path:` absolute path; when it prints `NO_RELEASE`, `UP_TO_DATE` or another status without a path, don't install. A successful download isn't installed or active yet.
 
 ## Send your first message
 
@@ -118,7 +118,15 @@ Ask it to check exception handling too.
 
 The main agent checks continuable child tasks in this conversation on demand. Tasks created there through `/delegate`, `/codex-cli` or natural language are eligible. Looking never nudges, wakes, sends to or creates a task. “Delivered” only means the requirement reached the child. It doesn't mean the task was handled or finished.
 
-A running task gets the addition at its next step. An idle task resumes its own conversation. If the reference is unclear, the main agent should first ask which task you mean. The model decides whether to look and how to interpret the request. This version only finds continuable tasks in the current main conversation.
+A running task gets the addition at its next step. An idle task resumes its own conversation. If the reference is unclear, the main agent should first ask which task you mean. The model decides whether to look and how to interpret the request.
+
+### Find a task across main sessions
+
+Enter `/codex-tasks` in the composer, then choose **Codex tasks** from the menu to open the task picker. Search by task name or main-session title; each row shows the task, current status and owning main session. For example, if two main sessions both delegated "Proofread translation", filter by the main-session title "Release notes" to pick the right one.
+
+"Idle" only means the task isn't running now; it doesn't mean the task is complete. The list includes only local direct child tasks you can access, that aren't archived and that accept follow-ups. Archived main sessions or child tasks don't appear.
+
+Searching for or opening a task does not send a message or call a model. Selecting a task returns to its original child session; follow-up results still go back to the original main session. When using natural-language lookup, the main model can only see tasks in the current session.
 
 ### Dispatch with commands
 
