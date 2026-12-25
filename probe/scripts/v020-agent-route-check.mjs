@@ -670,6 +670,9 @@ rmSync(bindDir, { recursive: true, force: true })
     fiber: { entry: { options: { id: 'llm-codex-cli', config: { routes: {}, routeDefaultsVersion: 2 } } } },
     inject: (names, callback) => {
       if (names.includes('storageDomain')) throw new Error('no agent route should initialize activity storage')
+      // This reduced activation probe has no tools/subagents/agents services;
+      // real Cordis only runs a callback once all its injected services exist.
+      if (names.includes('subagents')) return undefined
       return callback({
         effect: fn => { const disposer = fn(); disposers.push(disposer); return disposer },
         settings: { configure: () => {} },
@@ -841,6 +844,7 @@ await import('./v030-unified-check.mjs')
 await import('./v030-delegation-check.mjs')
 await import('./v030-commands-check.mjs')
 await import('./v031-speed-check.mjs')
+await import('./v038-delegation-call-check.mjs')
 if (process.exitCode) failed += 1
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)
 process.exitCode = failed === 0 ? 0 : 1

@@ -18,6 +18,7 @@
 - **历史 v1 绑定只读兼容、首次写前原字节保全。** `BindingStore` 生产路径对 `v:1` 做严格校验：四必需字段（`lastUsed` 为 0..MAX_SAFE_INTEGER 安全整数，`sentUserMessages` 非负安全整数、`threadId` 非空、`awaitingFirstTurn` boolean）或完整 `cwd`+`mode`（`read-only|workspace-write|danger-full-access`）六字段，混合表/空表/过期行可接受；任何坏行/半套扩展/未知顶层或字段/v99/坏 UTF-8 整表 `storeReadable=false` 且给 sanitized diagnostic。合法 v1 以空绑定起步，不恢复旧线程、不推算摘要/placement；首次任意持久写（含 journal/其他会话排队）统一在 `writeDocument` 前独占创建 `${file}.legacy-v1.orig`（`wx` 0600、sync、逐字节读回；已存在须普通文件/私有权限/归属可信且字节相同才复用），temp 写后 rename 前复核源字节；成功后写 v2 且不带旧行。备份冲突/权限/符号链接、临时写失败、源变/消失、rename 失败或未知、超时后迟到失败都设 `migrationFailure` 实例永久围栏（`isReadable()=false`，覆盖所有排队会话含普通 write_failed），只能停写人工核查后新建 store 重载恢复；不自动用备份覆盖 v2。不要把备份检查移到 `commitBinding` 之外或删除统一写入口的校验；外部改动在单写者契约之外。
 
 - `codex-cli` 是主子共用的**模型路由**。不要枚举整份请求选项或读取 DSH 工具配置；
+  仅合格的内置 OpenAI 在线普通根主会话声明两个委派动态工具，子会话、辅助和其他请求保持无工具。
   Codex 原生命令仍在其沙箱内运行。身份取自真实 Session；只检查最终文字会漏掉子职责丢失，
   必须对照基础指令、输入、差异化答复、活动步骤和正确父会话收到的结算。
 - 专用委派 Auto 不是省略参数：同模时缺少自有 `reasoningEffort: undefined` 会继承父档，
@@ -30,6 +31,18 @@
   同一 commandId 核对 guard、done.kind 和目录：调用前拒绝必须零创建，受理后断连却可能
   已经结算。验乱序同文要看父模型实际输入，不能只看回执或 Session。子主动发言与结算
   可各触发一次续轮；不要为了去重吞掉后一条，也不要自行补发。
+- 自然语言委派是模型工具调用，不写 `command/run`/`command/done`。只认当前回合
+  `item/tool/call` 的内部 callId、当前连接/线程/Codex 回合、原 DSH 回合和实时权限；外层
+  exec ID、重复、过期或撤权不得创建。旧命令目录条件保持严格，仅专用 `dsh-<12 hex>`
+  任务名允许无命令目录。子结果按真实目录、sender 与 `subagent-settled` 归属。
+- **区分受理、模型步骤结束与最终交付。** 受理只表示本次 `dsh_delegate` 已实际成功并确认目录，
+  结构化记录选型、任务号和标题，不能当完成。模型步骤正常结束但无可用正文（已确认受理后
+  含全空白）时，只能用真实简短受理信息完成中间步骤，让 DSH 继续接收实际结算；有意义的原文
+  （含首尾空白）原样保留。普通空答复、仅查询、拒绝、失败与中止保持原错误语义（普通空答复
+  仍为 `EMPTY_RESPONSE`）。最终交付以父模型收到真实子结果后的答复和结束状态为准。
+- **重试验证与去重边界。** 核对真实子请求/激活次数，并覆盖结果早到、晚到；不能只看回执、
+  页面或调用次数。受理后父请求明确失败仍可能被其他重试机制重放；本插件只对正常空结束补
+  真实受理信息，不按任务文本去重，也不宣称全面去重。
 - 旧版 `codex-cli-agent` 只保留兼容语义：省略 mode 时为 agent，显式非 agent 拒绝。
   旧版/自定义 agent 模式不发布公共目录，不能因为与内置 provider 同名就供专用工具使用。
 - **每个有 sessionId 的普通会话同时维护一个当前受管 Codex thread 绑定，必要时按既有证据换代**。

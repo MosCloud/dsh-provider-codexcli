@@ -85,6 +85,8 @@ function warnReverse(logger: AppServerLogger | undefined, message: string): void
 
 /** Notification handler registered by an owner of one thread. */
 export type NotificationHandler = (method: string, params: Record<string, unknown>) => void
+/** Optional reverse-request handler; undefined leaves the request to the fixed policy. */
+export type ReverseRequestHandler = (method: string, params: Record<string, unknown>) => unknown | Promise<unknown>
 
 /** Terminal observation for a request that has been handed to the transport. */
 export type DetachedRpcTerminal =
@@ -159,6 +161,7 @@ export class CodexAppServer {
   private stderrTail: string[] = []
   private disposed = false
   private readonly handlers = new Set<NotificationHandler>()
+  private readonly requestHandlers = new Set<ReverseRequestHandler>()
   private peerVersion: string | undefined
   private terminated = false
   private retired = false
@@ -244,7 +247,18 @@ export class CodexAppServer {
         handler(method, (params ?? {}) as Record<string, unknown>)
       }
     })
-    transport.onRequest(async (method) => {
+    transport.onRequest(async (method, params) => {
+      // Active thread owners may handle only their own declared dynamic tools.
+      // Every unclaimed request keeps the fixed declining policy below.
+      for (const handler of [...this.requestHandlers]) {
+        let result: unknown
+        try {
+          result = await handler(method, (params ?? {}) as Record<string, unknown>)
+        } catch {
+          continue
+        }
+        if (result !== undefined) return result
+      }
       const fixed = Object.hasOwn(VALID_REVERSE_RESULTS, method) ? VALID_REVERSE_RESULTS[method] : undefined
       if (fixed !== undefined) return fixed
       // Never leave a reverse request unanswered. Known unsupported requests and unknown
@@ -420,6 +434,12 @@ export class CodexAppServer {
   onNotification(handler: NotificationHandler): () => void {
     this.handlers.add(handler)
     return () => { this.handlers.delete(handler) }
+  }
+
+  /** Observe selected reverse requests before the fixed decline policy. */
+  onReverseRequest(handler: ReverseRequestHandler): () => void {
+    this.requestHandlers.add(handler)
+    return () => { this.requestHandlers.delete(handler) }
   }
 
   private markTerminated(): void {

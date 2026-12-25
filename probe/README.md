@@ -103,6 +103,8 @@ The unified routing, dedicated delegation and command checks in `v030-unified-ch
 `v030-delegation-check.mjs`, `v030-commands-check.mjs` and the speed checks in
 `v031-speed-check.mjs` are also imported by the
 offline `agent-route` probe. They run in the same process, not as a new verify step.
+The OpenAI main-session delegation checks in `v038-delegation-call-check.mjs` (which imports
+`v038-delegation-dispatch-check.mjs`) are likewise run only through the `agent-route` probe.
 
 <!-- probe-index:start (generated from scripts/lib/verify-plan.mjs; manual refresh: node scripts/check-probe-index.mjs --write) -->
 ## 探针索引（单源生成）
@@ -227,7 +229,7 @@ offline `agent-route` probe. They run in the same process, not as a new verify s
 - `v030-unified-check.mjs`
 - `v031-speed-check.mjs`
 
-### 历史快照/其他非默认辅助（共 52 个；保留取证用途，不接入默认 verify）
+### 历史快照/其他非默认辅助（共 54 个；保留取证用途，不接入默认 verify）
 
 - `00-framing-probe.mjs`
 - `10-appserver-turn.mjs`
@@ -281,6 +283,8 @@ offline `agent-route` probe. They run in the same process, not as a new verify s
 - `i3-resume-settings-check.mjs`
 - `i4-turn-policy-check.mjs`
 - `i5-adapter-switch-check.mjs`
+- `v038-delegation-call-check.mjs`
+- `v038-delegation-dispatch-check.mjs`
 
 ### 固定夹具/辅助脚本（共 20 个）
 
