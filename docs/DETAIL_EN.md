@@ -74,13 +74,15 @@ A running task gets the addition at its next step. An idle task resumes its own 
 
 ### Find a task across main sessions
 
-Enter `/codex-tasks` in the composer, then choose **Codex tasks** from the menu to open the native task picker. Search by task name or owning main-session title; each row shows the task, its status and owning main session. For example, if two main sessions both delegated "Proofread translation", filter by the main-session title "Release notes".
+Enter `/find-subagent` in the composer, then choose **Find delegated subagents** from the menu to open the native task picker. Search by task name or owning main-session title; each row shows the task, its status and owning main session. For example, if two main sessions both delegated "Proofread translation", filter by the main-session title "Release notes".
 
 "Idle" only means the task isn't running now; it doesn't mean the task is complete. Only local direct child tasks you can access, that aren't archived and that accept follow-ups are listed. Archived main sessions or child tasks don't appear. Selection checks access, relation and archive state again, so stale or archived entries aren't opened.
 
 Searching for or opening a task does not send a message or call a model. Selecting a task returns to its original child session; follow-up results still go back to the original main session. When using natural-language lookup, the main model can only see tasks in the current session.
 
 ### Dispatch with commands
+
+In the `/` menu, `/codex-cli` and `/delegate` show short hints beside their command names: the task goes to an OpenAI model, or you choose a provider and model. The lookup entry appears as **Find delegated subagents** with the hint **Find and continue tasks across sessions**.
 
 | Command | Online main session | Child model |
 | --- | --- | --- |

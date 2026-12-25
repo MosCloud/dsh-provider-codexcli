@@ -845,7 +845,7 @@ await import('./v030-delegation-check.mjs')
 await import('./v030-commands-check.mjs')
 await import('./v031-speed-check.mjs')
 await import('./v038-delegation-call-check.mjs')
-await import('./v0311-codex-tasks-check.mjs')
+await import('./v0311-find-subagent-check.mjs')
 if (process.exitCode) failed += 1
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)
 process.exitCode = failed === 0 ? 0 : 1

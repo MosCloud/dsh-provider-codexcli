@@ -107,7 +107,7 @@ The OpenAI main-session delegation checks in `v038-delegation-call-check.mjs` (w
 `v038-delegation-dispatch-check.mjs`) are likewise run only through the `agent-route` probe.
 The release staging and updater checks in `v0310-release-update-check.mjs` are called by the
 offline `package-shape` step and do not add a separate schedule entry.
-The v0.3.11 `/codex-tasks` client command checks in `v0311-codex-tasks-check.mjs` are likewise
+The v0.3.11 `/find-subagent` client command checks in `v0311-find-subagent-check.mjs` are likewise
 run only through the `agent-route` probe and add no separate schedule entry.
 
 <!-- probe-index:start (generated from scripts/lib/verify-plan.mjs; manual refresh: node scripts/check-probe-index.mjs --write) -->
@@ -288,7 +288,7 @@ run only through the `agent-route` probe and add no separate schedule entry.
 - `i4-turn-policy-check.mjs`
 - `i5-adapter-switch-check.mjs`
 - `v0310-release-update-check.mjs`
-- `v0311-codex-tasks-check.mjs`
+- `v0311-find-subagent-check.mjs`
 - `v038-delegation-call-check.mjs`
 - `v038-delegation-dispatch-check.mjs`
 
