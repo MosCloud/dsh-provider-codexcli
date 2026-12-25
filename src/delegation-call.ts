@@ -181,6 +181,18 @@ function parseHostAgentList(value: unknown): ListedAgent[] {
   return rows
 }
 
+/** Host model rows show provider/model for display; an explicit provider result is fed to delegation as model only. */
+function modelListing(value: string, provider: string): string {
+  const prefix = provider + '/'
+  const lines = value.split('\n')
+  const efforts = lines.indexOf('Reasoning efforts:')
+  const limit = efforts === -1 ? lines.length : efforts
+  for (let index = 0; index < limit; index++) {
+    if (lines[index].startsWith(prefix) && lines[index].includes(' — ')) lines[index] = lines[index].slice(prefix.length)
+  }
+  return lines.join('\n')
+}
+
 function parseArgs(raw: unknown): ParsedArgs {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('参数必须是对象。')
   const record = raw as Record<string, unknown>
@@ -286,7 +298,8 @@ export function createDelegationGateway(ctx: Context, source: DelegationSource) 
     const result = batch.results[0]?.result
     if (result?.isError) throw new Error(result.error.message)
     if (typeof result?.value !== 'string') throw new Error('选型查询未返回文本。')
-    return { success: true, contentItems: [{ type: 'inputText', text: result.value }] }
+    const text = request.provider === undefined ? result.value : modelListing(result.value, request.provider)
+    return { success: true, contentItems: [{ type: 'inputText', text }] }
   }
 
   async function codexDelegate(snap: Snapshot, parsed: ParsedArgs, signal: AbortSignal, callId: string, name: string): Promise<DelegationOutcome> {

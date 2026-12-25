@@ -168,8 +168,10 @@ DSH Agent loop
   `item/tool/call` 按内部 `callId` 同步认领去重，核对当前连接、线程、Codex 回合、原 DSH 回合、
   当前声明工具集及实时权限，重复、错连接、过期、撤权均不调用。
   `dsh_delegate` 复用 0.3.7 选型、专用默认值和 Auto：OpenAI 目标走内置 `subagent_codex_local`，
-  其他获准提供方走原生 `subagent`。`dsh_list_subagent_models` 只读走宿主
-  `list_subagent_models`。`dsh_list_agents` 按需经 `ctx.tools.execute` 调真实 `list_agents`，
+  其他获准提供方走原生 `subagent`。`dsh_list_subagent_models` 只读走宿主 `list_subagent_models`；
+  请求明确 provider 时，结果回传前只对 `Reasoning efforts:` 之前的模型行去掉一次精确的同
+  `provider/` 展示前缀，保留真实 ID 中的 `/` 和渠道，不改提供方列表、档位行、授权与派发匹配。
+  `dsh_list_agents` 按需经 `ctx.tools.execute` 调真实 `list_agents`，
   再与当前父任务索引按 name 取交集，排除自身、非直接、未按 0.3.8 规则归属及不可用的项，只读
   不唤醒不发送，查询或解析失败明确返回失败。`dsh_send_message` 只收准确任务名与非空正文，先由
   任务索引 `continuation` / `matches` 确认直接归属，再由宿主 `resolveName` 对照真实子会话 ID，

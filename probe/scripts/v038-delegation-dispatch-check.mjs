@@ -133,6 +133,7 @@ async function makeHost({ approval: initialApproval = 'allow', outcome = 'allowe
     async execute(args, exec) {
       listCalls.push({ args, agent: exec.agent })
       if (args.provider === 'huoshan' && args.model === hsBase) return 'huoshan/' + hsBase + ' — DeepSeek V4.1 Flash · ×0.15\nReasoning efforts:\nlow, high'
+      if (args.provider === 'huoshan' && args.model === hsChannel) return 'huoshan/' + hsChannel + ' — DeepSeek V4.1 Flash · ×0.15 (Volcengine)\nReasoning efforts:\nlow, high'
       if (args.provider === 'huoshan') return 'huoshan/' + hsBase + ' — DeepSeek V4.1 Flash · ×0.15\nhuoshan/' + hsChannel + ' — DeepSeek V4.1 Flash · ×0.15 (Volcengine)'
       return 'huoshan — HuoShan'
     },
@@ -255,6 +256,55 @@ await test('gateway: eligible root gets tools; list is read-only; eligible state
     assert.equal(h.gateway.begin('parent', h.ownsTurn), undefined)
     h.setParent(h.provider, h.factory)
     assert.equal(access.verify(), true)
+  } finally { await h.dispose() }
+})
+
+await test('model listing: explicit provider left side verbatim feeds effort lookup and native delegation', async () => {
+  const h = await makeHost()
+  try {
+    const access = h.gateway.begin('parent', h.ownsTurn)
+    const providers = await access.invoke('dsh_list_subagent_models', {}, signal, 'models-providers')
+    assert.equal(providers.success, true, JSON.stringify(providers))
+    assert.equal(providers.contentItems[0].text, 'huoshan — HuoShan', 'provider list is unchanged')
+    const listed = await access.invoke('dsh_list_subagent_models', { provider: 'huoshan' }, signal, 'models-listed')
+    assert.equal(listed.success, true, JSON.stringify(listed))
+    const rows = listed.contentItems[0].text.split('\n')
+    assert.equal(rows.length, 2)
+    // Copy the actual left side returned to the model without rewriting it.
+    const left = line => line.slice(0, line.indexOf(' — '))
+    const baseLeft = left(rows.find(line => line.includes('×0.15') && !line.includes('Volcengine')))
+    const channelLeft = left(rows.find(line => line.includes('Volcengine')))
+    assert.equal(baseLeft, h.hsBase)
+    assert.equal(channelLeft, h.hsChannel)
+    assert(channelLeft.includes('/'), 'the real channel slash is preserved')
+    for (const [label, model, display] of [
+      ['base', baseLeft, 'DeepSeek V4.1 Flash · ×0.15'],
+      ['channel', channelLeft, 'DeepSeek V4.1 Flash · ×0.15 (Volcengine)'],
+    ]) {
+      const detail = await access.invoke('dsh_list_subagent_models', { provider: 'huoshan', model }, signal, 'models-detail-' + label)
+      assert.equal(detail.success, true, label + ': ' + JSON.stringify(detail))
+      assert.deepEqual(h.listCalls.at(-1).args, { provider: 'huoshan', model })
+      const detailRows = detail.contentItems[0].text.split('\n')
+      assert.equal(detailRows[0], model + ' — ' + display)
+      assert(detailRows.includes('Reasoning efforts:'))
+      assert(detail.contentItems[0].text.endsWith('\nReasoning efforts:\nlow, high'), 'effort rows stay unchanged')
+      const before = h.starts.length
+      const reply = await access.invoke('dsh_delegate', { task: '复核', provider: 'huoshan', model, reasoning_effort: 'low' }, signal, 'delegate-' + label)
+      assert.equal(reply.success, true, label + ': ' + JSON.stringify(reply))
+      assert.equal(h.starts.length, before + 1)
+      const start = h.starts.at(-1)
+      assert.deepEqual(start.agentOptions, { provider: 'huoshan', model, reasoningEffort: 'low' })
+      const catalog = h.log.filter(entry => entry.type === 'subagent/catalog').at(-1)
+      assert.equal(catalog.data.name, start.name)
+      assert.equal(catalog.data.childId, 'child-' + start.name)
+      assert.equal(catalog.data.label, '复核')
+    }
+    const beforeDenied = h.starts.length
+    for (const model of [h.hsPro, 'huoshan/' + h.hsPro]) {
+      const denied = await access.invoke('dsh_delegate', { task: '不应创建', provider: 'huoshan', model }, signal, 'deny-' + model.replaceAll('/', '-'))
+      assert.equal(denied.success, false, model + ' stays unauthorized')
+    }
+    assert.equal(h.starts.length, beforeDenied, 'unauthorized models create no child')
   } finally { await h.dispose() }
 })
 
