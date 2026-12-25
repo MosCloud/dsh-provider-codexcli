@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.8 — Personal evaluation build
+
+**For one user switching versions with DSH stopped. This is not a public release.**
+
+- In an online OpenAI (Codex CLI) ordinary main session, you can describe a task in natural language and let the main model decide whether to start a new DSH child task on another permitted model. It can also look up permitted models on demand. Delegation uses DSH permissions, approvals and limits; OpenAI targets keep the 0.3.7 selection, dedicated defaults and Auto rules. Natural-language interpretation stays with the main model; `/codex-cli` and `/delegate` remain available when you want explicit control. See [README](../README.en.md#delegate-a-task) for examples and limits.
+- Acceptance only means the task was created. DSH returns the child's feedback and final result automatically to the original online main conversation; to check progress or follow up, open the child session. This version only starts new tasks. Finding an existing child agent in the same main conversation and adding a follow-up are planned for 0.3.9.
+- The first request that gives an existing OpenAI main session this ability may start a new Codex thread. The conversation DSH can recover is carried into the new thread, which later requests keep using; that old thread's own runtime state may not carry over.
+
 ## 0.3.7 — Personal evaluation build
 
 **For one user switching versions with DSH stopped. This is not a public release.**

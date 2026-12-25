@@ -1,11 +1,11 @@
 /**
- * Tool-free chat adapter over a persistent codex thread.
+ * Chat adapter over a persistent codex thread.
  *
- * One route, no `dynamicTools`: this adapter declares no harness tools and
- * keeps the pause/resume callback machinery out of the chat route. Codex's own
- * native tools may still run, always under the complete DSH-owned sandbox
- * policy and runtime root sent with each turn (read-only by default only for
- * sessionless calls).
+ * One route. Eligible online OpenAI ordinary root main sessions declare only
+ * the two DSH delegation tools through `thread/start.dynamicTools`; every other
+ * request stays tool-free. Codex's own native tools may still run, always under
+ * the complete DSH-owned sandbox policy and runtime root sent with each turn
+ * (read-only by default only for sessionless calls).
  *
  * @module dsh-provider-codexcli/adapter
  */
@@ -17,6 +17,7 @@ import {
 } from '@deepseek-ai/dsh-llm'
 import { isAbsolute } from 'node:path'
 import { readTasks } from './delegation-task.ts'
+import type { DelegationAccess } from './delegation-call.ts'
 import type { Session } from '@deepseek-ai/dsh-session'
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import type {
@@ -274,6 +275,8 @@ export interface RouteRuntime {
   readonly sessionTitle?: (sessionId: string) => string | undefined
   /** One-way, in-memory thread naming synced after durable binding commits. */
   readonly titleSync?: ThreadTitleSync
+  /** Eligible OpenAI ordinary root main-session delegation, captured per request. */
+  readonly delegation?: (sessionId: string, ownsTurn?: () => boolean) => DelegationAccess | undefined
 }
 
 interface ThreadState {
@@ -324,6 +327,7 @@ type DispatchRequest = GenerateOptions & {
   readonly dshTurn: number | undefined
   readonly ownsTurn: () => boolean
   readonly verifyDispatch: (imagesRequired?: boolean) => void
+  readonly delegation?: DelegationAccess
 }
 
 type TurnStartInputPart =
@@ -347,6 +351,17 @@ interface TurnExecution {
   readonly frontier?: { readonly messageCount: number; readonly digest: string }
   readonly sectionGuard?: SectionGuard
   readonly syncEligible?: boolean
+  readonly delegation?: DelegationAccess
+}
+
+interface DelegationScope {
+  readonly server: CodexAppServer
+  readonly threadId: string
+  readonly turnId: string
+  readonly access: DelegationAccess
+  readonly signal: AbortSignal
+  closed: boolean
+  readonly seen: Set<string>
 }
 
 interface BoundThread {
@@ -747,6 +762,10 @@ export class CodexChatAdapter extends LlmAdapter {
   private readonly running = new Set<string>()
   /** Model modalities resolved for the prepared call sharing an abort signal. */
   private readonly preparedModalities = new WeakMap<AbortSignal, Map<string, readonly string[] | undefined>>()
+  /** Server instances that already observe reverse calls for this adapter. */
+  private readonly delegationHandlers = new WeakSet<CodexAppServer>()
+  /** Exact active thread/turn scopes allowed to call the declared delegation tools. */
+  private readonly delegationScopes = new Set<DelegationScope>()
 
   constructor(
     private readonly profile: RouteProfile,
@@ -762,6 +781,52 @@ export class CodexChatAdapter extends LlmAdapter {
   /** Current inactivity budget in milliseconds (observable for diagnostics/tests). */
   get idleBudgetMs(): number {
     return this.idleTimeoutMs
+  }
+
+  private delegationAccess(sessionId: string | undefined, ownsTurn?: () => boolean): DelegationAccess | undefined {
+    if (sessionId === undefined) return undefined
+    try {
+      const access = this.runtime.delegation?.(sessionId, ownsTurn)
+      return access !== undefined && access.verify() ? access : undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  /** Observe `item/tool/call` before AppServer's fixed reverse-request refusal. */
+  private ensureDelegationHandler(server: CodexAppServer): void {
+    if (this.delegationHandlers.has(server)) return
+    this.delegationHandlers.add(server)
+    server.onReverseRequest(async (method, params) => {
+      if (method !== 'item/tool/call') return undefined
+      const threadId = params['threadId']
+      const turnId = params['turnId']
+      const callId = params['callId']
+      const tool = params['tool']
+      const namespace = params['namespace']
+      if (typeof threadId !== 'string' || typeof turnId !== 'string' || typeof callId !== 'string'
+        || callId.length === 0 || typeof tool !== 'string') return undefined
+      if (namespace !== undefined && namespace !== null) return undefined
+      if (tool !== 'dsh_delegate' && tool !== 'dsh_list_subagent_models') return undefined
+      const scope = [...this.delegationScopes].find(candidate => candidate.server === server && candidate.threadId === threadId)
+      if (scope === undefined) return undefined
+      if (scope.closed || scope.turnId !== turnId || !server.running) {
+        return { success: false, errorMessage: '委派调用已过期或不属于当前回合。' }
+      }
+      if (!scope.access.verify()) {
+        return { success: false, errorMessage: '委派能力或主会话已变更，请刷新后重试。' }
+      }
+      if (scope.seen.has(callId)) {
+        return { success: false, errorMessage: '重复的委派调用已拒绝，请勿重复派发。' }
+      }
+      // Claim the internal call identity synchronously, before any host approval or spawn.
+      scope.seen.add(callId)
+      try {
+        return await scope.access.invoke(tool, params['arguments'], scope.signal, callId)
+      } catch (error) {
+        return { success: false, errorMessage: error instanceof Error ? error.message : '委派调用失败。' }
+      }
+    })
   }
 
   override providerInfo(provider: string): LlmProviderInfo {
@@ -1161,7 +1226,23 @@ export class CodexChatAdapter extends LlmAdapter {
       const injectThirdPartyProfile = this.runtime.injectThirdPartyProfile?.() ?? false
       // Pin the Session and turn before even an asynchronous catalog read.
       const surface = this.resolveSurface(request)
-      const dispatch = this.dispatchRequest(request, surface)
+      const baseDispatch = this.dispatchRequest(request, surface)
+      // Only an online OpenAI ordinary root main session in a real DSH turn may
+      // receive the declared delegation tools. Capability and tools share this
+      // single per-request decision; everything else keeps the ordinary prefix.
+      const access = this.profile.builtin && this.profile.mode !== 'agent' && sessionRole === 'ordinary'
+        && sessionId !== undefined && baseDispatch.dshTurn !== undefined && baseDispatch.ownsTurn()
+        ? this.delegationAccess(sessionId, baseDispatch.ownsTurn) : undefined
+      const dispatch: DispatchRequest = access === undefined ? baseDispatch : {
+        ...baseDispatch,
+        delegation: access,
+        verifyDispatch: (imagesRequired?: boolean) => {
+          baseDispatch.verifyDispatch(imagesRequired)
+          if (!access.verify()) {
+            throw new LlmError('codex-cli: delegation capability changed before dispatch', 'INVALID_REQUEST')
+          }
+        },
+      }
       const parent = this.profile.builtin && sessionId && sessionRole === 'ordinary'
         && request.messages.some(m => m.role === 'user' &&
           (m.source?.kind === 'agent-message' || m.source?.kind === 'subagent-settled'))
@@ -1174,6 +1255,7 @@ export class CodexChatAdapter extends LlmAdapter {
           sessionRole: sessionId === undefined ? 'ordinary' : sessionRole,
           injectThirdPartyProfile,
           route: this.profile.builtin ? 'unified' : this.profile.mode ?? 'chat',
+          delegation: access !== undefined,
         })
       } catch (error) {
         projectionFailure(error)
@@ -1288,6 +1370,7 @@ export class CodexChatAdapter extends LlmAdapter {
   ): AsyncIterable<StreamChunk> {
     const signal = options.signal
     signal?.throwIfAborted()
+    if (options.delegation !== undefined) this.ensureDelegationHandler(server)
 
     const placement = this.runtime.placementManager
     if (placement !== undefined && options.sessionId !== undefined) {
@@ -1336,6 +1419,7 @@ export class CodexChatAdapter extends LlmAdapter {
         frontier: projected.frontier,
         ...sectionGuard === undefined ? {} : { sectionGuard },
         syncEligible,
+        ...options.delegation === undefined ? {} : { delegation: options.delegation },
       })
       turnReturned = true
     } finally {
@@ -1394,6 +1478,17 @@ export class CodexChatAdapter extends LlmAdapter {
     } | undefined
     let activityFinished = false
     let codexHasSteps = false
+    // The exact current connection/thread/turn scope for declared delegation tools.
+    // It is closed on any terminal frame, abort, transport close, or stream exit.
+    let delegationScope: DelegationScope | undefined
+    let delegationAbort: AbortController | undefined
+    const closeDelegation = (): void => {
+      if (delegationScope !== undefined && !delegationScope.closed) {
+        delegationScope.closed = true
+        delegationAbort?.abort()
+        this.delegationScopes.delete(delegationScope)
+      }
+    }
 
     const recordActivityStep = (item: unknown): void => {
       const sink = this.runtime.activity
@@ -1521,6 +1616,7 @@ export class CodexChatAdapter extends LlmAdapter {
           // the turn that replaced it and truncate the answer.
           if (activeTurnId === undefined || completed?.id !== activeTurnId) return
           done = true
+          closeDelegation()
           const status = completed?.status
           if (status === 'completed') {
             const view = answerTerminalView(completed?.itemsView)
@@ -1559,6 +1655,7 @@ export class CodexChatAdapter extends LlmAdapter {
         case 'transport/closed': {
           // The child is gone: end the turn now instead of waiting out the idle
           // budget for notifications that can never arrive.
+          closeDelegation()
           const reason = params['reason']
           failure ??= { message: typeof reason === 'string' ? reason : 'the app-server closed' }
           wake?.()
@@ -1571,6 +1668,7 @@ export class CodexChatAdapter extends LlmAdapter {
           // fail turns that go on to succeed.
           const retrying = params['willRetry'] === true
           if (!retrying) {
+            closeDelegation()
             failure ??= params
             wake?.()
           }
@@ -1591,6 +1689,7 @@ export class CodexChatAdapter extends LlmAdapter {
     }
     const onAbort = (): void => {
       if (done) return
+      closeDelegation()
       interrupt()
       abortDeadlineAt ??= Date.now() + Math.min(this.idleTimeoutMs, ABORT_GRACE_MS)
       wake?.()
@@ -1651,6 +1750,19 @@ export class CodexChatAdapter extends LlmAdapter {
         bufferedTerminalIds,
       )
       activeTurnId = turnId
+      if (execution.delegation !== undefined) {
+        if (!execution.delegation.verify()) {
+          throw new LlmError('codex-cli: delegation capability changed before the turn started', 'INVALID_REQUEST')
+        }
+        const abort = new AbortController()
+        delegationAbort = abort
+        delegationScope = {
+          server, threadId, turnId, access: execution.delegation,
+          signal: signal === undefined ? abort.signal : AbortSignal.any([signal, abort.signal]),
+          closed: false, seen: new Set<string>(),
+        }
+        this.delegationScopes.add(delegationScope)
+      }
       if (collectActivity && options.sessionId !== undefined && options.dshTurn !== undefined && options.ownsTurn()) {
         try {
           activityTurn = {
@@ -1761,6 +1873,7 @@ export class CodexChatAdapter extends LlmAdapter {
     } catch (error) {
       throw withPostDispatchHint(error, dispatched)
     } finally {
+      closeDelegation()
       unsubscribe?.()
       signal?.removeEventListener('abort', onAbort)
       finishActivity(
@@ -2063,18 +2176,24 @@ export class CodexChatAdapter extends LlmAdapter {
     base: string,
   ): Promise<SpeedThread> {
     options.verifyDispatch()
+    if (!ephemeral && options.delegation !== undefined && !options.delegation.verify()) {
+      throw new LlmError('codex-cli: delegation capability changed before thread/start', 'INVALID_REQUEST')
+    }
+    const tools = ephemeral ? undefined : options.delegation?.tools
     const started = server.request<{ thread?: { id?: unknown }; activePermissionProfile?: unknown; modelProvider?: string; cwd?: string }>('thread/start', {
       model: options.model,
       cwd: surface.cwd,
       ephemeral,
       runtimeWorkspaceRoots: [surface.cwd],
-      // No client tool is declared: this route deliberately cannot call tools.
+      // Only the eligible main-session delegation tools are declared here;
+      // all other requests declare none.
       // The file mode is the reader's choice, made in the harness and already enforced on
       // its own tools; this route reads it rather than deciding for itself.
       sandbox: surface.mode,
       approvalPolicy: 'never',
       serviceTier: this.profile.serviceTier,
       ...base.length === 0 ? {} : { baseInstructions: base },
+      ...tools === undefined ? {} : { dynamicTools: tools },
     }, signal)
     const result = await this.withDeadline(started, 'thread/start', this.rpcDeadlineMs(60_000))
     this.ensureAlive(server)

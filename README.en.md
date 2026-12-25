@@ -4,16 +4,16 @@
 
 Choose **OpenAI (Codex CLI)** in a main or child session. The plugin uses the account already signed in to the Codex CLI on your computer and draws on the same quota. You don't need another API key.
 
-**0.3.7 is a personal evaluation build, not a public release.** It's for one user with DSH stopped during the switch. Already using an older version? Read [Upgrade and rollback](#upgrade-and-rollback) before replacing it. Don't run old and new clients together.
+**0.3.8 is a personal evaluation build, not a public release.** It's for one user with DSH stopped during the switch. Already using an older version? Read [Upgrade and rollback](#upgrade-and-rollback) before replacing it. Don't run old and new clients together.
 
 ## Install
 
 Install DeepSeek Harness (DSH) and Codex CLI first. Run `codex login status` in a terminal to check that you're signed in. The plugin won't sign in for you. The compatibility baseline is DSH 0.3.0-rc.5. The commands below require `dsh` in your terminal.
 
-**We recommend the full bundle.** It includes the model provider, child preset and dedicated tool for chat and `/codex-cli` tasks. If you only have the source, [build the package first](#build-from-source).
+**We recommend the full bundle.** It includes the model provider, child preset and dedicated tool for chat, natural-language delegation and `/codex-cli` tasks. If you only have the source, [build the package first](#build-from-source).
 
-1. Open a terminal in the directory containing `dsh-provider-codexcli-0.3.7.tgz`. Installation updates the dependencies of the selected DSH profile. Replace `web` in the example with the profile you actually use.
-2. Run `dsh plugin --profile web add "$PWD/dsh-provider-codexcli-0.3.7.tgz" --offline`. Offline installation requires the dependencies to be available locally. Keep the package. Don't add a separate symlink or patch.
+1. Open a terminal in the directory containing `dsh-provider-codexcli-0.3.8.tgz`. Installation updates the dependencies of the selected DSH profile. Replace `web` in the example with the profile you actually use.
+2. Run `dsh plugin --profile web add "$PWD/dsh-provider-codexcli-0.3.8.tgz" --offline`. Offline installation requires the dependencies to be available locally. Keep the package. Don't add a separate symlink or patch.
 3. Start DSH and check that the bundle is enabled in the plugin manager. Open **Settings → Codex CLI** and check the plugin client version, the registration status of `codex-cli` and the available models. A route listed as configured isn't necessarily running.
 
 If you only want chat and don't need dedicated delegation, you can [install the provider manually](#install-the-provider-manually) instead. Choose one installation method.
@@ -74,6 +74,24 @@ As the DSH Owner, open **Settings → Codex CLI → Codex delegation**. Pick an 
 
 ## Delegate a task
 
+### Ask for a new task in natural language (0.3.8)
+
+In an online **OpenAI (Codex CLI)** ordinary main session, you can describe a task in natural language; the main model decides whether to start a DSH child task and which permitted model to use. For example:
+
+```text
+Ask HuoShan's DeepSeek V4.1 Flash to independently review this change and tell me whether it can be merged.
+Ask Terra low to check whether the tests cover error paths.
+Assess whether this change can be merged; if needed, ask another model to review it independently.
+```
+
+The main model interprets the request and chooses the target. Simple tasks may be answered directly. For explicit control over whether a task is started and over its model and effort, use `/codex-cli` or `/delegate` below. Delegation still follows DSH permissions, approvals and permitted models.
+
+The acceptance information the main model receives only says that the task was created and which selection was used; it isn't completion. When the child gives feedback or settles, DSH delivers it automatically to the original online main conversation. To check progress or follow up, open the child session yourself. 0.3.8 only starts new tasks and doesn't look up or add to an existing child agent; that is planned for 0.3.9.
+
+The first request that gives an existing main session this ability may start a new Codex thread. The conversation DSH can recover is carried into the new thread, which later requests keep using.
+
+### Dispatch with commands
+
 Enter these commands in the composer. You submit each one, and it asks DSH to start a new child. `/codex-cli` works in any online main session, including DeepSeek and other non-OpenAI models, without switching the main model. `/delegate` is only for an OpenAI (Codex CLI) main session and delegates to another permitted provider.
 
 ```text
@@ -89,9 +107,9 @@ Enter these commands in the composer. You submit each one, and it asks DSH to st
 - Use `/codex-cli -- Terra 评审代码` to send text starting with `--`, `使用模型` or flags literally. The flag forms `--model`, `--effort`, `--label`, the Chinese `使用模型 …、推理强度 …` form and exact IDs still work.
 - The acceptance receipt shows the selection before the task number, for example `已受理 · Terra · low · <number> · Review the current branch`; cross-provider receipts also include the provider and channel.
 - `/delegate` uses ordinary DSH delegation. Replace both placeholders in the flag form with another permitted provider's ID and a model ID. The main session needs native local delegation and model selection enabled.
-- A parent model with access to DSH tools can also call `subagent_codex_local`. It shares the dedicated defaults and `codex-agent` preset with `/codex-cli`. The tool's `model` and `reasoning_effort` arguments apply to that task only.
+- A parent model with access to DSH tools can also use the built-in dedicated delegation tool. It shares the dedicated defaults and preset with `/codex-cli`; a model or effort given for one task applies only to that task.
 
-The Codex model itself can't call DSH tools. If you specify a model or effort for one task, the target model must be on the DSH allowlist. When model selection is off, an explicit choice for a dedicated task must match the parent's model and provider.
+Natural-language delegation is available only in online OpenAI (Codex CLI) ordinary main sessions; child sessions, auxiliary requests and other main sessions still can't call DSH delegation tools directly. If you specify a model or effort for one task, the target model must be on the DSH allowlist. When model selection is off, an explicit choice for a dedicated task must match the parent's model and provider.
 
 Session permissions, tool approvals, depth and concurrency limits still apply. On the DSH 0.3.0-rc.5 compatibility baseline, the host rejects commands that require approval while the session is idle.
 
@@ -123,8 +141,8 @@ Each session reuses its own Codex thread. After a restart, the plugin checks the
 ## Upgrade and rollback
 
 1. **Stop DSH first.** Let tasks finish, close all old pages and quit every DSH instance sharing the profile. Back up the old plugin and matching configuration together, including custom routes, tool overrides and any `codex-cli-delegation.json` or `codex-cli-speed.json` files.
-2. **Review the old settings before replacing the plugin.** From 0.3.5, 0.3.4 or 0.3.3, keep your routes, speed settings and dedicated defaults. From 0.3.1, keep your routes and speed settings. Existing step records stay as they are. From 0.3.0, keep your routes. Speed starts on Standard unless already set. For earlier versions, recognized factory routes merge into `codex-cli`. Give any custom route using that ID a different name. The plugin won't take over a disabled or customized tool, or one with a conflicting name. [Review settings that need manual changes](docs/DETAIL_EN.md#route-configuration-upgrade), then [install the new version](#install).
-3. **Check before delegating.** Restart DSH and verify registration, enabled models, dedicated defaults and the delegation allowlist. Migration doesn't rewrite old sessions or global defaults. If an old chat prompts you to select a model, choose the model and effort again in the bottom-right menu.
+2. **Review the old settings before replacing the plugin.** From 0.3.3 through 0.3.7, keep your routes, speed settings and dedicated defaults. From 0.3.1, keep your routes and speed settings. Existing step records stay as they are. From 0.3.0, keep your routes. Speed starts on Standard unless already set. For earlier versions, recognized factory routes merge into `codex-cli`. Give any custom route using that ID a different name. The plugin won't take over a disabled or customized tool, or one with a conflicting name. [Review settings that need manual changes](docs/DETAIL_EN.md#route-configuration-upgrade), then [install the new version](#install).
+3. **Check before delegating.** Restart DSH and verify registration, enabled models, dedicated defaults and the delegation allowlist. Migration doesn't rewrite old sessions or global defaults. If an old chat prompts you to select a model, choose the model and effort again in the bottom-right menu. The first natural-language delegation in an existing OpenAI main session may start a new Codex thread and carry the conversation DSH can recover into it; that old thread's own runtime state may not carry over.
 
 **To roll back**, stop DSH again, restore both the old plugin and its matching configuration, then restart and check your selections. Version 0.3.1 may show newer reads, directory listings and searches as generic commands. Version 0.3.0 ignores speed preferences. Earlier versions don't convert v4 settings back automatically. Keep sessions, threads and the records that link them. Check accepted tasks before resubmitting.
 

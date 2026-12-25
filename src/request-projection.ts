@@ -33,6 +33,8 @@ export interface ProjectionContext {
   readonly injectThirdPartyProfile?: boolean
   /** Route-specific capability contract; omitted preserves the chat contract. */
   readonly route?: ProjectionRoute
+  /** Eligible online OpenAI ordinary root main session with DSH delegation tools declared. */
+  readonly delegation?: boolean
 }
 
 export type ProjectedMessage =
@@ -177,6 +179,16 @@ const chatCapabilities = (provider: string): string => [
 // responsibilities are added independently by buildRoleContract.
 export const ROUTE_CAPABILITIES = chatCapabilities('codex-cli-work')
 export const UNIFIED_ROUTE_CAPABILITIES = chatCapabilities('codex-cli')
+
+// Stable across turns, models and tasks: only eligibility changes this prefix.
+// Tool names here must match the declared dynamic tools in delegation-call.ts.
+export const DELEGATION_ROUTE_CAPABILITIES = [
+  '[Codex route capabilities]',
+  'This request uses the codex-cli route inside DeepSeek Harness. Only two DSH tools are declared for this thread:',
+  '`dsh_delegate` starts an independent DSH subagent task on a selected model and returns acceptance only; `dsh_list_subagent_models` is a read-only lookup of authorized models and efforts.',
+  'When the user asks for a DSH subagent or names another model to do the work, use `dsh_delegate`; never substitute a Codex-native subagent. Acceptance means dispatched, not finished; report the final answer only from that task’s delivered content and settlement.',
+  'Other DSH tools, skills, workflows, goals, schedules, and DSH-side approval or sandbox escalation are not available. Codex-native tools remain under this turn’s Codex sandbox policy.',
+].join('\n')
 
 /** Capability contract for the agent route; a distinct digest from the chat route. */
 export const AGENT_ROUTE_CAPABILITIES = [
@@ -806,7 +818,8 @@ export function projectChatRequest(
   for (const text of opaqueLeading) baseParts.push(text)
   const roleContract = buildRoleContract(context, latestSnapshotSections)
   if (roleContract !== undefined && roleContract.length > 0) baseParts.push(roleContract)
-  baseParts.push(context.route === 'unified' ? UNIFIED_ROUTE_CAPABILITIES
+  baseParts.push(context.route === 'unified'
+    ? context.delegation === true && context.sessionRole === 'ordinary' ? DELEGATION_ROUTE_CAPABILITIES : UNIFIED_ROUTE_CAPABILITIES
     : context.route === 'agent' ? AGENT_ROUTE_CAPABILITIES : ROUTE_CAPABILITIES)
   const baseInstructions = baseParts.filter(part => part.length > 0).join('\n\n')
 

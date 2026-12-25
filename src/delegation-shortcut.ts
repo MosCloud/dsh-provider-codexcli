@@ -76,6 +76,16 @@ function matchCodexModel(head: string, rows: readonly ModelRow[], all: readonly 
   return { id: hits[0].id, rest: head.slice(alias[0].length), display: word[0].toUpperCase() + word.slice(1) }
 }
 
+/** Resolve one complete model argument for a structured call using the same ID/name/alias rules. */
+export function resolveCodexModel(value: string, visible: readonly ModelRow[], all: readonly ModelRow[]) {
+  const head = value.trim()
+  if (!head) throw new Error('模型不可用或名称不唯一，请指定完整模型 ID。')
+  const match = matchCodexModel(head, visible, all, false)
+  if (!match || match.rest.trim().length > 0) throw new Error('模型不可用或名称不唯一，请指定完整模型 ID。')
+  if (!visible.some(row => row.id === match.id)) throw new Error('该模型 ID 不可用，请启用该模型或指定其他模型 ID。')
+  return match.id
+}
+
 /** Discussion about models is plain text even when those models are disabled. */
 function isDiscussion(head: string, all: readonly ModelRow[]) {
   const match = /^(terra|sol|astra)(?![\w-])\s*(?:和|与|及|跟|vs\.?|versus)\s*([^\s，,、：:]+)/iu.exec(head)

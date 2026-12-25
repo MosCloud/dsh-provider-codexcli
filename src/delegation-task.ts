@@ -1,4 +1,5 @@
 /** Grammar for human commands and a derived, per-Session index of their notifications. */
+import { randomUUID } from 'node:crypto'
 import type { Session, SessionLogOffset } from '@deepseek-ai/dsh-session'
 
 export type Command = 'codex-cli' | 'delegate'
@@ -12,6 +13,11 @@ export const hint = {
 }
 export function validName(name: string) {
   return /^[a-z][a-z0-9-]{0,31}$/u.test(name) && name !== 'lead'
+}
+/** Reserved task-name format for model-delegated DSH tasks (no command/run exists). */
+export const DIRECT_TASK_NAME = /^dsh-[0-9a-f]{12}$/u
+export function directTaskName() {
+  return 'dsh-' + randomUUID().replace(/-/gu, '').slice(0, 12)
 }
 
 export function title(value: string) {
@@ -103,7 +109,11 @@ class Tasks {
         this.pending.delete(e.data.commandId)
       } else if (e.type === 'subagent/catalog' && e.data.version === 3) {
         const { name, childId: child, label, mode } = e.data
-        const task = this.pending.delete(name) && mode === 'continuable' && label
+        // Human commands keep their original command/run provenance. Only the
+        // reserved direct-delegation name format may match without one; ordinary
+        // native subagents and late/out-of-order command catalogs stay unattributed.
+        const fromCommand = this.pending.delete(name)
+        const task = (fromCommand || DIRECT_TASK_NAME.test(name)) && mode === 'continuable' && label
           && !this.names.has(name) && !this.children.has(child) ? { name, child, label } : null
         this.names.set(name, task)
         this.children.set(child, task)

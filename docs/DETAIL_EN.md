@@ -1,6 +1,6 @@
 # Use OpenAI models in DSH
 
-Chat through the Codex CLI on your computer, or keep your current model, such as DeepSeek, and delegate a task to an OpenAI child agent. The plugin uses your signed-in Codex account and quota. You don't need a separate API key.
+Chat through the Codex CLI on your computer, or keep your current model, such as DeepSeek, and delegate a task to an OpenAI child agent. An online OpenAI (Codex CLI) ordinary main session can also ask the main agent for a new DSH child task in natural language. The plugin uses your signed-in Codex account and quota. You don't need a separate API key.
 
 ## Getting started
 
@@ -43,6 +43,24 @@ Anyone with session access can see file and directory names in the summaries. Pa
 
 ## Delegate across models
 
+### Ask for a new task in natural language (0.3.8)
+
+In an online **OpenAI (Codex CLI)** ordinary main session, you can describe a task in natural language; the main model decides whether to start a DSH child task and which permitted model to use. For example:
+
+```text
+Ask HuoShan's DeepSeek V4.1 Flash to independently review this change and tell me whether it can be merged.
+Ask Terra low to check whether the tests cover error paths.
+Assess whether this change can be merged; if needed, ask another model to review it independently.
+```
+
+The main model interprets the request and chooses the target. Simple tasks may be answered directly. Natural language isn't a precise control surface: to explicitly control whether a task is started, and its provider, model or reasoning effort, use `/codex-cli` or `/delegate` below.
+
+Delegation still follows DSH session permissions, tool approvals, depth and concurrency limits, and permitted models. The main model can only start new independent DSH child tasks and look up permitted models on demand; it can't call other DSH tools. OpenAI targets keep the dedicated defaults and Auto rule: naming only the model uses that model's own default effort. The target model and effort must be permitted and available; the plugin won't silently switch models or lower the effort.
+
+The acceptance information the main model receives contains the task name, actual selection and unfinished state; it isn't completion. It is for the main model to keep working with and may not appear separately to the user. When the child gives feedback or settles, DSH delivers it automatically to the original online main conversation. To check progress or follow up, open the child session yourself. This version only starts new tasks and doesn't look up or add to an existing child agent; that is planned for 0.3.9.
+
+### Dispatch with commands
+
 | Command | Online main session | Child model |
 | --- | --- | --- |
 | `/codex-cli` | Any provider, including DeepSeek | OpenAI |
@@ -69,7 +87,7 @@ Set a title with `--label "Code review"` or let the plugin use the first nonblan
 
 ### Defaults for Codex tasks
 
-Open **Settings → Codex CLI → Codex delegation**, pick a model and reasoning effort, then click **Save pair**. Once you see **Saved · Active**, new `/codex-cli` and `subagent_codex_local` tasks use that pair. The factory settings are `gpt-6.3-astra` and **Auto**.
+Open **Settings → Codex CLI → Codex delegation**, pick a model and reasoning effort, then click **Save pair**. Once you see **Saved · Active**, new `/codex-cli` tasks, OpenAI targets named in natural language, and dedicated delegation from parents with DSH tool access use that pair. The factory settings are `gpt-6.3-astra` and **Auto**.
 
 - With only `--model`, the task uses that model's default effort, regardless of the parent's choice.
 - With only `--effort`, it uses the dedicated default model. Choose `auto` for that model's default effort.
@@ -110,7 +128,7 @@ A manual override under `llm-codex-cli` in `~/.dsh/profiles/<profile>/cordis.pat
 
 ## Permissions and limits
 
-**Codex can run commands and edit files in its own sandbox.** DSH tool approvals and tool logs don't cover these actions. Codex models can't invoke DSH tools on their own. Your conversation, images and content the model reads go to the model provider.
+**Codex can run commands and edit files in its own sandbox.** DSH tool approvals and tool logs don't cover these native Codex actions. Natural-language delegation is available only in online OpenAI (Codex CLI) ordinary main sessions: the main agent can start DSH child tasks and look up permitted models on demand, but can't call other DSH tools; child sessions, auxiliary requests and other main sessions can't call DSH delegation tools. Delegation itself still goes through DSH approvals and permission checks. Your conversation, images and content the model reads go to the model provider.
 
 | Session policy | File and network access |
 | --- | --- |
@@ -124,7 +142,7 @@ Directory and permission changes apply to the next request. **Stopping a task or
 
 ### History and follow-ups
 
-After a restart, the plugin tries to resume the same Codex thread. If it can't verify the thread, or you edit or compact history, it may resend the current history. The next reply may take longer. Avoid continuing the same thread in two clients at once.
+After a restart, the plugin tries to resume the same Codex thread. If it can't verify the thread, or you edit or compact history, it may resend the current history. The next reply may take longer. Avoid continuing the same thread in two clients at once. The first request that gives an existing OpenAI main session natural-language delegation may start a new Codex thread and carry the conversation DSH can recover into it; that old thread's own runtime state may not carry over. Later turns keep using the new thread.
 
 In the Codex app, saved threads usually appear under **DSH**. Replaced threads may move to **DSH · 历史**. Grouping doesn't archive a thread. Deleting a DSH session leaves its Codex records intact.
 
@@ -145,12 +163,12 @@ After DSH receives the complete answer from an OpenAI main session or child agen
 
 **Can't send an image?** DSH keeps the draft if the model only accepts text. Switch to a model with image support. If any pending image is unreadable or fails validation, the entire turn stays unsent. Remove or re-add the image and try again.
 
-**Command rejected?** Check that the main session is online and the model and effort are allowed. Installing only the provider leaves out the tool and preset required by `/codex-cli`. `/delegate` also needs local delegation and model selection. Approval, depth and concurrency limits apply. DSH 0.3.0-rc.5 can't handle commands that need approval while the session is idle.
+**Task not started?** Check that the main session is online and the model and effort are permitted. Natural-language delegation only applies to online OpenAI (Codex CLI) ordinary main sessions; the main agent may also choose to answer directly or only compare models. Delegating to an OpenAI child task requires the full bundle's built-in dedicated delegation tool; delegating to HuoShan or another provider uses DSH's native subagent tools and depends on the tools, permitted models and permissions enabled in the host. `/codex-cli` also needs the full bundle; `/delegate` also needs local delegation and model selection. Approval, depth and concurrency limits apply. DSH 0.3.0-rc.5 can't handle commands that need approval while the session is idle.
 
 <a id="route-configuration-upgrade"></a>
 
 ### Upgrade or roll back
 
-Version 0.3.7 is a personal evaluation build for one user switching versions with DSH stopped. Let tasks finish, close old pages and quit all DSH instances sharing the profile. Back up the plugin and configuration together. Don't mix versions.
+Version 0.3.8 is a personal evaluation build for one user switching versions with DSH stopped. Let tasks finish, close old pages and quit all DSH instances sharing the profile. Back up the plugin and configuration together. Don't mix versions.
 
-Keep your settings when upgrading from 0.3.5, 0.3.4 or 0.3.3. For earlier versions, check custom routes, disabled entries and tool overrides. Rename any custom route using the built-in ID. After restarting, check registration, enabled models and delegation defaults. To roll back, restore the old plugin and its matching settings together.
+Keep your settings when upgrading from 0.3.3 through 0.3.7. For earlier versions, check custom routes, disabled entries and tool overrides. Rename any custom route using the built-in ID. After restarting, check registration, enabled models and delegation defaults. To roll back, restore the old plugin and its matching settings together.

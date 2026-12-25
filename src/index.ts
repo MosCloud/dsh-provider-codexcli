@@ -25,6 +25,7 @@ import { liveSpeedModel } from './speed-target.ts'
 import { CatalogRemote } from './catalog-remote.ts'
 import type { DelegationSource } from './delegation.ts'
 import { registerCommands } from './delegation-commands.ts'
+import { createDelegationGateway, type DelegationAccess } from './delegation-call.ts'
 import { DelegationDefaultsRemote } from './delegation-defaults-remote.ts'
 import { collectDelegationDefaultsWitness, createPresetLifecycleTracker } from './delegation-defaults-witness.ts'
 import { AgentActivityStore, agentActivityDomain } from './agent-activity-store.ts'
@@ -601,6 +602,7 @@ export function apply(ctx: Context, config: Config): void {
   let sessionRole: ((sessionId: string | undefined) => 'subagent' | 'ordinary' | 'side' | 'rewind' | undefined) | undefined
   let sessionTurn: ((sessionId: string | undefined) => number | undefined) | undefined
   let sessionTitle: ((sessionId: string) => string | undefined) | undefined
+  let delegation: ((sessionId: string, ownsTurn?: () => boolean) => DelegationAccess | undefined) | undefined
   ctx.inject(['sessions', 'sandboxPolicy'], (scope) => {
     sessionIdentity = id => scope.sessions.get(id as never)
     sessionRole = (sessionId) => {
@@ -769,6 +771,7 @@ export function apply(ctx: Context, config: Config): void {
         sessionRole: (sessionId) => sessionRole?.(sessionId),
         sessionTurn: (sessionId) => sessionTurn?.(sessionId),
         sessionTitle: (sessionId) => sessionTitle?.(sessionId),
+        delegation: (sessionId, ownsTurn) => delegation?.(sessionId, ownsTurn),
         ...profile.builtin ? { titleSync } : {},
         activity,
         ensureServer,
@@ -822,6 +825,12 @@ export function apply(ctx: Context, config: Config): void {
     }
     ctx.provide('codexCliBuiltin', source)
     const adapter = adapters[profiles.findIndex(profile => profile.builtin)]
+    ctx.inject(['agents', 'sessions', 'tools', 'subagents', 'llm'], scope => {
+      const gateway = createDelegationGateway(scope, source)
+      const resolve = (sessionId: string, ownsTurn?: () => boolean) => gateway.begin(sessionId, ownsTurn)
+      delegation = resolve
+      scope.effect(() => () => { if (delegation === resolve) delegation = undefined })
+    })
     ctx.inject(['profileContext', 'typertGateway', 'agents', 'sessions'], scope => {
       const dir = scope.get?.('profileContext')?.dir
       if (!dir || !isAbsolute(dir) || !scope.get('typertGateway')) return
