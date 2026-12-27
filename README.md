@@ -9,11 +9,13 @@
 <a id="安装"></a>
 ## 获取发布包、校验与安装
 
-先准备 DeepSeek Harness（DSH）和 Codex CLI。兼容基线是 macOS 上的 DSH 0.3.0-rc.5 与 Codex CLI 0.180.0。在终端运行 `codex login status` 确认已登录；插件不会替你登录。
+先准备 DeepSeek Harness（DSH）和 Codex CLI。当前源码树的兼容基线是 macOS 上的 DSH 0.4.0-rc.1 与 Codex CLI 0.180.0。在终端运行 `codex login status` 确认已登录；插件不会替你登录。
+
+> **发布状态**：`1.1.0` 起支持 DSH 0.4.0-rc.1；`1.0.0` 包仍只对应 DSH 0.3.0-rc.5，不能在 DSH 0.4.0-rc.1 上启用。使用 DSH 0.4.0-rc.1 时，请安装 `dsh-provider-codexcli-1.1.0.tgz`，或按[从源码构建](#从源码构建)从包含本次升级的源码生成安装包。
 
 ### 1. 获取发布包
 
-从 [GitHub Releases](https://github.com/MosCloud/dsh-provider-codexcli/releases) 下载版本化包 `dsh-provider-codexcli-1.0.0.tgz` 和 `SHA256SUMS`。如果发布页还没有安装包，可以先按末尾的[从源码构建](#从源码构建)生成包，或使用已有的本地 tgz。
+从 [GitHub Releases](https://github.com/MosCloud/dsh-provider-codexcli/releases) 下载版本化包 `dsh-provider-codexcli-1.1.0.tgz` 和 `SHA256SUMS`。`1.0.0` 包只对应 DSH 0.3.0-rc.5；DSH 0.4.0-rc.1 请使用 `1.1.0`。如果发布页还没有安装包，可以按末尾的[从源码构建](#从源码构建)生成包，或使用已有的本地 tgz。
 
 ### 2. 校验
 
@@ -21,8 +23,8 @@
 
 ```sh
 cd /path/to/download
-shasum -a 256 dsh-provider-codexcli-1.0.0.tgz
-grep 'dsh-provider-codexcli-1.0.0.tgz' SHA256SUMS
+shasum -a 256 dsh-provider-codexcli-1.1.0.tgz
+grep 'dsh-provider-codexcli-1.1.0.tgz' SHA256SUMS
 ```
 
 两个 SHA-256 值必须一致。摘要不一致、缺少摘要或来源不明时不要安装。
@@ -70,17 +72,17 @@ Codex 原生命令和文件工具在 Codex 沙箱内运行，不经过 DSH 工�
 
 ## 适用环境与限制
 
-- 兼容基线为 macOS 上的 DSH 0.3.0-rc.5 Desktop/Web 与 Codex CLI 0.180.0；原生 Windows/Linux 宿主尚未验证。
+- 兼容基线为 macOS 上的 DSH 0.4.0-rc.1 Desktop/Web 与 Codex CLI 0.180.0；原生 Windows/Linux 宿主尚未验证。
 - 插件通过本机 `codex app-server --listen stdio://` 路由模型，不是 HTTP/OpenAI API 兼容层，不提供采样参数（`temperature`、`top_p`、`max_tokens`、`stop`），不透传推理内容。
 - 自然语言委派只对在线的 OpenAI (Codex CLI) 普通主会话开放；子会话、辅助请求和其他主会话不能直接调用这些 DSH 工具。委派仍受 DSH 权限、审批、深度和并发限制。
-- 不支持手动子任务改名（DSH rc.5 未提供接口）、自动删除或清理历史。归档不等于删除。
+- 不支持手动子任务改名（DSH 0.4.0-rc.1 未提供接口）、自动删除或清理历史。归档不等于删除。
 
 <a id="升级与回退"></a>
 ## 升级与回退
 
 更新可能中断正在执行的任务。**等主会话、子任务和结果回传全部结束**，关闭旧设置页，按[备份清单](docs/DETAIL.md#升级备份与恢复)保存旧安装包、配置和会话记录。
 
-- **Web** 在插件页安装另一版本的 `.tgz`，点“立即启用”。DSH 0.3.0-rc.5 空闲时可保留设置并免重启换版。如果页面提示重启，请按提示操作。
+- **Web** 在插件页安装另一版本的 `.tgz`，点“立即启用”。免重启且保留设置的实测来自 DSH 0.3.0-rc.5（所有任务已结束且没有其他旧页面打开）；DSH 0.4.0-rc.1 尚未复验，如果页面提示重启，请按提示操作。
 - **Desktop** 完全退出后运行 `dsh plugin --profile desktop add "/absolute/path/新版本.tgz" --offline`。重启后核对版本、模型、CLI 路径和委派默认值。
 
 需要回退时，用同一方式安装旧包。只重装不会还原改动过的设置。先另存当前数据，再[按需恢复](docs/DETAIL.md#升级备份与恢复)，避免覆盖新增记录。旧页面无法保存模型选择时，请重新打开设置页再选。

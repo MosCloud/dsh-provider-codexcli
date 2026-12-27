@@ -206,7 +206,7 @@ async function mount(options = {}) {
   if (options.modelsFaceThrows) Object.defineProperty(remote, 'models', { get() { throw new Error('models face unavailable') } })
   else remote.models = models
   const ctx = {
-    ...(options.catalogFace !== undefined ? { inject(names, cb) { if (names.includes('remote.codexCliCatalog')) return cb({ remote: { codexCliCatalog: options.catalogFace } }) } } : {}),
+    ...(options.catalogFace !== undefined ? { inject(names, cb) { if (names.includes('remote:codexCliCatalog')) return cb({ remote: { codexCliCatalog: options.catalogFace } }) } } : {}),
     effect(fn) { fn() },
     on(name, fn) { return add(name, fn) },
     locale: { register(ns, data) { localeData = data }, bind() { return key => localeData?.[options.lang ?? 'zh']?.[key] ?? key } },
