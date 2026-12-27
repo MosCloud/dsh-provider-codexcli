@@ -11,11 +11,11 @@
 
 先准备 DeepSeek Harness（DSH）和 Codex CLI。当前源码树的兼容基线是 macOS 上的 DSH 0.4.0-rc.1 与 Codex CLI 0.180.0。在终端运行 `codex login status` 确认已登录；插件不会替你登录。
 
-> **发布状态**：面向 DSH 0.4.0-rc.1 的兼容升级尚未发布新版本。现有 `dsh-provider-codexcli-1.0.0.tgz` 仍声明 `engines.dsh: ^0.3.0-rc.5`，不能在 DSH 0.4.0-rc.1 上启用。使用 DSH 0.4.0-rc.1 时，请按[从源码构建](#从源码构建)从包含本次升级的源码生成安装包，或等待后续兼容版本发布。
+> **发布状态**：`1.1.0` 起支持 DSH 0.4.0-rc.1；`1.0.0` 包仍只对应 DSH 0.3.0-rc.5，不能在 DSH 0.4.0-rc.1 上启用。使用 DSH 0.4.0-rc.1 时，请安装 `dsh-provider-codexcli-1.1.0.tgz`，或按[从源码构建](#从源码构建)从包含本次升级的源码生成安装包。
 
 ### 1. 获取发布包
 
-从 [GitHub Releases](https://github.com/MosCloud/dsh-provider-codexcli/releases) 下载版本化包 `dsh-provider-codexcli-1.0.0.tgz` 和 `SHA256SUMS`（已发布的 1.0.0 包对应 DSH 0.3.0-rc.5）。如果使用 DSH 0.4.0-rc.1，请按末尾的[从源码构建](#从源码构建)生成包含本次兼容升级的包，或等待后续兼容版本发布；发布页没有安装包时也可用同样方式构建。
+从 [GitHub Releases](https://github.com/MosCloud/dsh-provider-codexcli/releases) 下载版本化包 `dsh-provider-codexcli-1.1.0.tgz` 和 `SHA256SUMS`。`1.0.0` 包只对应 DSH 0.3.0-rc.5；DSH 0.4.0-rc.1 请使用 `1.1.0`。如果发布页还没有安装包，可以按末尾的[从源码构建](#从源码构建)生成包，或使用已有的本地 tgz。
 
 ### 2. 校验
 
@@ -23,8 +23,8 @@
 
 ```sh
 cd /path/to/download
-shasum -a 256 dsh-provider-codexcli-1.0.0.tgz
-grep 'dsh-provider-codexcli-1.0.0.tgz' SHA256SUMS
+shasum -a 256 dsh-provider-codexcli-1.1.0.tgz
+grep 'dsh-provider-codexcli-1.1.0.tgz' SHA256SUMS
 ```
 
 两个 SHA-256 值必须一致。摘要不一致、缺少摘要或来源不明时不要安装。

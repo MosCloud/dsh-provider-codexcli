@@ -264,8 +264,8 @@ The standalone [dsh-provider-codexcli-update.mjs](https://github.com/MosCloud/ds
 If the release page has no official GitHub Release yet, `check` returns `NO_RELEASE`. After release, save that single file from the Release attachments and run:
 
 ```sh
-node dsh-provider-codexcli-update.mjs check --current 1.0.0
-node dsh-provider-codexcli-update.mjs download --current 1.0.0
+node dsh-provider-codexcli-update.mjs check --current 1.1.0
+node dsh-provider-codexcli-update.mjs download --current 1.1.0
 ```
 
-Replace `1.0.0` with the current version; see `--help` for exact-version and output options. `check` reports `NO_RELEASE` when there is no official release and doesn't claim an update. `download` checks `SHA256SUMS` and the downloaded digest, then saves to `~/.dsh/plugin-packages/dsh-provider-codexcli/<version>/`; a matching local package is reused and a different file isn't overwritten. Install only when the command prints an absolute `Path:`; when it prints `NO_RELEASE`, `UP_TO_DATE` or another status without a path, don't install. A successful download isn't installed or active yet; then switch from the Plugins page on an idle Web profile, or quit Desktop and install from a terminal.
+Replace `1.1.0` with the current version; see `--help` for exact-version and output options. `check` reports `NO_RELEASE` when there is no official release and doesn't claim an update. `download` checks `SHA256SUMS` and the downloaded digest, then saves to `~/.dsh/plugin-packages/dsh-provider-codexcli/<version>/`; a matching local package is reused and a different file isn't overwritten. Install only when the command prints an absolute `Path:`; when it prints `NO_RELEASE`, `UP_TO_DATE` or another status without a path, don't install. A successful download isn't installed or active yet; then switch from the Plugins page on an idle Web profile, or quit Desktop and install from a terminal.

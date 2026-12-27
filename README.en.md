@@ -11,11 +11,11 @@ In a DeepSeek or other main session, you can also enter `/codex-cli Review the c
 
 Install DeepSeek Harness (DSH) and Codex CLI first. The compatibility baseline for this source tree is DSH 0.4.0-rc.1 and Codex CLI 0.180.0 on macOS. Run `codex login status` in a terminal to confirm you're signed in; the plugin won't sign in for you.
 
-> **Release status:** The DSH 0.4.0-rc.1 compatibility update has not been released as a new version yet. The existing `dsh-provider-codexcli-1.0.0.tgz` still declares `engines.dsh: ^0.3.0-rc.5` and cannot be enabled on DSH 0.4.0-rc.1. For DSH 0.4.0-rc.1, [build from source](#build-from-source) using a source tree that contains this update, or wait for a later compatible release.
+> **Release status:** Starting with `1.1.0`, DSH 0.4.0-rc.1 is supported. The `1.0.0` package still targets DSH 0.3.0-rc.5 and cannot be enabled on DSH 0.4.0-rc.1. For DSH 0.4.0-rc.1, install `dsh-provider-codexcli-1.1.0.tgz`, or [build from source](#build-from-source) using a source tree that contains this update.
 
 ### 1. Get the package
 
-Download `dsh-provider-codexcli-1.0.0.tgz` and `SHA256SUMS` from [GitHub Releases](https://github.com/MosCloud/dsh-provider-codexcli/releases). The published 1.0.0 package targets DSH 0.3.0-rc.5. For DSH 0.4.0-rc.1, [build from source](#build-from-source) using a source tree that contains this compatibility update, or wait for a later compatible release; use the same source build if the release page has no package yet.
+Download `dsh-provider-codexcli-1.1.0.tgz` and `SHA256SUMS` from [GitHub Releases](https://github.com/MosCloud/dsh-provider-codexcli/releases). The `1.0.0` package targets DSH 0.3.0-rc.5; use `1.1.0` for DSH 0.4.0-rc.1. If the release page doesn't have a package yet, [build from source](#build-from-source) or use an existing local tgz.
 
 ### 2. Verify it
 
@@ -23,8 +23,8 @@ Enter the directory that holds both files, then run:
 
 ```sh
 cd /path/to/download
-shasum -a 256 dsh-provider-codexcli-1.0.0.tgz
-grep 'dsh-provider-codexcli-1.0.0.tgz' SHA256SUMS
+shasum -a 256 dsh-provider-codexcli-1.1.0.tgz
+grep 'dsh-provider-codexcli-1.1.0.tgz' SHA256SUMS
 ```
 
 The two SHA-256 values must match. Don't install if the digest differs, is missing or comes from an untrusted source.

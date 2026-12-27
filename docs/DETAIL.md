@@ -264,8 +264,8 @@ dsh plugin --profile desktop add "$BACKUP/dsh-provider-codexcli-旧版本.tgz" -
 如果发布页尚无正式 GitHub Release，`check` 会返回 `NO_RELEASE`。发布后可从 Release 附件保存该单文件，然后运行：
 
 ```sh
-node dsh-provider-codexcli-update.mjs check --current 1.0.0
-node dsh-provider-codexcli-update.mjs download --current 1.0.0
+node dsh-provider-codexcli-update.mjs check --current 1.1.0
+node dsh-provider-codexcli-update.mjs download --current 1.1.0
 ```
 
-把 `1.0.0` 换成当前版本；精确版本、输出目录等选项见 `--help`。`check` 尚无正式版时显示 `NO_RELEASE`，不提示有更新。`download` 核对 `SHA256SUMS` 和实际摘要后保存到 `~/.dsh/plugin-packages/dsh-provider-codexcli/<version>/`；已有同版本且摘要一致时直接复用，不一致的旧包不覆盖。只有命令打印 `Path:` 绝对路径时才可安装；`NO_RELEASE`、`UP_TO_DATE` 等没有路径时不要安装。下载成功不等于已安装或已生效；下载后按上面的 Web 空闲换版或 Desktop 退出后换版步骤操作。
+把 `1.1.0` 换成当前版本；精确版本、输出目录等选项见 `--help`。`check` 尚无正式版时显示 `NO_RELEASE`，不提示有更新。`download` 核对 `SHA256SUMS` 和实际摘要后保存到 `~/.dsh/plugin-packages/dsh-provider-codexcli/<version>/`；已有同版本且摘要一致时直接复用，不一致的旧包不覆盖。只有命令打印 `Path:` 绝对路径时才可安装；`NO_RELEASE`、`UP_TO_DATE` 等没有路径时不要安装。下载成功不等于已安装或已生效；下载后按上面的 Web 空闲换版或 Desktop 退出后换版步骤操作。
