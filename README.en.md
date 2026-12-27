@@ -9,11 +9,13 @@ In a DeepSeek or other main session, you can also enter `/codex-cli Review the c
 <a id="install"></a>
 ## Get the package, verify it, and install
 
-Install DeepSeek Harness (DSH) and Codex CLI first. The compatibility baseline is DSH 0.3.0-rc.5 and Codex CLI 0.180.0 on macOS. Run `codex login status` in a terminal to confirm you're signed in; the plugin won't sign in for you.
+Install DeepSeek Harness (DSH) and Codex CLI first. The compatibility baseline for this source tree is DSH 0.4.0-rc.1 and Codex CLI 0.180.0 on macOS. Run `codex login status` in a terminal to confirm you're signed in; the plugin won't sign in for you.
+
+> **Release status:** The DSH 0.4.0-rc.1 compatibility update has not been released as a new version yet. The existing `dsh-provider-codexcli-1.0.0.tgz` still declares `engines.dsh: ^0.3.0-rc.5` and cannot be enabled on DSH 0.4.0-rc.1. For DSH 0.4.0-rc.1, [build from source](#build-from-source) using a source tree that contains this update, or wait for a later compatible release.
 
 ### 1. Get the package
 
-Download `dsh-provider-codexcli-1.0.0.tgz` and `SHA256SUMS` from [GitHub Releases](https://github.com/MosCloud/dsh-provider-codexcli/releases). If the release page doesn't have a package yet, [build from source](#build-from-source) or use an existing local tgz.
+Download `dsh-provider-codexcli-1.0.0.tgz` and `SHA256SUMS` from [GitHub Releases](https://github.com/MosCloud/dsh-provider-codexcli/releases). The published 1.0.0 package targets DSH 0.3.0-rc.5. For DSH 0.4.0-rc.1, [build from source](#build-from-source) using a source tree that contains this compatibility update, or wait for a later compatible release; use the same source build if the release page has no package yet.
 
 ### 2. Verify it
 
@@ -70,17 +72,17 @@ Local settings and records live in the DSH data directory (default `~/.dsh`) and
 
 ## Requirements and limits
 
-- The baseline is DSH 0.3.0-rc.5 Desktop/Web and Codex CLI 0.180.0 on macOS; native Windows/Linux hosts haven't been verified.
+- The baseline is DSH 0.4.0-rc.1 Desktop/Web and Codex CLI 0.180.0 on macOS; native Windows/Linux hosts haven't been verified.
 - The plugin routes models through a local `codex app-server --listen stdio://` process. It isn't an HTTP/OpenAI API proxy and doesn't expose sampling parameters (`temperature`, `top_p`, `max_tokens`, `stop`) or forward reasoning content.
 - Natural-language delegation is available only in online OpenAI (Codex CLI) ordinary main sessions. Child sessions, auxiliary requests and other main sessions can't call those DSH tools directly. Delegation still follows DSH permissions, approvals, depth and concurrency limits.
-- Manual child-task renaming isn't supported (DSH rc.5 has no interface for it). Automatic deletion or cleanup isn't supported either. Archive isn't deletion.
+- Manual child-task renaming isn't supported (DSH 0.4.0-rc.1 has no interface for it). Automatic deletion or cleanup isn't supported either. Archive isn't deletion.
 
 <a id="upgrade-and-rollback"></a>
 ## Upgrade and rollback
 
 Updating can interrupt a running task. **Wait for main and child tasks to finish and for results to reach the parent session.** Close old settings tabs and [back up the previous package, settings and session data](docs/DETAIL_EN.md#upgrade-backup-and-recovery).
 
-- **Web** — Install the new `.tgz` on the Plugins page and click **Enable now**. An idle DSH 0.3.0-rc.5 Web instance can switch versions without restarting or losing settings. If prompted to restart, follow the prompt.
+- **Web** — Install the new `.tgz` on the Plugins page and click **Enable now**. The no-restart, settings-preserving behavior was verified on DSH 0.3.0-rc.5 with all tasks finished and no other old pages open; it has not been re-verified on DSH 0.4.0-rc.1. If prompted to restart, follow the prompt.
 - **Desktop** — Quit the app, then run `dsh plugin --profile desktop add "/absolute/path/new-version.tgz" --offline`. Reopen the app and check the version, models, CLI path and delegation defaults.
 
 To roll back, install the previous package the same way. Reinstalling alone won’t undo changes to settings. Save a copy of the current data before [restoring individual files](docs/DETAIL_EN.md#upgrade-backup-and-recovery) so you don’t overwrite newer records. If an old settings tab won’t save a model selection, reopen it and try again.

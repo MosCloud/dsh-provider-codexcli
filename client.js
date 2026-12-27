@@ -4916,10 +4916,10 @@ exports.CatalogViewGate = CatalogViewGate;
     }
 
     return {
-      // `remote` supplies the service itself; `remote.settings` is a separate
+      // `remote` supplies the service itself; `remote:settings` is a separate
       // injection key. Listing only the sub-namespace made the slot's inject
       // thunk throw while building props, which rendered nothing at all.
-      inject: ['slots', 'locale', 'remote', 'remote.settings', 'remote.models'],
+      inject: ['slots', 'locale', 'remote', 'remote:settings', 'remote:models'],
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'codex-cli settings locale')
         const t = ctx.locale.bind(NS)
@@ -4936,7 +4936,7 @@ exports.CatalogViewGate = CatalogViewGate;
             // The mounted namespace is a dynamically registered service. Read it
             // through inject; an un-injected property access throws in Cordis.
             if (typeof ctx.inject === 'function') {
-              disposeActivityInject = ctx.inject(['remote.codexCliAgentActivity'], scope => {
+              disposeActivityInject = ctx.inject(['remote:codexCliAgentActivity'], scope => {
                 if (disposedClient) return
                 activityFace = scope.remote.codexCliAgentActivity
                 resolveActivityReady()
@@ -4960,7 +4960,7 @@ exports.CatalogViewGate = CatalogViewGate;
             disposeCatalogMount = dispose
             if (disposedClient) return
             if (typeof ctx.inject !== 'function') { resolveCatalogReady(); return }
-            disposeCatalogInject = ctx.inject(['remote.codexCliCatalog'], scope => {
+            disposeCatalogInject = ctx.inject(['remote:codexCliCatalog'], scope => {
               if (disposedClient) return
               catalogFace = scope.remote.codexCliCatalog
               resolveCatalogReady()
@@ -4996,7 +4996,7 @@ exports.CatalogViewGate = CatalogViewGate;
           void ctx.remote.$mount(SPEED_REMOTE).then(dispose => {
             if (disposedClient) { dispose?.(); return }
             unmount = dispose
-            unplug = ctx.inject(['remote.' + SPEED_SERVICE], scope => {
+            unplug = ctx.inject(['remote:' + SPEED_SERVICE], scope => {
               face = scope.remote[SPEED_SERVICE]
               release()
             })
@@ -5036,7 +5036,7 @@ exports.CatalogViewGate = CatalogViewGate;
           void ctx.remote.$mount(DELEGATION_REMOTE).then(dispose => {
             if (disposedClient) { dispose?.(); return }
             unmount = dispose
-            unplug = ctx.inject(['remote.' + DELEGATION_SERVICE], scope => {
+            unplug = ctx.inject(['remote:' + DELEGATION_SERVICE], scope => {
               face = scope.remote[DELEGATION_SERVICE]
               release()
             })
@@ -5058,7 +5058,7 @@ exports.CatalogViewGate = CatalogViewGate;
           void ctx.remote.$mount(MODEL_SCOPE_REMOTE).then(dispose => {
             if (disposedClient) { dispose?.(); return }
             unmount = dispose
-            unplug = ctx.inject(['remote.' + MODEL_SCOPE_SERVICE], scope => {
+            unplug = ctx.inject(['remote:' + MODEL_SCOPE_SERVICE], scope => {
               face = scope.remote[MODEL_SCOPE_SERVICE]
               release()
             })

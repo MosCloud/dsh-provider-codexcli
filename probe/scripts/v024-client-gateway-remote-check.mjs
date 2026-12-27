@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 8R-B real rc.5 client Remote -> Gateway -> CatalogRemote in-process round trip.
+// 8R-B real DSH 0.4.0-rc.1 client Remote -> Gateway -> CatalogRemote in-process round trip.
 import { Context } from '@deepseek-ai/cordis'
 import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
 import RemoteAccess from '@deepseek-ai/dsh-api-remote-access'
@@ -70,7 +70,7 @@ const clientRemote = clientCtx.get('remote')
 check(clientRemote !== undefined && typeof clientRemote.$mount === 'function', 'real Gateway client remote service mounts on client context')
 const disposeMount = await clientRemote.$mount(CATALOG_REMOTE)
 let face
-try { face = clientCtx.get('remote.codexCliCatalog') } catch { face = undefined }
+try { face = clientCtx.get('remote:codexCliCatalog') } catch { face = undefined }
 if (face === undefined) face = clientRemote.codexCliCatalog
 check(face !== undefined && typeof face.read === 'function', 'mounted catalog namespace exposes callable read method')
 const result = await face.read()

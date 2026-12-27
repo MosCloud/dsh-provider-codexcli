@@ -1,5 +1,15 @@
 # Changelog
 
+## 未发布
+
+### 中文
+
+- **DSH 0.4.0-rc.1 兼容基线**：`engines.dsh`、18 个直接 DSH 开发依赖、lockfile、12 个审阅 tarball 与 `verified-compat.json` 已更新到 DSH 0.4.0-rc.1（cordis 4.3.0、cordis-plugin-loader 1.3.0、cosmokit 1.11.0、schemastery 3.21.0）。未发现需要修改业务源码的破坏性接口；客户端 7 个 Cordis 关联服务注入键已迁移为冒号形式（属性访问保持不变）。
+
+### English
+
+- **DSH 0.4.0-rc.1 compatibility baseline**: `engines.dsh`, the 18 direct DSH devDependencies, the lockfile, the 12 reviewed tarballs and `verified-compat.json` now target DSH 0.4.0-rc.1 (cordis 4.3.0, cordis-plugin-loader 1.3.0, cosmokit 1.11.0, schemastery 3.21.0). No breaking interface required changes to runtime source code; the client's seven Cordis associated-service injection keys now use colon form (property access is unchanged).
+
 ## 1.0.0
 
 ### 中文
