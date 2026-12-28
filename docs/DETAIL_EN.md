@@ -5,7 +5,7 @@ Chat directly through the Codex CLI already signed in on this computer, or keep 
 ## Getting started
 
 1. Run `codex login status` in a terminal to confirm you're signed in. Natural-language delegation, `/codex-cli` and dedicated defaults need the [full bundle](https://github.com/MosCloud/dsh-provider-codexcli/blob/main/README.en.md#install).
-2. Open **Settings → Codex CLI**, confirm `codex-cli` is registered, click **Fetch available models**, and make sure at least one model is enabled.
+2. Open **Settings → Codex CLI** (or use **Manage Codex CLI** at the bottom of **Settings → Models** to reach the same page), confirm `codex-cli` is registered, click **Fetch available models**, and make sure at least one model is enabled.
 3. Check the session's working directory and file permissions, pick a model under **OpenAI (Codex CLI)** in the bottom-right menu, and send a message. To let OpenAI assist the current main session directly, enter `/codex-cli Review the current branch`.
 
 If the first install fails and there is no older package to roll back to, disable the plugin on the Plugins page first, verify the downloaded `.tgz`, checksum and configuration, then enable it again or reinstall.
@@ -151,7 +151,7 @@ After **Accepted**, continue in the current main session or open the new child s
 <a id="the-model-list"></a>
 ## Plugin settings
 
-The DSH Owner can manage these options in **Settings → Codex CLI**. Model switches, default speed and the third-party prompt switch save on click.
+The DSH Owner can manage these options in **Settings → Codex CLI**. Model switches, default speed and the third-party prompt switch save on click. **Manage Codex CLI** at the bottom of **Settings → Models** is only a shortcut to this page; when the host doesn't provide settings navigation, the shortcut is hidden and the original standalone entry still works.
 
 ### Available models
 
@@ -160,6 +160,7 @@ Main and child sessions share the model list. **Fetch available models** only re
 ### Path and prompts
 
 - **codex executable:** blank uses `PATH`. Enter a full path and press Enter to save. Changing the path stops the running `codex app-server` and interrupts running requests; wait for tasks to finish first.
+- **CLI version and configuration source:** below the input, the page shows the CLI version last confirmed by the current source's handshake and the effective command source (blank or a bare command resolves through `PATH`; a value with path separators is shown as **Custom path**). After saving a new path the old version is not shown for the new source; until an existing catalogue read confirms it, the page says **CLI version unconfirmed**. This read-only display starts no CLI process and doesn't affect the model catalogue, authorization or write decisions.
 - **Third-party profile prompt injection:** off by default. Turning it on sends recognized third-party prompts to Codex from the next turn and may start a new thread.
 
 ### Advanced configuration
@@ -210,6 +211,7 @@ The plugin routes models through the local Codex CLI stdio protocol; it isn't an
 - **`codex` not found (for example `ENOENT`):** Codex CLI isn't installed or isn't on the `PATH` DSH uses. Install Codex CLI; if it works in the terminal but not the desktop app, paste the full output of `which codex` into **codex executable**.
 - **Codex CLI not signed in:** run `codex login status`; if not signed in, run `codex login`. The plugin won't sign in for you or refresh your login.
 - **Signed in but no available models or switches unavailable:** in **Settings → Codex CLI**, click **Fetch available models** and enable at least one model. Reload DSH if the route says **Reload needed**; check the rejection reason if it says **Not registered**; if the list is incomplete or stale, fetch available models again.
+- **Request failure messages:** only a failed Codex turn terminal state and a standalone non-retrying `error` notification use the new messages. `unauthorized` shows “身份验证失败，请用 codex login status 检查本机登录状态” (authentication failed; check the local sign-in first); `rateLimitExceeded` shows “请求受到限流，请稍后再试” (rate limited; retry later); other causes show a generic hint, with a numeric status for known HTTP-style errors. These two paths no longer show raw protocol objects, upstream messages or additional details in the conversation; connection-close, process-exit and other error messages are unchanged. Existing error codes, retry policy and manual continuation behavior are unchanged. A failure after dispatch still carries the existing English reminder that the previous turn may have made changes and to check them before retrying; checking the workspace and pending queue specifically is usage advice, not plugin text.
 - **An image won't send:** a text-only model keeps your draft; switch to a model that supports images. If any pending image can't be read or validated, the whole turn isn't sent; remove or add the image again.
 - **Delegation not accepted:** confirm the main session is online and the model and effort are permitted. Natural-language delegation applies only to online OpenAI (Codex CLI) ordinary main sessions; the main agent may also answer directly or only compare models. Delegating to an OpenAI child task needs the full bundle's dedicated tool; delegating to another provider such as HuoShan uses DSH's native child-task tools, depending on enabled tools, permitted models and permissions. `/codex-cli` also needs the full bundle; `/delegate` additionally needs native local delegation and model selection. Commands follow approvals, depth and concurrency limits; DSH 0.4.0-rc.1 rejects commands that need approval while the session is idle.
 - **Settings conflict or read-only page:** reload the current settings before acting. If an old settings page can't change available models, reopen the settings page and select again. Don't mix old and new pages during an upgrade or rollback; refreshing one page isn't enough.

@@ -275,6 +275,64 @@ try {
       await zf.dispose(); globalThis.setInterval = realSetInterval
     }
   }
+
+  // 5. CLI version diagnostic: current handshake only; a source switch clears it.
+  {
+    clearLog()
+    const versionedCli = (file, variant, model, preVersion, userAgent) => {
+      const script = `#!/usr/bin/env node
+import { appendFileSync } from 'node:fs'
+import readline from 'node:readline'
+const log = phase => { if (process.env.V024_WIRE_LOG) appendFileSync(process.env.V024_WIRE_LOG, JSON.stringify({ variant: ${JSON.stringify(variant)}, phase, args: process.argv.slice(2) }) + '\\n') }
+log('invoke')
+if (process.argv.includes('--version')) { console.log('codex-cli ' + ${JSON.stringify(preVersion)}); process.exit(0) }
+log('app-server')
+const send = v => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...v }) + '\\n')
+readline.createInterface({ input: process.stdin }).on('line', line => {
+  let m; try { m = JSON.parse(line) } catch { return }
+  if (m.id === undefined || typeof m.method !== 'string') return
+  const { id, method } = m
+  if (method === 'initialize') { send({ id, result: { userAgent: ${JSON.stringify(userAgent)} } }); return }
+  if (method === 'model/list') { log('model-list'); const model = ${JSON.stringify(model)}; send({ id, result: { data: [{ id: model, model, displayName: model, hidden: false, supportedReasoningEfforts: [{ reasoningEffort: 'low', description: 'low' }], defaultReasoningEffort: 'low' }], nextCursor: null } }); return }
+  send({ id, error: { code: -32601, message: 'unsupported ' + method } })
+})
+`
+      const f = join(tmp, file); writeFileSync(f, script); chmodSync(f, 0o755); return f
+    }
+    const verA = versionedCli('ver-a.mjs', 'ver-a', 'work-model', '0.166.4', 'codex_exec/0.180.1 (Mac OS 27.3.1; arm64) unknown (codex_exec; 1.1.1)')
+    const verB = versionedCli('ver-b.mjs', 'ver-b', 'agent-model', '0.167.0', 'codex_exec/0.181.2 (Mac OS 27.3.1; arm64) unknown (codex_exec; 1.1.1)')
+    let currentBin = verA
+    const cfg = makeConfig({ 'codex-cli': { displayName: 'OpenAI (Codex CLI)', mode: 'chat', tools: false, serviceTier: 'default' } }, verA)
+    cfg.codexBin.get = () => currentBin
+    const fiber = await registerPlugin(llm, cfg)
+    try {
+      const adapter = () => llm.adapters.find(row => row.providers.includes('codex-cli'))?.adapter
+      await adapter().listModels('codex-cli')
+      await sleep(40)
+      const beforeRead = entries().length
+      const a = await invokeOwner(parent)
+      await sleep(20)
+      const added = entries().slice(beforeRead)
+      check(a.cliVersion === '0.180.1' && !JSON.stringify(a).includes('27.3.1') && !JSON.stringify(a).includes('1.1.1)'),
+        'V1 S4 handshake CLI version is preferred over pre-read and UA tails', JSON.stringify({ cliVersion: a.cliVersion }))
+      check(added.length === 0,
+        'V4 S4 warmed owner catalogue read adds zero CLI version/spawn/model-list calls',
+        JSON.stringify({ added: added.length }))
+      currentBin = verB
+      parent.emit('settings/document-updated', 'llm-codex-cli', 2)
+      await sleep(20)
+      const cold = await invokeOwner(parent)
+      check(cold.cliVersion === undefined && cold.snapshot.sourceEpoch !== a.snapshot.sourceEpoch,
+        'V2 S4 CLI switch clears the old version before the new source is ready',
+        JSON.stringify({ cold: cold.cliVersion, epoch: cold.snapshot.sourceEpoch }))
+      await adapter().listModels('codex-cli')
+      await sleep(40)
+      const b = await invokeOwner(parent)
+      check(b.cliVersion === '0.181.2' && b.snapshot.sourceEpoch !== a.snapshot.sourceEpoch,
+        'V2 S4 new source reports its own confirmed handshake version',
+        JSON.stringify({ cliVersion: b.cliVersion, epoch: b.snapshot.sourceEpoch }))
+    } finally { await fiber.dispose(); await sleep(20) }
+  }
 } finally { await parent.fiber.dispose(); rmSync(tmp, { recursive: true, force: true }) }
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)
 process.exitCode = failed === 0 ? 0 : 1

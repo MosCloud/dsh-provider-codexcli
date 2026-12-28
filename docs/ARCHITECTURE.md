@@ -106,7 +106,9 @@ src/settings-client-bridge.ts Remote settings/models 适配：精确 ns/revision
                     gateway 载波错误归一、动态目录过滤
 src/bindings.ts     v2 绑定类型/规范历史指纹与旧文件兼容工具（探针仍用）；
                     生产端持久化与 CAS 统一走 src/binding-store.ts
-client.js           Flat Ledger 设置页：模型逐项开关；专用委派组合单独保存，冲突或回执不明先回读。
+client.js           Flat Ledger 设置页：模型逐项开关；专用委派组合单独保存，冲突或回执不明先回读；
+                    可选 settingsNavigation 时在模型页底部注册直达本页的快捷入口（无导航不注册）；
+                    CLI 输入区展示握手确认的版本与生效配置来源，切换后未确认不沿用旧值。
                     可选 uiConversation 投影与 conversation.chat.node 以独立回合节点展示进度；
                     按 session + turn 合并/取消读取；原生 `/find-subagent` 跨主会话任务选择框，
                     子任务或所属主会话已归档时仍置灰、置后可搜但不可继续，选中给原生提示；
@@ -293,6 +295,10 @@ DSH Agent loop
   `routeState.registered[].builtin` 标记已注册的内置实例。Owner 目录可另带
   `routeState.builtinPlanned`，说明当前配置是否仍选用内置路由。仅当两者均为真时，
   设置页才把继承项或已识别的旧默认项合并显示；这不代表已写回配置，也不是写入授权。
+  Owner 目录视图还可带可选 `cliVersion`：仅当前可接受服务实例的握手 `userAgent` 中明确的
+  产品版本（不含预读 `--version`、系统与客户端尾部），切换来源、无握手或无法识别时不返回；
+  客户端解析器只接受三段数字 `x.y.z`，缺失或非法仅影响版本展示，不进入目录身份、代际、TTL、
+  模型范围或写入证据。
 - **答复与提交**：成功终态后只交付一次选定正文。普通规则兼容单项纯 delta，显式空完成项
   不恢复增量；子会话必须有完成项，空 final 可沿用该项累计文本。失败、取消不发布半截或
   自动重放。首次交付、finish 和消费完毕提交绑定或 placement 前，复核请求开始时的 Session

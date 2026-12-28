@@ -2,6 +2,13 @@
 
 历史规则（早期阶段记录，不适用于当前流程）：每点实现 → `npm run verify` → 三位评审（Kimi / GLM / MiniMax）确认 → 记录 → 才做下一点。
 
+## 1.1.1：错误诊断、模型设置入口与 CLI 版本来源（2026-12-28）
+
+- **错误提示**：在 1.1.0（`4399307`）基线上新增 `probe/scripts/v020-agent-answer-check.mjs` 断言矩阵后为 101 PASS / 12 FAIL：普通/子会话（统一内置路由）× 认证/限流 × failed 终态/独立非重试 error 共 8 例，加 1 个 `other` 类型、2 个未知对象与 1 个已知 HTTP 状态对象；失败均是协议原文/附加详情被拼进消息或缺少有界诊断。首版修正一度把未知 `{unauthorized:{...}}` 对象误判成认证并带出非协议对象的 HTTP 状态，最终实现只按明确协议字符串和已知 HTTP 对象变体判定。修复只改展示：`unauthorized`/`rateLimitExceeded` 给出可操作中文提示，已知 HTTP 对象变体只保留合法数值状态，其他通用诊断；保留 `SERVER`/`TRANSPORT`、停止原因、一次派发、重试策略与 `withPostDispatchHintText`，`transport/closed` 与其它 `describe()` 用途未动；未新增载荷日志。最终 v020 为 113 PASS / 0 FAIL；f0、v024-chat-retry、v024-turn-late-ack、p0（旧“回显 CLI 原文”断言更新后）均 ALL PASS。真实隔离 DSH 宿主 + 假 CLI 模拟认证失败复测（0 真实推理、0 自动重试）为 `turnStarts=1 actions=1 retries=0 attempts=1`、`turn/end` 为 error/`SERVER`，仅消息内容变化、手动继续资格保持；把同一终态码替换成 `AUTH` 的反例则丢失 Chat 自定义消息与手动继续资格。全程未运行真实推理测试。
+- **模型设置入口**：`client.js` 仅当可选 `settingsNavigation` 可用时在 `settings.models.footer` 注册一次入口，目标为页面 ID `dsh-provider-codexcli`（配置命名空间 `llm-codex-cli` 不可导航）；无导航不注册、原页仍可用。`probe/scripts/v023-ui-react-check.mjs` 同一组件探针覆盖中英文标签、可聚焦按钮、点击导航、零配置写入、不追加目录读与错误目标负控；入口数量负控为旧版 0 个、新版 1 个。
+- **CLI 版本与来源**：`CatalogRemote` 的 Owner 只读返回可选顶层 `cliVersion`，仅当前 `server.accepting && runningBin === configuredBin()` 时从握手 `userAgent` 提取 `<product>/<x.y.z>`（忽略 `--version` 预读、OS 与客户端尾部），无握手/切换后不返回；`settings-catalog-client.ts` 只接受三段数字 `x.y.z`，非法/缺失仅影响显示，不参与 `catalogIdentity`/`sameCatalogEvidence`/TTL/写入判断；设置页从生效 `snapshot.value.codexBin` 判断 PATH/自定义路径，草稿不改变来源显示。v024-settings-catalog-client、v024-catalog-remote、v024-catalog-remote-wiring 均 ALL PASS；wiring 覆盖预热 `--version` 0.166.4 与握手 `codex_exec/0.180.1`（含 OS/客户端尾部）不同、切换到 B 后冷读未确认、B 热读 `0.181.2`、Owner 读取零新增 CLI 调用；v023 组件断言 ALL PASS。
+- **文档与构建**：package/lock 对齐 1.1.1，`npm run build` 同步 `client.js` 版本常量与嵌入 runtime；中英文 README、DETAIL、CHANGELOG、ARCHITECTURE 与本账本同步。未提交、未发布。
+
 ## 正式升级兼容性：DSH 0.4.0-rc.1（2026-12-27，发布版本 1.1.0）
 
 - **范围与结论**：在插件 1.0.0 的 `main@b233cef` 基线上核对 DSH Desktop 0.4.0-rc.1（内置 CLI 同为 0.4.0-rc.1；PATH 中 `dsh` 仍为 0.3.0-rc.5）。拒载仅因 `engines.dsh: ^0.3.0-rc.5` 不接纳 0.4.0-rc.1。升级声明并安装 0.4.0-rc.1 类型包后，未发现需要修改 `src/` 或 `lib/` 业务代码的破坏性变化；本轮更新兼容基线、审阅证据、活跃引用与客户端服务键。版本号随后由 1.0.0 升至 1.1.0，保持插件独立 semver。

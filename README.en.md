@@ -37,7 +37,7 @@ If the first install fails and you have no older package to go back to: disable 
 
 ### 4. Receive your first answer
 
-1. Start DSH and check that the bundle is enabled. Open **Settings → Codex CLI**, confirm `codex-cli` is registered, click **Fetch available models**, and enable at least one model.
+1. Start DSH and check that the bundle is enabled. Open **Settings → Codex CLI** (or use **Manage Codex CLI** at the bottom of **Settings → Models** to open the same page), confirm `codex-cli` is registered, click **Fetch available models**, and enable at least one model.
 2. Open a conversation and pick a model under **OpenAI (Codex CLI)** in the bottom-right menu. Check the session's working directory and [file permissions](#file-access-and-data).
 3. Send a message such as "Explain a Git branch in one sentence." DSH shows the running status and elapsed time. A complete reply confirms the setup works; expand the elapsed time before the answer to review actions.
 
@@ -46,11 +46,13 @@ If the first install fails and you have no older package to go back to: disable 
 - **`codex` not found (for example `ENOENT`):** Codex CLI isn't installed or isn't on the `PATH` DSH uses. Install Codex CLI; if it works in your terminal but not the desktop app, paste the full output of `which codex` into **codex executable**, press Enter, then click **Fetch available models**.
 - **Codex CLI installed but not signed in:** run `codex login status`; if not signed in, run `codex login`. The plugin won't sign in for you or refresh your login.
 - **Signed in but no available models:** in **Settings → Codex CLI**, click **Fetch available models** and enable at least one model. A route listed as configured isn't necessarily running; the provider appears in the model menu only when at least one available model is enabled.
+- **Request failure messages (since 1.1.1):** only a failed Codex turn terminal state and a standalone non-retrying `error` notification use the new messages. If you see “身份验证失败，请用 codex login status 检查本机登录状态” (authentication failed), check the local sign-in first; “请求受到限流，请稍后再试” (rate limited) means retry later or switch models; other causes show a generic hint, with a numeric status for known HTTP-style errors. These two error paths no longer show raw protocol objects, upstream messages or additional details in the conversation; connection-close, process-exit and other error messages are unchanged. A failure after dispatch still carries the existing English reminder that the previous turn may have made changes and to check them before retrying. Checking the workspace and pending queue specifically is documentation advice, not plugin wording.
 
 ## What it can do
 
 - **Chat and images:** Main and child sessions can choose a model, reasoning effort and speed. When the model supports images, paste them into the composer or add them through **+ → File**. See [Send images](docs/DETAIL_EN.md#sending-images).
 - **Response speed:** Standard, Fast and Ultrafast are offered according to the current account, workspace and model. See [Choose a response speed](docs/DETAIL_EN.md#choosing-a-response-speed).
+- **Settings and diagnostics (since 1.1.1):** use **Manage Codex CLI** at the bottom of **Settings → Models** to reach the existing settings page. Its CLI area shows the last handshake-confirmed CLI version and the effective configuration source (PATH or custom path), marked unconfirmed until available.
 - **Delegation and collaboration:** An online OpenAI main session can delegate in natural language; `/codex-cli` hands work to OpenAI from any online main session; `/delegate` hands work from an OpenAI main session to another permitted provider; `/find-subagent` finds tasks across main sessions; an online OpenAI main session can continue its direct child tasks. See [Delegation and collaboration](docs/DETAIL_EN.md#delegating-and-collaborating).
 - **Archive and restore:** Archiving a DSH session follows the current managed Codex threads; after restoring, the plugin prefers to continue the original thread. Archived child tasks remain findable with a restore hint. See [Archive, restore and Codex threads](docs/DETAIL_EN.md#archive-restore-and-codex-threads).
 
