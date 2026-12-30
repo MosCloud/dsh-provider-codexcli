@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "verifiedAt": "2026-12-27",
-  "installedDshVersion": "0.4.0-rc.1",
+  "verifiedAt": "2026-12-30",
+  "installedDshVersion": "0.4.0-rc.2",
   "packages": {
     "cordis": {
       "localVersion": "4.3.0",
@@ -105,15 +105,15 @@
       }
     },
     "dsh-brand": {
-      "localVersion": "0.4.0-rc.1",
-      "installedVersion": "0.4.0-rc.1",
+      "localVersion": "0.4.0-rc.2",
+      "installedVersion": "0.4.0-rc.2",
       "localDeclarations": {
         "index.d.ts": "55dbaa2e2b48b966d62bf10872e15d0deed4a6d72216a9bae05fd17d9791eb94"
       },
       "reviewedTarball": {
-        "spec": "@deepseek-ai/dsh-brand@0.4.0-rc.1",
-        "tarball": "compat/tarballs/deepseek-ai-dsh-brand-0.4.0-rc.1.tgz",
-        "integrity": "sha512-mkd5mJgCv+GMuiKL3hotfdi7N/Y0BHVhUYVbGafwFM5PqtKIAGIj/hIYvk+5LKta9Wx2vsM9QEa0YRXZMXZmFA==",
+        "spec": "@deepseek-ai/dsh-brand@0.4.0-rc.2",
+        "tarball": "compat/tarballs/deepseek-ai-dsh-brand-0.4.0-rc.2.tgz",
+        "integrity": "sha512-JeakXXe76WjttzWmjK+d/dokBsqrRZHvMzPwwQ9n70JNylaW3N3kEzVyvbKpTYXH8vNHfh9AO5Hv3gVptmWoWg==",
         "declarations": {
           "index.d.ts": "55dbaa2e2b48b966d62bf10872e15d0deed4a6d72216a9bae05fd17d9791eb94"
         }
@@ -124,8 +124,8 @@
       }
     },
     "dsh-llm": {
-      "localVersion": "0.4.0-rc.1",
-      "installedVersion": "0.4.0-rc.1",
+      "localVersion": "0.4.0-rc.2",
+      "installedVersion": "0.4.0-rc.2",
       "localDeclarations": {
         "adapter-failure.d.ts": "805483d2fe272d6b43b6d89548748052b56942c678153110836a1ea5e325336f",
         "assembler.d.ts": "c5eb8c0da60d6410daa171134014bf77cde759d1a7a914fe0ec63d800cc8034d",
@@ -143,9 +143,9 @@
         "types.d.ts": "ad46016e0c5e8f9df68e4a7484805c4f237f1e8f9d62995a1b113780830876a9"
       },
       "reviewedTarball": {
-        "spec": "@deepseek-ai/dsh-llm@0.4.0-rc.1",
-        "tarball": "compat/tarballs/deepseek-ai-dsh-llm-0.4.0-rc.1.tgz",
-        "integrity": "sha512-I5AAPv5oRzpYMpblcLeGTTVA7euWI9aBDxc8qBUi2Iq7L+Y4rwTpP0HFPpA7GceW9fofZy+E1BVjjn/f+ODGCg==",
+        "spec": "@deepseek-ai/dsh-llm@0.4.0-rc.2",
+        "tarball": "compat/tarballs/deepseek-ai-dsh-llm-0.4.0-rc.2.tgz",
+        "integrity": "sha512-0ldck3b7rpdW8Bhl8APuKXR9AqP0HDlDQ1KVbfcR43YoE/2n3kKoWscmdY065mFtcCOAeWKkQSawZdk4CVi22w==",
         "declarations": {
           "adapter-failure.d.ts": "805483d2fe272d6b43b6d89548748052b56942c678153110836a1ea5e325336f",
           "assembler.d.ts": "c5eb8c0da60d6410daa171134014bf77cde759d1a7a914fe0ec63d800cc8034d",
@@ -169,17 +169,17 @@
       }
     },
     "dsh-sdk-protocol": {
-      "localVersion": "0.4.0-rc.1",
-      "installedVersion": "0.4.0-rc.1",
+      "localVersion": "0.4.0-rc.2",
+      "installedVersion": "0.4.0-rc.2",
       "localDeclarations": {
         "index.d.ts": "42a03887f3e814245f52528854be094fa6570834fa9a3e5709f0a6cfeeaa9b90",
         "transport.d.ts": "e0afe3b66ec2feb8611da1916285a564dabb365e037a938f596a2bd95a1691f4",
         "types.d.ts": "a00a9b7f3851c236443d06e8ba3a95b04f9df0048496248b123dc60767246c74"
       },
       "reviewedTarball": {
-        "spec": "@deepseek-ai/dsh-sdk-protocol@0.4.0-rc.1",
-        "tarball": "compat/tarballs/deepseek-ai-dsh-sdk-protocol-0.4.0-rc.1.tgz",
-        "integrity": "sha512-ROZwlMiaOPnr135PsT1Mz4g0e+3698WyRh3GlWopD68emUBNN/BftHWZzdRgprPP3u2U5EblMtLIo2TRNs3VHw==",
+        "spec": "@deepseek-ai/dsh-sdk-protocol@0.4.0-rc.2",
+        "tarball": "compat/tarballs/deepseek-ai-dsh-sdk-protocol-0.4.0-rc.2.tgz",
+        "integrity": "sha512-L4Cvvs5hDDWicGwACcJ1hTXFi+eT23zuTC55gc/KaKh3qUPmE5TDwW/q54AXAmKJ2DRiV41nMHK5+aPlZf5Bbg==",
         "declarations": {
           "index.d.ts": "42a03887f3e814245f52528854be094fa6570834fa9a3e5709f0a6cfeeaa9b90",
           "transport.d.ts": "e0afe3b66ec2feb8611da1916285a564dabb365e037a938f596a2bd95a1691f4",
@@ -192,8 +192,8 @@
       }
     },
     "dsh-session": {
-      "localVersion": "0.4.0-rc.1",
-      "installedVersion": "0.4.0-rc.1",
+      "localVersion": "0.4.0-rc.2",
+      "installedVersion": "0.4.0-rc.2",
       "localDeclarations": {
         "fork-error.d.ts": "e187271567b42e9a281528419ca288a1f09f99463beb81d0756e8be7525fe18a",
         "fork.d.ts": "9b2c19802c8d3f1d40cab23105a0892a8f7a0c9b921af108b1dfcdf2b22a9712",
@@ -209,9 +209,9 @@
         "validation.d.ts": "3e87b11e2b2af2ef7aac0a729bf9d084b48f427a0fe32e055b118a5f4c177a58"
       },
       "reviewedTarball": {
-        "spec": "@deepseek-ai/dsh-session@0.4.0-rc.1",
-        "tarball": "compat/tarballs/deepseek-ai-dsh-session-0.4.0-rc.1.tgz",
-        "integrity": "sha512-ryuRF5Clivz/cAuu/m64hKikZQ7FjigvLtgdajV8D93sqanM23ZVUCmxK4wkvIaeapooDiRk18+pn1wOP44eDw==",
+        "spec": "@deepseek-ai/dsh-session@0.4.0-rc.2",
+        "tarball": "compat/tarballs/deepseek-ai-dsh-session-0.4.0-rc.2.tgz",
+        "integrity": "sha512-PDz+rkqM1S/SmCEdvfj4upYEb8PEr7Ojrj+izMo7yyI3NbhCnTq1IKAfky6kIrJ7LuddW20Xlaf6SmBDI1+1mw==",
         "declarations": {
           "fork-error.d.ts": "e187271567b42e9a281528419ca288a1f09f99463beb81d0756e8be7525fe18a",
           "fork.d.ts": "9b2c19802c8d3f1d40cab23105a0892a8f7a0c9b921af108b1dfcdf2b22a9712",
@@ -233,8 +233,8 @@
       }
     },
     "dsh-settings": {
-      "localVersion": "0.4.0-rc.1",
-      "installedVersion": "0.4.0-rc.1",
+      "localVersion": "0.4.0-rc.2",
+      "installedVersion": "0.4.0-rc.2",
       "localDeclarations": {
         "index.d.ts": "9076f59f656b0230b4a134b577bf65c143cb004c6d971a3db128809846c56aeb",
         "redact.d.ts": "e4207bffd1e37edf953bacecc629420c427692fbe2c926b48467ccced2826617",
@@ -242,9 +242,9 @@
         "types.d.ts": "1ad03f47c7b354a9e95fd5f96f86a455491fa64d7be6c87e4584d1533bcac322"
       },
       "reviewedTarball": {
-        "spec": "@deepseek-ai/dsh-settings@0.4.0-rc.1",
-        "tarball": "compat/tarballs/deepseek-ai-dsh-settings-0.4.0-rc.1.tgz",
-        "integrity": "sha512-Z7VlCSFa3ZrCbvmP/VHZuA61ogDCPiUsmVxcW5fIjM/Bqw9hg4m3i7SksagqR8V8xBKm6z/uE1La4Nf9YZlWpw==",
+        "spec": "@deepseek-ai/dsh-settings@0.4.0-rc.2",
+        "tarball": "compat/tarballs/deepseek-ai-dsh-settings-0.4.0-rc.2.tgz",
+        "integrity": "sha512-6woGH7aUUJGL+DpSsldGQhk6ktobULNFKceESySIvVY4tLIvAmTHQxtQK+Wt9MY0t7Nk8fwOf6AYDEonqV7W/w==",
         "declarations": {
           "index.d.ts": "9076f59f656b0230b4a134b577bf65c143cb004c6d971a3db128809846c56aeb",
           "redact.d.ts": "e4207bffd1e37edf953bacecc629420c427692fbe2c926b48467ccced2826617",
@@ -258,8 +258,8 @@
       }
     },
     "dsh-sandbox": {
-      "localVersion": "0.4.0-rc.1",
-      "installedVersion": "0.4.0-rc.1",
+      "localVersion": "0.4.0-rc.2",
+      "installedVersion": "0.4.0-rc.2",
       "localDeclarations": {
         "diagnostics.d.ts": "9ec1b7b13b0f4f7ac4c41d1938990f55b35f33f63f6535c13b52277259cb1d15",
         "escalation.d.ts": "a09697076a9535b7ea5fff8686b53543d5c43ab533ffca5ab6b6c7cb8950d8ee",
@@ -269,9 +269,9 @@
         "roots.d.ts": "2f57ea09b775a88d0590416935be6660713b17999034009dc6d74a546d20860e"
       },
       "reviewedTarball": {
-        "spec": "@deepseek-ai/dsh-sandbox@0.4.0-rc.1",
-        "tarball": "compat/tarballs/deepseek-ai-dsh-sandbox-0.4.0-rc.1.tgz",
-        "integrity": "sha512-vbiOFVorh3iBqXog8MjmoMiV/LjnZ0tHgIdiZU64rCKIYFyv0GNiZNINiWMgGN97r3ePaAyaKJz/Ervb+/6jNA==",
+        "spec": "@deepseek-ai/dsh-sandbox@0.4.0-rc.2",
+        "tarball": "compat/tarballs/deepseek-ai-dsh-sandbox-0.4.0-rc.2.tgz",
+        "integrity": "sha512-foYK8eXffBaWEBWbiL7jyq/h9pN2v2mmpI7Mr+NhPRE5vLeiQIpUBF60SXmUTTipZ2h82LVygyKg1jN4UQx02g==",
         "declarations": {
           "diagnostics.d.ts": "9ec1b7b13b0f4f7ac4c41d1938990f55b35f33f63f6535c13b52277259cb1d15",
           "escalation.d.ts": "a09697076a9535b7ea5fff8686b53543d5c43ab533ffca5ab6b6c7cb8950d8ee",
@@ -287,16 +287,16 @@
       }
     },
     "dsh-sandbox-policy": {
-      "localVersion": "0.4.0-rc.1",
-      "installedVersion": "0.4.0-rc.1",
+      "localVersion": "0.4.0-rc.2",
+      "installedVersion": "0.4.0-rc.2",
       "localDeclarations": {
         "index.d.ts": "bbd6bbd37c7db9dca3fc255fb394ce7de5c20b7d023e92b8ef523f0eaf9a89d8",
         "session-mode.d.ts": "c02974c5034969ef31d3767b7ec0cbbe754bfc00de8908a611125e9fce56f847"
       },
       "reviewedTarball": {
-        "spec": "@deepseek-ai/dsh-sandbox-policy@0.4.0-rc.1",
-        "tarball": "compat/tarballs/deepseek-ai-dsh-sandbox-policy-0.4.0-rc.1.tgz",
-        "integrity": "sha512-9ZefiAkehBHSQ4mXj1eTtso8l2qmoVTnTT6uiJMxRs2VzvL1v8BPDr0hXfbv6+k0hubvkLC3xjZPs0s/OHA+jg==",
+        "spec": "@deepseek-ai/dsh-sandbox-policy@0.4.0-rc.2",
+        "tarball": "compat/tarballs/deepseek-ai-dsh-sandbox-policy-0.4.0-rc.2.tgz",
+        "integrity": "sha512-eEv0jIiYVhTF/dGP0uXiOkjX7Uboi5ED/eLg2Zd4odOrWiTRmgcKIh/EMVPDalNOaAxiiCXOagx5rzkuLjP2FQ==",
         "declarations": {
           "index.d.ts": "bbd6bbd37c7db9dca3fc255fb394ce7de5c20b7d023e92b8ef523f0eaf9a89d8",
           "session-mode.d.ts": "c02974c5034969ef31d3767b7ec0cbbe754bfc00de8908a611125e9fce56f847"
@@ -308,17 +308,17 @@
       }
     },
     "dsh-working-directory": {
-      "localVersion": "0.4.0-rc.1",
-      "installedVersion": "0.4.0-rc.1",
+      "localVersion": "0.4.0-rc.2",
+      "installedVersion": "0.4.0-rc.2",
       "localDeclarations": {
         "error.d.ts": "86a7a3db4dd4202e5a308263fd50c1eeb1445a1aeb9325e0ca51942563beecf5",
         "index.d.ts": "4dc5c9444afda97c4124f49fc4247c686da44d7bf03175056ab0fd73cbcbac65",
         "types.d.ts": "910f363f91c719768ac25964e32617333d57ad8b2200063e4b1b18d4e72b76d2"
       },
       "reviewedTarball": {
-        "spec": "@deepseek-ai/dsh-working-directory@0.4.0-rc.1",
-        "tarball": "compat/tarballs/deepseek-ai-dsh-working-directory-0.4.0-rc.1.tgz",
-        "integrity": "sha512-HLu/jgwE4/P7ik0/BQDjq36uNqldd3TU2oCk9YnwL23oxyW0ODvO4J7afqwWFyjS3iinYFWbJynYKEQEJRb9AA==",
+        "spec": "@deepseek-ai/dsh-working-directory@0.4.0-rc.2",
+        "tarball": "compat/tarballs/deepseek-ai-dsh-working-directory-0.4.0-rc.2.tgz",
+        "integrity": "sha512-ZO7Tbqg8Fn/eKys3PD4mHm8pgGbkkks1ERSHZlx1upi4V3TSBCUo06igYkV79R9CUlbGt7EKXm6AYjf5C53dGA==",
         "declarations": {
           "error.d.ts": "86a7a3db4dd4202e5a308263fd50c1eeb1445a1aeb9325e0ca51942563beecf5",
           "index.d.ts": "4dc5c9444afda97c4124f49fc4247c686da44d7bf03175056ab0fd73cbcbac65",

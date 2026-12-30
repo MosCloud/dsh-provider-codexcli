@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 8R-B real DSH 0.4.0-rc.1 client Remote -> Gateway -> CatalogRemote in-process round trip.
+// 8R-B real DSH 0.4.0-rc.2 client Remote -> Gateway -> CatalogRemote in-process round trip.
 import { Context } from '@deepseek-ai/cordis'
 import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
 import RemoteAccess from '@deepseek-ai/dsh-api-remote-access'
