@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.1.1
+
+### 中文
+
+- **错误提示**：Codex 回合失败（failed 终态与独立非重试 error 通知）按明确的 `codexErrorInfo` 给出可操作提示：认证失败提示用 `codex login status` 检查本机登录，限流提示稍后再试，其他原因给通用诊断（已知 HTTP 类错误可附数值状态）。不再把原始协议对象、任意消息或 `additionalDetails` 展示到会话；原有错误码（`SERVER`/`TRANSPORT`）、停止原因、重试行为与发送后复查提醒保持不变。
+- **设置入口**：新增 **设置 → 模型** 页底部的「管理 Codex CLI →」可选快捷入口，直达原 Codex CLI 设置页；宿主未提供设置导航时不显示，原页照常可用。
+- **CLI 版本与来源**：原设置页 CLI 输入区显示最近一次当前来源握手确认的 CLI 版本与生效配置来源（`PATH` / 自定义路径）；切换 CLI 后在新目录读取确认前显示未确认，不新增 CLI 调用或版本门禁。
+
+### English
+
+- **Failure messages:** failed Codex turns (failed terminal frames and standalone non-retrying error notifications) now show an actionable short Chinese diagnostic from explicit `codexErrorInfo`: authentication failure points to `codex login status`, rate limiting asks you to retry later, and other causes show a generic hint (numeric status for known HTTP-style errors). Raw protocol objects, arbitrary messages and `additionalDetails` no longer appear in the conversation; existing error codes (`SERVER`/`TRANSPORT`), stop reasons, retry behavior and the post-dispatch workspace check reminder stay unchanged.
+- **Settings shortcut:** a **Manage Codex CLI** link appears at the bottom of **Settings → Models** and opens the existing Codex CLI page. It is hidden when the host provides no settings navigation, and the original page keeps working.
+- **CLI version and source:** the CLI area shows the version confirmed by the last handshake for the current source and the effective configuration source (`PATH` or custom path). After switching CLIs, the version is marked unconfirmed until an existing catalogue read confirms the new source; no extra CLI calls or version gate are added.
+
 ## 1.1.0
 
 ### 中文

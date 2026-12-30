@@ -150,7 +150,9 @@ async function run(turnStart, idleTimeoutMs = 2_000, options = {}) {
     }
     return { turn: { id: turnId } }
   })
-  check(/upstream said no/.test(result.error ?? ''), 'a fast failure reports the CLI error', result.error ?? '(none)')
+  check(result.errorCode === 'SERVER' && /turn failed/.test(result.error ?? '')
+    && !/upstream said no/.test(result.error ?? ''),
+  'a fast failure reports the failure without echoing raw CLI text', result.error ?? '(none)')
 }
 
 // 3. A completion for a different turn must not end this one.

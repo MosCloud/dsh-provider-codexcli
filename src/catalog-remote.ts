@@ -19,6 +19,8 @@ export interface CatalogRouteState {
 export interface CatalogRemoteView {
   readonly protocolVersion: 1
   readonly snapshot: CatalogSnapshot
+  /** Last handshake-reported CLI version for the current source, when confirmed. */
+  readonly cliVersion?: string
   readonly routeState?: CatalogRouteState
 }
 
@@ -71,7 +73,12 @@ function cloneSnapshot(snapshot: CatalogSnapshot): CatalogSnapshot {
 export class CatalogRemote extends TypertRemoteService {
   private closed = false
 
-  constructor(private readonly ownerCtx: Context, private readonly snapshot: () => CatalogSnapshot, private readonly routeState?: () => CatalogRouteState) {
+  constructor(
+    private readonly ownerCtx: Context,
+    private readonly snapshot: () => CatalogSnapshot,
+    private readonly routeState?: () => CatalogRouteState,
+    private readonly cliVersion?: () => string | undefined,
+  ) {
     const existing = activeByContext.get(ownerCtx)
     if (existing !== undefined && !existing.closed) {
       throw unavailable('codex-cli: another catalogue Remote instance is already active for this context')
@@ -122,9 +129,11 @@ export class CatalogRemote extends TypertRemoteService {
       throw Object.assign(new Error('codex-cli: catalogue read cancelled'), { code: 'ABORT_ERR', name: 'AbortError' })
     }
     const state = this.routeState?.()
+    const cliVersion = this.cliVersion?.()
     return {
       protocolVersion: CATALOG_PROTOCOL_VERSION,
       snapshot: cloneSnapshot(snapshot),
+      ...(typeof cliVersion === 'string' && /^\d+\.\d+\.\d+$/.test(cliVersion) ? { cliVersion } : {}),
       ...(state === undefined ? {} : { routeState: {
         ...(state.builtinPlanned === undefined ? {} : { builtinPlanned: state.builtinPlanned }),
         ...(state.dedicatedRegistered === undefined ? {} : { dedicatedRegistered: state.dedicatedRegistered }),

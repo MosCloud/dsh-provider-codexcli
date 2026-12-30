@@ -35,11 +35,13 @@ class ScenarioServer {
     this.completedAt = undefined
     this.turns = 0
     this.latestTurnId = undefined
+    this.schemaErrors = 0
   }
   onNotification(handler) {
     const checked = (method, params) => {
       const invalid = validateNotification(method, params)
       if (invalid.length > 0) {
+        this.schemaErrors += 1
         failed += 1
         console.log(`FAIL  schema-invalid notification ${method}: ${invalid.join('; ')}`)
       }
@@ -141,6 +143,24 @@ function adapterFor(server, mode, hooks = {}) {
   return new CodexChatAdapter(
     { provider: mode === 'agent' ? 'codex-cli-agent' : 'codex-cli-chat', displayName: 'probe', serviceTier: 'default', mode },
     () => server, {}, runtime, 2_000, { warn: () => {} },
+  )
+}
+
+function unifiedAdapterFor(server, role) {
+  const info = { provider: 'codex-cli', id: 'gpt-6.3-astra', name: 'Test', reasoning: { efforts: [{ id: 'low' }] } }
+  const catalog = {
+    current: () => [{ info }],
+    resolve: () => info,
+    snapshot: () => ({ instanceId: 'fake', sourceEpoch: 1, status: 'ready', fresh: true, complete: true }),
+  }
+  const runtime = {
+    cwd: () => '/tmp', idleRecycleMs: () => 600_000, maxThreads: () => 8, enabledModels: () => [],
+    sessionSurface: () => ({ mode: 'read-only', cwd: '/tmp' }), sessionRole: () => role,
+    ensureServer: async () => server, serverStopNotice: () => undefined,
+  }
+  return new CodexChatAdapter(
+    { provider: 'codex-cli', builtin: true, displayName: 'probe', serviceTier: 'default', mode: 'chat' },
+    () => server, catalog, runtime, 2_000, { warn: () => {} },
   )
 }
 
@@ -371,6 +391,88 @@ for (const [label, plan] of [
     completed(t, msg('r', 'RECOVERED', 'final_answer')), done(t),
   ])
   check(r.error === undefined && r.text === 'RECOVERED' && r.reason?.kind === 'stop', 'willRetry:true keeps waiting for terminal completion')
+}
+
+// S2: failure notices are actionable and never expose raw protocol payloads.
+{
+  const RAW = 'RAW_MSG_SENTINEL_4f2a'
+  const DETAIL = 'DETAIL_SENTINEL_9c7e'
+  const HINT = 'The previous turn may have made changes. Check them before retrying.'
+  const payload = info => ({ message: RAW, codexErrorInfo: info, additionalDetails: DETAIL })
+  const cases = [
+    { info: 'unauthorized', hint: '身份验证失败，请用 codex login status 检查本机登录状态' },
+    { info: 'rateLimitExceeded', hint: '请求受到限流，请稍后再试' },
+  ]
+  for (const role of ['ordinary', 'subagent']) {
+    for (const c of cases) {
+      for (const shape of ['failed-turn', 'error-notice']) {
+        const plan = shape === 'failed-turn'
+          ? t => [{
+            method: 'turn/completed',
+            params: { threadId: t.threadId, turn: { id: t.turnId, status: 'failed', error: payload(c.info), items: [] } },
+          }]
+          : t => [{
+            method: 'error',
+            params: { threadId: t.threadId, turnId: t.turnId, willRetry: false, error: payload(c.info) },
+          }]
+        const server = new ScenarioServer(plan)
+        const result = await run(plan, 'chat', {}, { server, adapter: unifiedAdapterFor(server, role), sessionId: 's2-session' })
+        const message = String(result.error?.message ?? '')
+        const expectedCode = shape === 'failed-turn' ? 'SERVER' : 'TRANSPORT'
+        check(result.server.requests.filter(request => request.method === 'turn/start').length === 1
+          && noAnswerEvents(result.events) && result.text === '' && result.reason === undefined
+          && result.error?.code === expectedCode
+          && message.includes(c.hint)
+          && (shape !== 'failed-turn' || message.includes('turn failed'))
+          && message.split(HINT).length - 1 === 1
+          && !message.includes(RAW) && !message.includes(DETAIL)
+          && result.server.schemaErrors === 0,
+        `S2 ${role}/${shape}/${c.info}: one dispatch, ${expectedCode}, actionable hint once, no raw payload`,
+        JSON.stringify({ code: result.error?.code, message }))
+      }
+    }
+  }
+  const unknownPlan = t => [{
+    method: 'turn/completed',
+    params: { threadId: t.threadId, turn: { id: t.turnId, status: 'failed', error: payload('other'), items: [] } },
+  }]
+  const server = new ScenarioServer(unknownPlan)
+  const unknown = await run(unknownPlan, 'chat', {}, { server, adapter: unifiedAdapterFor(server, 'ordinary'), sessionId: 's2-session' })
+  const message = String(unknown.error?.message ?? '')
+  check(unknown.error?.code === 'SERVER' && message.includes('turn failed')
+    && !message.includes('身份验证失败') && !message.includes('请求受到限流')
+    && !message.includes(RAW) && !message.includes(DETAIL)
+    && unknown.server.schemaErrors === 0 && noAnswerEvents(unknown.events),
+  'S2 unknown error type: generic diagnostic, no false auth/rate-limit inference, no raw payload',
+  JSON.stringify({ code: unknown.error?.code, message }))
+
+  // Objects are not protocol strings: an unknown object shape must stay generic
+  // and must not smuggle arbitrary keys or HTTP status into the hint.
+  for (const info of [{ unauthorized: { httpStatusCode: 401 } }, { futureVariant: { httpStatusCode: 503 } }]) {
+    const objectPlan = t => [{
+      method: 'turn/completed',
+      params: { threadId: t.threadId, turn: { id: t.turnId, status: 'failed', error: payload(info), items: [] } },
+    }]
+    const objectServer = new ScenarioServer(objectPlan)
+    const r = await run(objectPlan, 'chat', {}, { server: objectServer, adapter: unifiedAdapterFor(objectServer, 'ordinary'), sessionId: 's2-session' })
+    const text = String(r.error?.message ?? '')
+    check(r.error?.code === 'SERVER' && text.includes('请求失败，请检查 Codex CLI 状态后重试')
+      && !text.includes('身份验证失败') && !text.includes('请求受到限流')
+      && !text.includes('HTTP 401') && !text.includes('HTTP 503')
+      && !text.includes(RAW) && !text.includes(DETAIL) && objectServer.schemaErrors === 0,
+    `S2 unknown codexErrorInfo object ${JSON.stringify(info)} stays generic without raw data`,
+    JSON.stringify({ message: text }))
+  }
+  // A known HTTP-carrying object variant keeps only its validated numeric status.
+  const httpPlan = t => [{
+    method: 'turn/completed',
+    params: { threadId: t.threadId, turn: { id: t.turnId, status: 'failed', error: payload({ httpConnectionFailed: { httpStatusCode: 503 } }), items: [] } },
+  }]
+  const httpServer = new ScenarioServer(httpPlan)
+  const http = await run(httpPlan, 'chat', {}, { server: httpServer, adapter: unifiedAdapterFor(httpServer, 'ordinary'), sessionId: 's2-session' })
+  check(String(http.error?.message ?? '').includes('请求失败（HTTP 503），请检查 Codex CLI 状态后重试')
+    && !String(http.error?.message ?? '').includes(RAW),
+  'S2 known HTTP error object keeps its numeric status with a bounded hint', JSON.stringify({ message: http.error?.message }))
 }
 
 // 8. Signed 17B: Work buffers uncertain content and publishes selected text after terminal completion.

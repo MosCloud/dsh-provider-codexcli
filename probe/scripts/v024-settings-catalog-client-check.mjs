@@ -5,6 +5,13 @@ const check = (ok, label, detail = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}
 const snap = (over = {}) => ({ protocolVersion: 1, snapshot: { instanceId: 'i1', sourceEpoch: 1, snapshotGeneration: 2, routes: [{ provider: 'codex-cli-work', mode: 'chat' }], status: 'ready', complete: true, fresh: true, visibleRows: [{ id: 'a', name: 'A', efforts: ['low'], defaultEffort: 'low' }], ...over } })
 const valid = parseRemoteCatalogView(snap())
 check(valid?.snapshot.instanceId === 'i1' && valid.snapshot.visibleRows[0].id === 'a' && valid.protocolVersion === 1, 'valid v1 DTO parsed')
+const withVersion = parseRemoteCatalogView({ ...snap(), cliVersion: '0.180.0' })
+check(withVersion?.cliVersion === '0.180.0' && withVersion.snapshot.visibleRows[0].id === 'a', 'optional cliVersion retained alongside v1 snapshot')
+check(parseRemoteCatalogView({ ...snap(), cliVersion: 'bogus 1.1.1' })?.cliVersion === undefined
+  && parseRemoteCatalogView({ ...snap(), cliVersion: 7 })?.cliVersion === undefined, 'malformed cliVersion is ignored without rejecting the view')
+check(valid?.cliVersion === undefined, 'older service without cliVersion stays compatible')
+check(sameCatalogEvidence(valid, withVersion) && catalogIdentity(valid) === catalogIdentity(withVersion),
+  'cliVersion does not affect catalogue identity or write evidence')
 check(parseRemoteCatalogView({ ...snap(), protocolVersion: 2 }) === undefined, 'wrong protocol version rejected')
 check(parseRemoteCatalogView(snap({ routes: [{ provider: '', mode: 'chat' }] })) === undefined, 'blank route provider rejected')
 check(parseRemoteCatalogView(snap({ routes: [{ provider: 'w', mode: 'chat' }, { provider: 'w', mode: 'agent' }] })) === undefined, 'duplicate provider route rejected')

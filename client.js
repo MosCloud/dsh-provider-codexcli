@@ -1815,6 +1815,8 @@ function parseRemoteCatalogView(raw) {
     const failure = snap['failure'];
     if (failure !== undefined && (typeof failure !== 'string' || !FAILURE.has(failure)))
         return undefined;
+    const rawCliVersion = view['cliVersion'];
+    const cliVersion = typeof rawCliVersion === 'string' && /^\d+\.\d+\.\d+$/.test(rawCliVersion) ? rawCliVersion : undefined;
     let routeState;
     const rawRouteState = view['routeState'];
     if (rawRouteState !== undefined) {
@@ -1856,6 +1858,7 @@ function parseRemoteCatalogView(raw) {
     }
     return {
         protocolVersion: 1,
+        ...(cliVersion === undefined ? {} : { cliVersion }),
         ...(routeState === undefined ? {} : { routeState }),
         snapshot: {
             instanceId: snap['instanceId'], sourceEpoch: snap['sourceEpoch'], snapshotGeneration: snap['snapshotGeneration'],
@@ -1994,7 +1997,7 @@ exports.CatalogViewGate = CatalogViewGate;
     /** The row id this bundle's patch declares; the Host keys its settings entry by it. */
     const ROW_ID = 'llm-codex-cli'
     // @sync package.json version
-    const PLUGIN_VERSION = '1.1.0'
+    const PLUGIN_VERSION = '1.1.1'
 
     const zh = {
       speedTitle: '回答速度', speedDefault: '默认速度', speedStandard: '标准',
@@ -2006,8 +2009,14 @@ exports.CatalogViewGate = CatalogViewGate;
       speedUnavailable: '加速不可用，已使用标准速度。', speedRejected: '加速请求被拒绝，可切回标准后重试。',
       speedChanged: '速度已在别处更改，请核对。', speedFailed: '未能确认速度，请重新读取。',
       nav: 'Codex CLI',
+      manage: '管理 Codex CLI →',
       title: 'Codex CLI 模型路由',
       pluginVersion: '当前插件版本',
+      cliVersionKnown: 'CLI 版本 {version}',
+      cliVersionUnconfirmed: 'CLI 版本未确认',
+      cliSourceLabel: '配置来源',
+      cliSourcePath: 'PATH',
+      cliSourceCustom: '自定义路径',
       intro: '通过本机 Codex CLI 提供模型路由。不向 Codex 注入 DSH 工具，凭证由 CLI 自己持有。',
       profile: '第三方 Profile',
       thirdPartyProfile: '第三方 Profile 提示词注入',
@@ -2170,8 +2179,14 @@ exports.CatalogViewGate = CatalogViewGate;
       speedUnavailable: 'Using Standard because acceleration is unavailable.', speedRejected: 'Request rejected. Switch to Standard and try again.',
       speedChanged: 'Speed changed elsewhere. Check the current choice.', speedFailed: 'Could not confirm speed. Reload to check.',
       nav: 'Codex CLI',
+      manage: 'Manage Codex CLI',
       title: 'Codex CLI model route',
       pluginVersion: 'Plugin version',
+      cliVersionKnown: 'CLI version {version}',
+      cliVersionUnconfirmed: 'CLI version unconfirmed',
+      cliSourceLabel: 'Source',
+      cliSourcePath: 'PATH',
+      cliSourceCustom: 'Custom path',
       intro: 'Model routes backed by the local Codex CLI. DSH tools are not injected into Codex; the CLI keeps the credentials.',
       profile: 'Third-party profile',
       thirdPartyProfile: 'Third-party profile prompt injection',
@@ -4432,6 +4447,10 @@ exports.CatalogViewGate = CatalogViewGate;
       const displayTrusted = liveGate !== undefined && shownLiveView !== undefined && displayContextMatches
         && shownLiveView.snapshot.status === 'ready' && shownLiveView.snapshot.complete === true && shownLiveView.snapshot.fresh === true
         && engine.liveUsable === true
+      const effectiveCli = typeof snapshot.value.codexBin === 'string' ? snapshot.value.codexBin.trim() : ''
+      const cliSourceKey = effectiveCli === '' || !/[/\\]/.test(effectiveCli) ? 'path' : 'custom'
+      const cliVersion = shownLiveView !== undefined && displayContextMatches ? shownLiveView.cliVersion : undefined
+      const cliInfoText = `${cliVersion === undefined ? t('cliVersionUnconfirmed') : t('cliVersionKnown').replace('{version}', cliVersion)} · ${t('cliSourceLabel')} ${t(cliSourceKey === 'path' ? 'cliSourcePath' : 'cliSourceCustom')}`
       const routeState = shownLiveView?.routeState
       const registeredRows = Array.isArray(routeState?.registered) ? routeState.registered : []
       const builtin = registeredRows.find(isBuiltin)
@@ -4737,6 +4756,7 @@ exports.CatalogViewGate = CatalogViewGate;
                 onMouseLeave: () => { cancelPendingRef.current = false },
                 onClick: () => { cancelPendingRef.current = false; restoreCli() },
               }, cliRestoreLabel))),
+          h('div', { 'data-dsh-cx-cli-info': true, style: { marginTop: 2, color: T.tertiary, fontSize: 12, lineHeight: '18px' } }, cliInfoText),
           errorBox('cli')))])
     }
 
@@ -5140,6 +5160,31 @@ exports.CatalogViewGate = CatalogViewGate;
             },
           }),
         }, SectionEntry)))
+
+        // Optional shortcut from the host's Models settings footer to this
+        // plugin's existing section. The navigation service is not required:
+        // without it no footer entry is registered and the section still works.
+        ctx.inject?.(['settingsNavigation'], scope => {
+          const navigation = typeof scope.get === 'function' ? scope.get('settingsNavigation') : scope.settingsNavigation
+          if (navigation === undefined || typeof navigation.open !== 'function' || scope.slots === undefined) return
+          const ManageLink = () => h('div', { style: { marginTop: 8 } },
+            h('button', {
+              type: 'button',
+              'data-dsh-codex-open-settings': true,
+              style: {
+                border: 0, background: 'transparent', padding: '4px 0', cursor: 'pointer',
+                font: 'inherit', fontSize: 13,
+                color: 'var(--dsw-alias-link, var(--dsw-alias-label-secondary, currentColor))',
+              },
+              onClick: () => navigation.open({ section: NS }),
+            }, t('manage')))
+          scope.slots.inject('settings.models.footer', () => scope.slots.register({
+            name: 'settings.models.footer',
+            id: 'codex-cli-manage',
+            order: 100,
+            label: () => t('manage'),
+          }, ManageLink))
+        })
 
         ctx.inject?.(['uiConversation'], scope => {
           const events = scope.uiConversation?.events

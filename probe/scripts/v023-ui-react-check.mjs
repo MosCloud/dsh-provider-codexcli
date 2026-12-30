@@ -196,6 +196,7 @@ async function mount(options = {}) {
   }
   let localeData
   let registration
+  let footerRegistration
   const mountedCatalog = []
   const realMount = options.catalogFace !== undefined || options.mountOnly === true
   const mountMethod = realMount
@@ -216,6 +217,22 @@ async function mount(options = {}) {
       register(meta, component) { if (meta.name === 'settings.section') registration = { meta, component }; return () => {} },
     },
     remote,
+  }
+  if (options.navigation !== undefined) {
+    const catalogInject = options.catalogFace === undefined
+      ? undefined
+      : (names, cb) => { if (names.includes('remote:codexCliCatalog')) return cb({ remote: { codexCliCatalog: options.catalogFace } }) }
+    ctx.settingsNavigation = options.navigation
+    ctx.get = name => name === 'settingsNavigation' ? options.navigation : undefined
+    ctx.inject = (names, cb) => {
+      if (names.includes('settingsNavigation')) return cb(ctx)
+      return catalogInject?.(names, cb)
+    }
+  }
+  const baseSlotsRegister = ctx.slots.register
+  ctx.slots.register = (meta, component) => {
+    if (meta.name === 'settings.models.footer') footerRegistration = { meta, component }
+    return baseSlotsRegister(meta, component)
   }
   const reactImpl = options.react ?? React
   const plugin = record.factory(id => { if (id === 'react') return reactImpl; throw new Error('require ' + id) })
@@ -239,7 +256,7 @@ async function mount(options = {}) {
   })
   const tick = async (ms = 15) => { await act(async () => { await new Promise(resolve => setTimeout(resolve, ms)) }) }
   const api = {
-    container, root, props, settings, models, ctx, mountedCatalog,
+    container, root, props, settings, models, ctx, mountedCatalog, footerRegistration,
     text: () => container.textContent,
     html: () => container.innerHTML,
     emit: (name, ...args) => { for (const fn of [...(local.get(name) ?? [])]) fn(...args) },
@@ -3499,5 +3516,140 @@ await test('Transcript activity: ownership, disclosure, sampling and cancellatio
     delete globalThis.IntersectionObserver
   }
 })
+await test('S3 models footer entry opens the existing Codex CLI section', async () => {
+  const validCatalog = async () => ({
+    protocolVersion: 1,
+    snapshot: {
+      instanceId: 'test', sourceEpoch: 1, snapshotGeneration: 2, routes: [{ provider: 'codex-cli', mode: 'chat' }],
+      status: 'ready', complete: true, fresh: true,
+      visibleRows: [{ id: 'a', name: 'a', efforts: ['low'], defaultEffort: 'low' }],
+    },
+  })
+  const PAGE_ID = 'dsh-provider-codexcli'
+  const rows = [{ id: 'general' }, { id: 'models' }, { id: PAGE_ID }]
+  let activeId = 'general'
+  const navigation = {
+    last: undefined,
+    open(target) {
+      this.last = target
+      activeId = rows.some(row => row.id === target.section) ? target.section : 'general'
+    },
+  }
+  const settings = new FakeSettings({ routes: { 'codex-cli': { displayName: 'OpenAI (Codex CLI)', mode: 'chat' } }, cli: '/saved/codex' })
+  let reads = 0
+  const m = await mount({
+    settings, navigation,
+    readCatalog: async () => { reads += 1; return validCatalog() },
+  })
+  try {
+    check(m.footerRegistration !== undefined && m.footerRegistration.meta.id === 'codex-cli-manage',
+      'S3 footer entry registers once when settings navigation is available')
+    check(m.query('.dsh-cx023-header h1')?.textContent === 'Codex CLI'
+      && m.byLabel('codex 可执行文件') !== null && m.buttonsByText('获取可用模型').length === 1
+      && m.query('.dsh-cx023-version')?.textContent === `当前插件版本 v${PACKAGE_VERSION}`,
+    'S3 existing section keeps its title, path input, catalogue control and plugin version')
+    const holder = document.createElement('div')
+    document.body.appendChild(holder)
+    const footerRoot = createRoot(holder)
+    try {
+      const entry = m.footerRegistration
+      await act(async () => { footerRoot.render(React.createElement(entry.component, entry.meta.inject?.() ?? {})) })
+      const button = holder.querySelector('button')
+      check(button !== null && button.tagName === 'BUTTON' && button.type === 'button'
+        && button.tabIndex === 0 && !button.disabled && button.textContent === '管理 Codex CLI →',
+      'S3 zh footer renders the keyboard-reachable Manage Codex CLI entry', button?.textContent)
+      button?.focus()
+      check(button !== null && document.activeElement === button, 'S3 footer entry can receive focus')
+      const readsBefore = reads
+      await act(async () => {
+        button?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+        await new Promise(resolve => setTimeout(resolve, 15))
+      })
+      check(activeId === PAGE_ID && navigation.last?.section === PAGE_ID,
+        'S3 footer click opens the existing plugin section by its page id', navigation.last)
+      check(reads === readsBefore && settings.ops.length === 0,
+        'S3 opening the footer entry neither reads the catalogue nor writes settings', { reads, writes: settings.ops.length })
+      navigation.open({ section: NS })
+      check(activeId !== PAGE_ID, 'S3 negative control: configuration namespace ROW_ID does not navigate to the plugin section')
+    } finally {
+      await act(async () => footerRoot.unmount())
+      holder.remove()
+    }
+  } finally { await m.cleanup() }
+
+  const en = await mount({ lang: 'en', navigation: { open() {} }, readCatalog: validCatalog })
+  try {
+    const entry = en.footerRegistration
+    const holder = document.createElement('div')
+    document.body.appendChild(holder)
+    const footerRoot = createRoot(holder)
+    try {
+      await act(async () => { footerRoot.render(React.createElement(entry.component, entry.meta.inject?.() ?? {})) })
+      check(holder.querySelector('button')?.textContent === 'Manage Codex CLI', 'S3 en footer uses the localized entry label')
+    } finally {
+      await act(async () => footerRoot.unmount())
+      holder.remove()
+    }
+  } finally { await en.cleanup() }
+
+  const plain = await mount({ readCatalog: validCatalog })
+  try {
+    check(plain.footerRegistration === undefined
+      && plain.query('.dsh-cx023-header h1')?.textContent === 'Codex CLI',
+    'S3 without settings navigation no footer entry is registered and the existing section still renders')
+  } finally { await plain.cleanup() }
+})
+
+await test('S4 CLI version and effective configuration source display', async () => {
+  const catalog = (cliVersion, routes = [{ provider: 'codex-cli', mode: 'chat' }]) => ({
+    protocolVersion: 1,
+    ...(cliVersion === undefined ? {} : { cliVersion }),
+    snapshot: {
+      instanceId: 'test', sourceEpoch: 1, snapshotGeneration: 2, routes,
+      status: 'ready', complete: true, fresh: true,
+      visibleRows: [{ id: 'a', name: 'a', efforts: ['low'], defaultEffort: 'low' }],
+    },
+  })
+  let current = '0.180.0'
+  const settings = new FakeSettings({ routes: { 'codex-cli': { displayName: 'OpenAI (Codex CLI)', mode: 'chat' } }, cli: '' })
+  const m = await mount({ settings, readCatalog: async () => catalog(current) })
+  try {
+    const info = () => m.query('[data-dsh-cx-cli-info]')?.textContent ?? ''
+    check(info() === 'CLI 版本 0.180.0 · 配置来源 PATH', 'S4 shows confirmed handshake version and PATH source', info())
+    const input = m.byLabel('codex 可执行文件')
+    await m.type(input, '/test/cli-b')
+    check(info() === 'CLI 版本 0.180.0 · 配置来源 PATH', 'S4 unsaved draft does not change the shown source or version', info())
+    current = undefined
+    await m.blur(input)
+    await m.tick(110)
+    check(settings.value.codexBin === '/test/cli-b', 'S4 blur saves the custom CLI path')
+    check(info() === 'CLI 版本未确认 · 配置来源 自定义路径', 'S4 saved source waits for a fresh read instead of showing the old version', info())
+    current = '0.181.2'
+    await m.click(m.buttonsByText('获取可用模型')[0])
+    await m.tick(70)
+    check(info() === 'CLI 版本 0.181.2 · 配置来源 自定义路径', 'S4 manual catalogue read shows the new confirmed version', info())
+  } finally { await m.cleanup() }
+
+  const en = await mount({
+    lang: 'en',
+    settings: new FakeSettings({ routes: { 'codex-cli': { displayName: 'OpenAI (Codex CLI)', mode: 'chat' } }, cli: '' }),
+    readCatalog: async () => catalog('0.180.0'),
+  })
+  try {
+    check(en.query('[data-dsh-cx-cli-info]')?.textContent === 'CLI version 0.180.0 · Source PATH',
+      'S4 en shows localized version and source', en.query('[data-dsh-cx-cli-info]')?.textContent)
+  } finally { await en.cleanup() }
+
+  const plain = await mount({
+    settings: new FakeSettings({ routes: { 'codex-cli': { displayName: 'OpenAI (Codex CLI)', mode: 'chat' } }, cli: '' }),
+    readCatalog: async () => catalog(undefined),
+  })
+  try {
+    check(plain.query('[data-dsh-cx-cli-info]')?.textContent === 'CLI 版本未确认 · 配置来源 PATH'
+      && plain.buttonsByText('获取可用模型').length === 1,
+    'S4 missing version shows unconfirmed while the model page stays usable', plain.query('[data-dsh-cx-cli-info]')?.textContent)
+  } finally { await plain.cleanup() }
+})
+
 console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILED`)
 process.exitCode = failed === 0 ? 0 : 1

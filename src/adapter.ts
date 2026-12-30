@@ -91,6 +91,46 @@ function describe(payload: unknown): string {
   }
 }
 
+const CODEX_ERROR_HINTS: ReadonlyMap<string, string> = new Map([
+  ['unauthorized', '身份验证失败，请用 codex login status 检查本机登录状态'],
+  ['rateLimitExceeded', '请求受到限流，请稍后再试'],
+])
+
+const CODEX_HTTP_ERROR_TYPES: ReadonlySet<string> = new Set([
+  'httpConnectionFailed',
+  'responseStreamConnectionFailed',
+  'responseStreamDisconnected',
+  'responseTooManyFailedAttempts',
+])
+
+/**
+ * Turn a Codex TurnError into an actionable, bounded diagnostic. Only fields
+ * with a fixed protocol meaning are read; message and additionalDetails are
+ * never echoed because they may carry upstream payloads or credentials.
+ */
+function codexErrorDiagnostic(error: unknown): string {
+  const info = error !== null && typeof error === 'object'
+    ? (error as { codexErrorInfo?: unknown }).codexErrorInfo
+    : undefined
+  if (typeof info === 'string') {
+    const hint = CODEX_ERROR_HINTS.get(info)
+    if (hint !== undefined) return hint
+  } else if (info !== null && typeof info === 'object' && !Array.isArray(info)) {
+    const keys = Object.keys(info)
+    if (keys.length === 1) {
+      const [key] = keys
+      const detail = (info as Record<string, unknown>)[key]
+      if (CODEX_HTTP_ERROR_TYPES.has(key) && detail !== null && typeof detail === 'object') {
+        const status = (detail as { httpStatusCode?: unknown }).httpStatusCode
+        if (typeof status === 'number' && Number.isInteger(status) && status >= 0 && status <= 65_535) {
+          return `请求失败（HTTP ${status}），请检查 Codex CLI 状态后重试`
+        }
+      }
+    }
+  }
+  return '请求失败，请检查 Codex CLI 状态后重试'
+}
+
 const POST_DISPATCH_HINT = 'The previous turn may have made changes. Check them before retrying.'
 
 function withPostDispatchHintText(message: string): string {
@@ -1642,13 +1682,11 @@ export class CodexChatAdapter extends LlmAdapter {
               failure: { message: 'codex-cli: turn interrupted', code: 'ABORTED' },
             }
           } else {
-            const detail = completed?.error === undefined ? '' : `: ${JSON.stringify(completed.error)}`
+            const message = `codex-cli: turn ${String(status)}: ${codexErrorDiagnostic(completed?.error)}`
             terminal = {
               kind: 'error',
               failure: {
-                message: dispatched
-                  ? withPostDispatchHintText(`codex-cli: turn ${String(status)}${detail}`)
-                  : `codex-cli: turn ${String(status)}${detail}`,
+                message: dispatched ? withPostDispatchHintText(message) : message,
                 code: 'SERVER',
               },
             }
@@ -1673,7 +1711,9 @@ export class CodexChatAdapter extends LlmAdapter {
           const retrying = params['willRetry'] === true
           if (!retrying) {
             closeDelegation()
-            failure ??= params
+            if (failure === undefined) {
+              failure = `error notification: ${codexErrorDiagnostic(params['error'])}`
+            }
             wake?.()
           }
           return

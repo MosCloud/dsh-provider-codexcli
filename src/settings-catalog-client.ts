@@ -20,7 +20,7 @@ export interface RemoteRouteState {
   readonly registered: readonly { readonly provider: string; readonly displayName: string; readonly mode: 'chat' | 'agent'; readonly builtin?: true }[]
   readonly rejected: readonly { readonly provider: string; readonly reason: 'reserved-agent-mode' | 'legacy-route-conflict' }[]
 }
-export interface RemoteCatalogView { readonly protocolVersion: 1; readonly snapshot: RemoteCatalogSnapshot; readonly routeState?: RemoteRouteState }
+export interface RemoteCatalogView { readonly protocolVersion: 1; readonly snapshot: RemoteCatalogSnapshot; readonly cliVersion?: string; readonly routeState?: RemoteRouteState }
 
 const STATUS: ReadonlySet<string> = new Set(['not-ready', 'refreshing', 'ready', 'empty', 'all-hidden', 'partial', 'failed', 'stale'])
 const FAILURE: ReadonlySet<string> = new Set(['source-changed', 'no-server', 'rpc-error', 'timeout', 'invalid-source'])
@@ -62,6 +62,8 @@ export function parseRemoteCatalogView(raw: unknown): RemoteCatalogView | undefi
   }
   const failure = snap['failure']
   if (failure !== undefined && (typeof failure !== 'string' || !FAILURE.has(failure))) return undefined
+  const rawCliVersion = view['cliVersion']
+  const cliVersion = typeof rawCliVersion === 'string' && /^\d+\.\d+\.\d+$/.test(rawCliVersion) ? rawCliVersion : undefined
   let routeState: RemoteRouteState | undefined
   const rawRouteState = view['routeState']
   if (rawRouteState !== undefined) {
@@ -95,6 +97,7 @@ export function parseRemoteCatalogView(raw: unknown): RemoteCatalogView | undefi
   }
   return {
     protocolVersion: 1,
+    ...(cliVersion === undefined ? {} : { cliVersion }),
     ...(routeState === undefined ? {} : { routeState }),
     snapshot: {
       instanceId: snap['instanceId'], sourceEpoch: snap['sourceEpoch'], snapshotGeneration: snap['snapshotGeneration'],
